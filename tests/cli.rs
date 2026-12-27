@@ -30,6 +30,10 @@ fn no_implicit_mode_or_arbitrary_arguments() {
         vec!["enumerate", "private"],
         vec!["private"],
         vec!["mock", "private"],
+        vec!["preflight", "--confirm-1b7c"],
+        vec!["properties"],
+        vec!["properties", "--confirm-1bc5"],
+        vec!["properties", "--confirm-1b7c", "private"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_glance"))
             .args(args)
@@ -43,11 +47,22 @@ fn no_implicit_mode_or_arbitrary_arguments() {
 
 #[cfg(not(windows))]
 #[test]
-fn enumerate_does_not_substitute_fixtures() {
-    let out = Command::new(env!("CARGO_BIN_EXE_glance"))
-        .arg("enumerate")
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(out.stdout.is_empty());
+fn windows_diagnostics_do_not_substitute_fixtures() {
+    for args in [
+        vec!["enumerate"],
+        vec!["preflight"],
+        vec!["properties", "--confirm-1b7c"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_glance"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("Windows only")
+        );
+    }
 }

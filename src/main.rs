@@ -19,17 +19,64 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         (Some("enumerate"), None) => enumerate(),
+        (Some("preflight"), None) => preflight(),
+        (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            properties()
+        }
         _ => {
-            eprintln!("usage: glance mock | enumerate");
+            eprintln!("usage: glance mock | enumerate | preflight | properties --confirm-1b7c");
             ExitCode::from(2)
         }
     }
 }
 
 #[cfg(not(windows))]
-fn enumerate() -> ExitCode {
+use windows_only as enumerate;
+#[cfg(not(windows))]
+use windows_only as preflight;
+#[cfg(not(windows))]
+use windows_only as properties;
+
+#[cfg(not(windows))]
+fn windows_only() -> ExitCode {
     eprintln!("Windows only. Use 'glance mock' for synthetic data.");
     ExitCode::FAILURE
+}
+
+#[cfg(windows)]
+fn preflight() -> ExitCode {
+    println!("P2 B preflight | 1B1C:1B7C | Glance HID reports sent=0");
+    match glance::windows::preflight() {
+        Ok(()) => {
+            println!(
+                "No known controller detected. Exclusive access and device replies unverified."
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Blocked: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn properties() -> ExitCode {
+    println!("P2 B | 1B1C:1B7C | real HID | up to 3 GET requests");
+    match glance::windows::properties() {
+        Ok(info) => {
+            println!(
+                "PID={:04X} firmware=0x{:08X} layout=0x{:08X}",
+                info.pid, info.firmware, info.layout
+            );
+            println!("Numeric observations only. Control disabled.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Stopped: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(windows)]

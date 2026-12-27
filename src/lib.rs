@@ -2,8 +2,8 @@
 #![deny(unsafe_code)]
 
 pub mod bragi;
-pub mod conflict;
 pub mod config;
+pub mod conflict;
 pub mod devices;
 pub mod diagnostics;
 pub mod input;

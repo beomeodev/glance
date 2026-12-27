@@ -1,5 +1,10 @@
-//! Windows 11 P2 A: one present-device snapshot. No report reads, writes,
-//! feature requests, protocol sessions or retained handles.
+//! Windows 11 K100 diagnostics. Only the explicit P2 B entry point opens a
+//! report handle. P2 A and preflight read metadata only.
+
+mod conflict;
+mod io;
+mod query;
+pub use query::{ProbeError, preflight, properties};
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
 use std::collections::BTreeMap;
@@ -50,9 +55,27 @@ pub enum Stage {
     Capabilities,
 }
 
+// Retain the command path and physical container only during this scan.
+// Do not implement Debug or expose either identifier to the CLI.
+#[derive(PartialEq, Eq)]
+struct Endpoint {
+    path: Vec<u16>,
+    container: u128,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    collections: Vec<Collection>,
+    commands: Vec<Endpoint>,
+}
+
 /// Returns only anonymized descriptors for 1B1C:1B7C. Abort on errors so an
 /// incomplete scan can never appear to resolve duplicate collections.
 pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
+    Ok(snapshot()?.collections)
+}
+
+fn snapshot() -> Result<Snapshot, (Stage, u32)> {
     // SAFETY: local present HID devices only, no enumerator or owner window.
     let set = unsafe {
         SetupDiGetClassDevsW(
@@ -67,7 +90,7 @@ pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
     }
     let set = DeviceSet(set);
     let mut containers = BTreeMap::new();
-    let mut snapshot = Vec::new();
+    let mut snapshot = Snapshot::default();
     for index in 0.. {
         let mut item = SP_DEVICE_INTERFACE_DATA {
             cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
@@ -107,10 +130,16 @@ pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
         let guid = container_id(&set, &info).map_err(|code| (Stage::Container, code))?;
         let next = containers.len() + 1;
         let container = *containers.entry(guid).or_insert(next);
-        let handle =
-            open_metadata(&set, &item, bytes).map_err(|code| (Stage::OpenMetadata, code))?;
+        let path = device_path(&set, &item, bytes).map_err(|code| (Stage::OpenMetadata, code))?;
+        let handle = open_metadata(&path).map_err(|code| (Stage::OpenMetadata, code))?;
         let caps = capabilities(&handle).map_err(|code| (Stage::Capabilities, code))?;
-        snapshot.push(Collection {
+        if (caps.UsagePage, caps.Usage) == (0xff42, 1) {
+            snapshot.commands.push(Endpoint {
+                path,
+                container: guid,
+            });
+        }
+        snapshot.collections.push(Collection {
             vid: CORSAIR,
             pid: K100_OPX,
             container,
@@ -183,17 +212,17 @@ fn container_id(set: &DeviceSet, info: &SP_DEVINFO_DATA) -> Result<u128, u32> {
     Ok(guid)
 }
 
-fn open_metadata(
+fn device_path(
     set: &DeviceSet,
     item: &SP_DEVICE_INTERFACE_DATA,
     bytes: u32,
-) -> Result<OwnedHandle, u32> {
+) -> Result<Vec<u16>, u32> {
     type Detail = SP_DEVICE_INTERFACE_DETAIL_DATA_W;
     if (bytes as usize) < size_of::<Detail>() || bytes > 128 * 1024 {
         return Err(ERROR_INVALID_DATA);
     }
     // SAFETY: u32 storage supplies the alignment of Detail. Reserve the full
-    // variable-size tail for Windows' terminated path, kept live through open.
+    // variable-size tail for Windows' terminated path and bound the copy.
     let mut buffer = vec![0u32; (bytes as usize).div_ceil(4)];
     let detail = buffer.as_mut_ptr().cast::<Detail>();
     unsafe {
@@ -202,10 +231,29 @@ fn open_metadata(
         {
             return Err(GetLastError());
         }
+        let offset = std::mem::offset_of!(Detail, DevicePath);
+        let units = (bytes as usize - offset) / size_of::<u16>();
+        let start = buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>();
+        let path = std::slice::from_raw_parts(start, units);
+        let end = path
+            .iter()
+            .position(|&u| u == 0)
+            .filter(|&n| n > 0)
+            .ok_or(ERROR_INVALID_DATA)?;
+        Ok(path[..=end].to_vec())
+    }
+}
+
+fn open_metadata(path: &[u16]) -> Result<OwnedHandle, u32> {
+    if path.last() != Some(&0) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    // SAFETY: the NUL-terminated path is live for this entire call.
+    unsafe {
         // Desired access zero. Share flags permit other users to keep reading
         // and writing. They grant this handle no such access.
         let handle = CreateFileW(
-            (&raw const (*detail).DevicePath).cast(),
+            path.as_ptr(),
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             null(),
