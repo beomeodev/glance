@@ -34,7 +34,7 @@ cargo run --release --locked -- enumerate
 
 다음 단계는 [P2 B 사전 검사](docs/P2-B.md)다. iCUE를 켠 채 `cargo run --release --locked -- preflight`로 경합 차단을 확인한다. 열거와 사전 검사에서는 HID 보고서를 보내지 않는다. 별도 확인 인자를 받는 속성 진단은 실제 USB 송신이 필요하다. 1B7C 한 대에서 제품 ID·펌웨어·배열 조회를 확인했다.
 
-[P2 C 모드 왕복](docs/P2-C.md)은 B를 통과한 기기에서 복구 경로와 기존 입력을 확인한 뒤에만 진행한다. 실제 모드를 바꾸는 별도 시험으로 Windows 실기 결과는 대기 중이다.
+[P2 C 모드 왕복](docs/P2-C.md)은 B를 통과한 기기에서 복구 경로와 기존 입력을 확인한 뒤에만 진행한다. Windows 실기 한 대에서 모드 전환, 기존 프로필 복귀와 입력 유지를 확인했다.
 
 ## 미리보기
 

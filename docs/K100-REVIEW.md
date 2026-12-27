@@ -1,6 +1,6 @@
 # K100 RGB 하드웨어 호환성 및 소스 검토
 
-2026-12-27 · Windows용 Glance 설계 근거 · **1B7C 한 대에서 속성 확인 완료, 모드 전환 실험 전**
+2026-12-27 · Windows용 Glance 설계 근거 · **1B7C 한 대에서 속성 확인과 짧은 모드 왕복 통과**
 
 **우선 대상은 K100 RGB OPX(USB `1B1C:1B7C`)로 확정했다.** 사용자가 제공한 Windows 장치 열거 결과에서 이 ID를 확인했다. 첫 번째 실기 관문은 해당 키보드가 소프트웨어 모드에서 문자 입력, 오른쪽 볼륨 롤러와 미디어 키를 유지하면서 G키와 왼쪽 다이얼 이벤트를 개별로 전달하는지 확인하는 것이다. iCUE 삭제와 자동 시작 등록은 이 판정을 얻기 위한 선행 조건이 아니다.
 
@@ -9,7 +9,7 @@
 - [Garulf/corsair-keyboard @ fcc89b7](https://github.com/Garulf/corsair-keyboard/tree/fcc89b73f249077b7d7a42931e8a85c29e879844)의 [Cargo.toml](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L5-L10) 기준 버전은 `0.1.0`, Rust 2024, `rust-version = 1.95`다. 이는 참조 프로젝트의 빌드 요건이다. 해당 저장소의 코드 링크를 이 커밋에 고정했다.
 - [커세어 기계식 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/NA_K100_RGB_Mechanical_QSG_AC.pdf)와 [광축 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/AP_K100_RGB_Optical_Mechanical_QSG_Web_AD.pdf)는 자체 프로필 재생과 소프트웨어 제어를 구분한다. 외부 프로그램이 조명 제어권을 얻은 후에도 온보드 매크로가 그대로 동작한다고 가정하지 않는다.
 - 상류의 [라이선스 선택지](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L8)는 MIT 또는 Apache-2.0이다. 직접 코드를 가져올 때는 선택한 조건과 포함 범위를 기록한다. MIT를 선택하면 [저작권 및 허가 고지 전문](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/LICENSE-MIT)을 해당 코드와 배포물에 함께 둔다. 이 문서는 코드 재배포 없이 동작과 차이점을 기록한다.
-- 소스, 문서 및 사용자가 제공한 [Windows 속성 확인 결과](P2-B.md#시험-b-결과)를 검토했다. 모드 전환과 복귀, 펌웨어별 호환성, 물리 LED 위치 및 Glance 상주 CPU·메모리 측정은 남아 있다.
+- 소스, 문서 및 사용자가 제공한 [Windows 속성 확인 결과](P2-B.md#시험-b-결과)와 [모드 왕복 결과](P2-C.md)를 검토했다. 장시간 제어, 펌웨어별 호환성, 물리 LED 위치 및 Glance 상주 CPU·메모리 측정은 남아 있다.
 
 ## 2. Windows에서 가장 먼저 확인할 사항
 
