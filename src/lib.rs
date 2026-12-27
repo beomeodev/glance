@@ -10,3 +10,4 @@ pub mod session;
 pub mod lights;
 pub mod mocks;
 pub mod output;
+pub mod metrics;
