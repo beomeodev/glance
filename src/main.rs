@@ -23,8 +23,16 @@ fn main() -> ExitCode {
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
         }
+        (Some("mode-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            mode_test()
+        }
+        (Some("recover"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            recover()
+        }
         _ => {
-            eprintln!("usage: glance mock | enumerate | preflight | properties --confirm-1b7c");
+            eprintln!(
+                "usage: glance mock | enumerate | preflight | (properties | mode-test | recover) --confirm-1b7c"
+            );
             ExitCode::from(2)
         }
     }
@@ -36,6 +44,10 @@ use windows_only as enumerate;
 use windows_only as preflight;
 #[cfg(not(windows))]
 use windows_only as properties;
+#[cfg(not(windows))]
+use windows_only as mode_test;
+#[cfg(not(windows))]
+use windows_only as recover;
 
 #[cfg(not(windows))]
 fn windows_only() -> ExitCode {
@@ -98,6 +110,48 @@ fn properties() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(windows)]
+fn mode_test() -> ExitCode {
+    println!("P2 C | 1B1C:1B7C | brief mode test | keep this window open");
+    show_mode_result(glance::windows::mode_trial(), false)
+}
+
+#[cfg(windows)]
+fn recover() -> ExitCode {
+    println!("P2 C | 1B1C:1B7C | hardware recovery only");
+    show_mode_result(glance::windows::recover(), true)
+}
+
+#[cfg(windows)]
+fn show_mode_result(
+    result: Result<glance::mode::Outcome, glance::windows::ProbeError>,
+    recovery: bool,
+) -> ExitCode {
+    use glance::mode::Outcome;
+    let attempts = glance::windows::report_write_attempts();
+    let (expected, status) = match result {
+        Ok(Outcome::RoundTrip) => (9, "Mode readback: Hardware -> Software -> Hardware"),
+        Ok(Outcome::AlreadyHardware) => (2, "Mode readback: Hardware. No mode change requested."),
+        Ok(Outcome::Recovered) => (4, "Mode readback: Software -> Hardware"),
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            eprintln!("Stopped: {error:?}");
+            if recovery {
+                eprintln!(
+                    "If input is impaired, reconnect the keyboard USB. Do not retry in a loop."
+                );
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    if !check_attempts(attempts, expected) {
+        return ExitCode::FAILURE;
+    }
+    println!("{status}");
+    println!("Verify the original profile, typing, language switch, roller and media keys.");
+    ExitCode::SUCCESS
 }
 
 #[cfg(windows)]

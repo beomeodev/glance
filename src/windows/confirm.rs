@@ -1,0 +1,61 @@
+//! One-shot, mouse-accessible prompts for the K100 mode test and recovery.
+use std::ptr::null_mut;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO,
+    MESSAGEBOX_STYLE, MessageBoxW,
+};
+use windows_sys::w;
+
+// Default to No. A failed dialog (zero) must never authorize a mode change.
+const CONFIRM: MESSAGEBOX_STYLE = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND;
+
+pub fn confirm_round_trip() -> bool {
+    // SAFETY: no owner window, and w! supplies static NUL-terminated UTF-16.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "소프트웨어 모드로 잠시 전환한 뒤 즉시 하드웨어 모드로 돌아갑니다.\r\n\
+                조명은 시험하지 않습니다. 시험 중 창을 닫거나 Ctrl+C를 누르지 마세요.\r\n\r\n\
+                iCUE를 종료하고 현재 프로필을 확인하세요. 문자 입력, 한영 전환,\r\n\
+                볼륨 롤러와 미디어 키가 정상일 때만 진행하세요.\r\n\r\n\
+                복귀에 실패하면 Glance-Recover.cmd를 더블클릭하세요.\r\n\
+                그래도 복구되지 않으면 키보드 USB를 다시 연결하세요.\r\n\r\n\
+                모드 전환 시험을 시작할까요?"
+            ),
+            w!("Glance · K100 (1B7C) 모드 전환 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
+pub fn confirm_recovery() -> bool {
+    // SAFETY: no owner window, and w! supplies static NUL-terminated UTF-16.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("Glance 시험 후 자동 복귀에 실패한 경우에만 사용하세요.\r\n\
+                시험한 K100이 그대로 연결되어 있고 iCUE가 종료됐는지 확인하세요.\r\n\r\n\
+                이 키보드를 하드웨어 모드로 되돌릴까요?"),
+            w!("Glance · K100 (1B7C) 수동 복구"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
+pub fn recovery_warning() {
+    // SAFETY: no owner window, and w! supplies static NUL-terminated UTF-16.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "하드웨어 모드 복귀를 확인하지 못했습니다. 추가 시험을 중단하세요.\r\n\r\n\
+                이 창을 닫고 Glance 폴더에서 Glance-Recover.cmd를 더블클릭하세요.\r\n\
+                수동 복구도 실패했거나 실행할 수 없으면 키보드 USB를 뽑았다가\r\n\
+                다시 연결하고 기존 프로필과 입력이 돌아왔는지 확인하세요."
+            ),
+            w!("Glance · K100 (1B7C) 복구 필요"),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
+}

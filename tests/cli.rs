@@ -34,6 +34,12 @@ fn no_implicit_mode_or_arbitrary_arguments() {
         vec!["properties"],
         vec!["properties", "--confirm-1bc5"],
         vec!["properties", "--confirm-1b7c", "private"],
+        vec!["mode-test"],
+        vec!["mode-test", "--confirm-1bc5"],
+        vec!["mode-test", "--confirm-1b7c", "private"],
+        vec!["recover"],
+        vec!["recover", "--confirm-1bc5"],
+        vec!["recover", "--confirm-1b7c", "private"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_glance"))
             .args(args)
@@ -52,6 +58,8 @@ fn windows_diagnostics_do_not_substitute_fixtures() {
         vec!["enumerate"],
         vec!["preflight"],
         vec!["properties", "--confirm-1b7c"],
+        vec!["mode-test", "--confirm-1b7c"],
+        vec!["recover", "--confirm-1b7c"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_glance"))
             .args(args)

@@ -1,7 +1,9 @@
-//! P2 B never opens an ordinary input collection or enters software mode.
-use super::{Endpoint, Snapshot, Stage, capabilities, conflict, io, snapshot};
+//! Shared exclusive access checks for P2 B and C. Only the confirmed P2 C
+//! trial can attempt a software mode transition.
+use super::{Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, io, snapshot};
 use crate::{
     bragi::REPORT_LEN,
+    mode,
     probe::{self, BUDGET_MS, Transport},
     properties::{Clearance, candidate},
 };
@@ -23,6 +25,9 @@ pub enum ProbeError {
     Recheck(u32),
     DeviceChanged,
     Query(probe::Error<io::Error>),
+    Cancelled,
+    ConsoleGuard(u32),
+    Mode(mode::Error<io::Error>),
 }
 
 fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
@@ -99,7 +104,33 @@ impl Transport for Command {
     }
 }
 
-pub fn properties() -> Result<probe::Info, ProbeError> {
+impl mode::Transport for Command {
+    type Error = io::Error;
+    fn now_ms(&self) -> u64 {
+        self.elapsed_ms()
+    }
+    fn clearance(&self) -> Clearance {
+        let status = conflict::scan();
+        if console::interrupted() {
+            Clearance::Unknown
+        } else {
+            status
+        }
+    }
+    fn exchange_until(
+        &mut self,
+        request: &[u8; REPORT_LEN],
+        deadline_ms: u64,
+    ) -> Result<[u8; REPORT_LEN], Self::Error> {
+        io::exchange(
+            &mut self.handle,
+            request,
+            self.start + Duration::from_millis(deadline_ms),
+        )
+    }
+}
+
+fn open_command() -> Result<(Snapshot, Command), ProbeError> {
     let before = checked_snapshot(None)?;
     let handle = exclusive(&before.commands[0])?;
     // Re-enumerate with the handle held. Stop on replug, duplicate, access
@@ -108,9 +139,42 @@ pub fn properties() -> Result<probe::Info, ProbeError> {
     if before.commands != after.commands {
         return Err(ProbeError::DeviceChanged);
     }
-    let mut command = Command {
+    let command = Command {
         handle: io::Session::new(handle),
         start: Instant::now(),
     };
-    probe::run(&after.collections, &mut command).map_err(ProbeError::Query)
+    Ok((after, command))
+}
+
+pub fn properties() -> Result<probe::Info, ProbeError> {
+    let (view, mut command) = open_command()?;
+    probe::run(&view.collections, &mut command).map_err(ProbeError::Query)
+}
+
+pub fn mode_trial() -> Result<mode::Outcome, ProbeError> {
+    if !confirm::confirm_round_trip() {
+        return Err(ProbeError::Cancelled);
+    }
+    let (view, mut command) = open_command()?;
+    // Repeat all of B on the very same handle. No GUI, logging or user input
+    // is allowed to hold the trial open during the mode switch.
+    probe::run(&view.collections, &mut command).map_err(ProbeError::Query)?;
+    let guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    let result = mode::round_trip(&mut command);
+    drop(guard);
+    drop(command);
+    if matches!(&result, Err(mode::Error::Restore { .. })) {
+        confirm::recovery_warning();
+    }
+    result.map_err(ProbeError::Mode)
+}
+
+pub fn recover() -> Result<mode::Outcome, ProbeError> {
+    if !confirm::confirm_recovery() {
+        return Err(ProbeError::Cancelled);
+    }
+    // Recovery requires the same identity, exclusivity and PID checks but
+    // cannot depend on optional firmware/layout queries in software mode.
+    let (_, mut command) = open_command()?;
+    mode::recover(&mut command).map_err(ProbeError::Mode)
 }

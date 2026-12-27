@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use glance::{
-    mode::{Outcome, Transport, recover, round_trip},
+    mode::{Error, Outcome, Transport, recover, round_trip},
     properties::Clearance,
 };
 
@@ -95,7 +95,7 @@ impl Transport for Fake {
 #[test]
 fn one_round_trip_requires_both_readbacks() {
     let io = Fake::new([PID, HW, ENTER, SW, RESTORE, HW]);
-    assert!(io.run(round_trip).is_ok());
+    assert!(matches!(io.run(round_trip), Ok(Outcome::RoundTrip)));
 }
 
 #[test]
@@ -134,11 +134,11 @@ fn conflict_or_unknown_clearance_blocks_entry_even_after_reads() {
 fn failed_entry_still_restores_and_verifies_without_hiding_the_error() {
     for bad in [Failure, Timeout, Get(1), Corrupt(3, 1), Corrupt(4, 1)] {
         let io = Fake::new([PID, HW, (ENTER.0, bad), RESTORE, HW]);
-        assert!(io.run(round_trip).is_err());
+        assert!(matches!(io.run(round_trip), Err(Error::Entry(_))));
     }
     for bad in [Failure, Timeout, LateGet(2), Get(1), Ack] {
         let io = Fake::new([PID, HW, ENTER, (MODE, bad), RESTORE, HW]);
-        assert!(io.run(round_trip).is_err());
+        assert!(matches!(io.run(round_trip), Err(Error::Entry(_))));
     }
 }
 
@@ -146,17 +146,51 @@ fn failed_entry_still_restores_and_verifies_without_hiding_the_error() {
 fn restoration_needs_a_valid_ack_and_hardware_readback() {
     for bad in [Failure, Timeout, Corrupt(3, 1), Get(1)] {
         let io = Fake::new([PID, HW, ENTER, SW, (RESTORE.0, bad), HW]);
-        assert!(io.run(round_trip).is_err());
+        assert!(matches!(
+            io.run(round_trip),
+            Err(Error::Restore { set: Some(_), .. })
+        ));
     }
     for bad in [Get(2), Failure, Timeout, LateGet(1), Ack] {
         let io = Fake::new([PID, HW, ENTER, SW, RESTORE, (MODE, bad)]);
-        assert!(io.run(round_trip).is_err());
+        assert!(matches!(
+            io.run(round_trip),
+            Err(Error::Restore {
+                verify: Some(_),
+                ..
+            })
+        ));
     }
 }
 
 #[test]
+fn loss_of_all_three_replies_requires_manual_recovery() {
+    let io = Fake::new([
+        PID,
+        HW,
+        (ENTER.0, Timeout),
+        (RESTORE.0, Timeout),
+        (MODE, Timeout),
+    ]);
+    assert!(matches!(
+        io.run(round_trip),
+        Err(Error::Restore {
+            entry: Some(_),
+            set: Some(_),
+            verify: Some(_),
+        })
+    ));
+}
+
+#[test]
 fn recovery_never_enters_software_or_changes_existing_hardware_mode() {
-    assert!(Fake::new([PID, HW]).run(recover).is_ok());
-    assert!(Fake::new([PID, SW, RESTORE, HW]).run(recover).is_ok());
+    assert!(matches!(
+        Fake::new([PID, HW]).run(recover),
+        Ok(Outcome::AlreadyHardware)
+    ));
+    assert!(matches!(
+        Fake::new([PID, SW, RESTORE, HW]).run(recover),
+        Ok(Outcome::Recovered)
+    ));
     assert!(Fake::new([PID, SW, RESTORE, SW]).run(recover).is_err());
 }
