@@ -91,6 +91,12 @@ Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b
 
 진입 시도 중 통신이 끊기면 소프트웨어 모드에 진입했을 가능성을 고려해 같은 연결에서만 제한 시간 내에 복귀를 시도한다. [콘솔 처리기](https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler)는 해당 Glance 프로세스의 전환 구간에만 등록한다. 시스템이나 셸의 단축키 설정을 바꾸지 않는다.
 
+### P2 D 일반 조명 시험
+
+[시험 D](P2-D.md)는 [Garulf의 버퍼 구분](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/command.rs)과 [패킷 구성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs), [ckb-next의 RGB 전송](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/led_bragi.c#L116-L147)을 참고했다. 일반 실시간 조명 버퍼 `0x22`에만 핸들 0으로 접근한다. [ckb-next의 보조 조명 간섭 기록](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/device_bragi.c#L94-L119)을 고려해 보조 버퍼는 열지 않는다. 외부 코드는 포함하지 않았다.
+
+상단 3, 키패드 3, G1, G6, 양측, 다이얼 링의 후보 인덱스는 32, 91, 131, 136, 160~181, 182~189다. 실제 기기에서 위치와 RGB 순서를 대조해야 한다. 명령·상태가 일치하고 추가 응답 데이터가 없는 경우에만 다음 단계로 진행한다. 같은 쓰기 명령의 지연 응답을 구분하기 어려우므로 응답 수를 점등 검증 결과로 사용하지 않는다.
+
 ### `1B7C` 최초 시험 순서
 
 | 단계 | 실행 범위 | 통과 기준 |

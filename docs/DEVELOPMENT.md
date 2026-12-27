@@ -11,6 +11,7 @@
 | P2 A 일부 | `3ed6893` Windows 열거, `9a7f0b4` 명령 | MSVC 대상 타입 검사와 GNU LLVM 대상 교차 링크 완료. 사용자 제공 [Windows 실행 결과](P2-A.md#1b7c-첫-windows-관측)로 `44875be`의 모의 실행과 1B7C 한 대의 보고서 크기를 확인했다. 실기 트래픽과 입력 보존은 미확인이다. |
 | P2 B 속성 조회 | `a8c3306` GET 코덱·순서·경합, `cd9f509` 중복 거부, `94766d4` Windows 진단 CLI, `5d0eaf5` 쓰기 시도 집계, `e15f59c` 재열거 수정 | [Windows 시험 B](P2-B.md#시험-b-결과)에서 `31f83be`로 1B7C 한 대의 속성 3개를 확인했다. 제어 모드는 시험하지 않았다. |
 | P2 C 왕복 통과 | `fbb6da3` 비동기 통신 직렬화, `1739d13` 모드 왕복, `f2ef068` Windows 확인창·복구 | [시험 C](P2-C.md)는 `ef67690`에서 쓰기 시도 9건, 하드웨어→소프트웨어→하드웨어, 종료 코드 0을 확인했다. 사용자가 입력·프로필 복귀를 확인했다. |
+| P2 D 실기 대기 | `1bc0fbc` RGB 패킷·순서·복구, `cd0a210` 확인창과 CLI | [시험 D](P2-D.md)는 Windows에서 실제 점등 위치, 색상, 일반 입력과 프로필 복귀를 확인해야 한다. |
 | P3 일부 | `1edccb2` CPU·RAM·GPU 계산 | tests/metrics.rs에서 첫 샘플·역행·결측·엔진 집계 검사. 실제 Win32·PDH 호출과 부하 측정은 남았다. |
 | P4·P5 일부 | `7752a7b` 버튼·다이얼 순수 정책, `c261878` [기존 셸 조사와 격리 시험](SHELL.md) | BLE HID++·Core Audio·Windows 입력·실제 원격 복사 및 반환은 미구현이다. |
 | P6·P7 | 대기 | 트레이·설정 창·자동 시작·장시간 복구·리소스 비교는 아직 수행할 수 없다. |
@@ -23,6 +24,11 @@
 cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ~~~
+
+## P2 D 진단 빌드
+
+- 사용자 기기에서 `ef67690`의 모드 왕복과 입력·프로필 복귀가 확인됐다. 강제 종료나 수동 복구 시험으로 확대 해석하지 않는다.
+- Rust **79건**, fmt, Clippy, Node 데모, 격리 ZLE, Release 모의 실행, Windows MSVC 대상 check·Clippy와 Windows x64 GNU LLVM 교차 링크를 통과했다. src/rgb.rs에서 RGB 인덱스·바이트·응답을 검사하고 tests/light_trial.rs에서 순서, 대기, 실패·시간 초과·경합 시 중단과 자동 복귀를 모의 시험했다. Windows 실행과 실제 LED는 미검증이다.
 
 ## P2 C 진단 빌드
 
