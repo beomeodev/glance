@@ -1,5 +1,6 @@
 //! A temporary foreground window, with no text input or keyboard hooks.
 use crate::events::{LEFT_MS, WINDOW_MS};
+use crate::light_trial::STATIC_MS;
 use std::ptr::{null, null_mut};
 use std::sync::{
     Arc, OnceLock,
@@ -21,7 +22,23 @@ use windows_sys::{
 };
 
 const LEFT_SECONDS: u64 = LEFT_MS / 1000;
-const TOTAL_SECONDS: u64 = WINDOW_MS / 1000;
+const EVENT_SECONDS: u64 = WINDOW_MS / 1000;
+const HOLD_SECONDS: u64 = STATIC_MS / 1000;
+
+#[derive(Clone, Copy)]
+enum Trial {
+    Events,
+    Hold,
+}
+
+impl Trial {
+    fn duration_secs(self) -> u64 {
+        match self {
+            Self::Events => EVENT_SECONDS,
+            Self::Hold => HOLD_SECONDS,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Signals {
@@ -36,16 +53,24 @@ pub(super) struct Guide {
 
 impl Guide {
     pub(super) fn start() -> Result<Self, u32> {
+        Self::launch(Trial::Events)
+    }
+
+    pub(super) fn start_hold() -> Result<Self, u32> {
+        Self::launch(Trial::Hold)
+    }
+
+    fn launch(trial: Trial) -> Result<Self, u32> {
         let signals = Arc::new(Signals::default());
         let ui = signals.clone();
         // A rendezvous means the UI cannot be left waiting for begin() if
         // window creation outlives the caller's startup timeout.
         let (ready, receive) = sync_channel(0);
         std::thread::Builder::new()
-            .spawn(move || match Window::open() {
+            .spawn(move || match Window::open(trial) {
                 Ok(window) => {
                     if ready.send(Ok(window.hwnd as usize)).is_ok() {
-                        window.run(&ui);
+                        window.run(&ui, trial);
                     }
                     ui.closed.store(true, Ordering::Release);
                 }
@@ -93,9 +118,9 @@ impl Drop for Guide {
     }
 }
 
-fn instructions(seconds: u64) -> String {
-    match seconds {
-        0..LEFT_SECONDS => format!(
+fn instructions(trial: Trial, seconds: u64) -> String {
+    match (trial, seconds) {
+        (Trial::Events, 0..LEFT_SECONDS) => format!(
             "1 / 2     G키와 왼쪽 다이얼     ·     이 단계 {}초 남음\r\n\r\n\
              1.  왼쪽 Shift 키를 한 번 누르고 떼세요. (준비)\r\n\
              2.  G1부터 G6까지 순서대로 한 번씩 누르고 떼세요.\r\n\
@@ -103,12 +128,20 @@ fn instructions(seconds: u64) -> String {
              4.  시계 방향 한 칸, 반시계 방향 한 칸 돌리세요.",
             LEFT_SECONDS - seconds
         ),
-        LEFT_SECONDS..TOTAL_SECONDS => format!(
+        (Trial::Events, LEFT_SECONDS..EVENT_SECONDS) => format!(
             "2 / 2     오른쪽 볼륨 롤러     ·     {}초 남음\r\n\r\n\
              음량이 튄 적이 있으면 롤러를 건드리지 말고\r\n\
              그대로 기다리세요.\r\n\r\n\
              정상일 때만 위아래로 한 칸씩 돌려 보세요.",
-            TOTAL_SECONDS - seconds
+            EVENT_SECONDS - seconds
+        ),
+        (Trial::Hold, 0..HOLD_SECONDS) => format!(
+            "G1 파란색     ·     {seconds}초 경과     ·     {}초 남음\r\n\r\n\
+             조명 신호를 한 번만 보냈습니다.\r\n\
+             키를 누르지 말고 G1이 계속 파란색인지 보세요.\r\n\
+             불이 일찍 꺼지거나 색이 바뀌면\r\n\
+             그때의 경과 시간을 기억해 주세요.",
+            HOLD_SECONDS - seconds
         ),
         _ => "복귀 중 · 키보드가 원래 모드로 돌아갈 때까지 기다려 주세요.".into(),
     }
@@ -137,7 +170,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 impl Window {
-    fn open() -> Result<Self, u32> {
+    fn open(trial: Trial) -> Result<Self, u32> {
         // SAFETY: class, procedure and UTF-16 literals live for the process.
         // Windows and font are created and freed only on this thread.
         unsafe {
@@ -162,7 +195,10 @@ impl Window {
             view.hwnd = CreateWindowExW(
                 WS_EX_TOPMOST,
                 view.class.lpszClassName,
-                w!("Glance  ·  K100 입력 시험"),
+                match trial {
+                    Trial::Events => w!("Glance  ·  K100 입력 시험"),
+                    Trial::Hold => w!("Glance  ·  K100 조명 유지 시험"),
+                },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,
                 (GetSystemMetrics(SM_CYSCREEN) - 340) / 2,
@@ -242,7 +278,8 @@ impl Window {
         }
     }
 
-    fn run(&self, signals: &Signals) {
+    fn run(&self, signals: &Signals, trial: Trial) {
+        let duration = trial.duration_secs();
         let mut msg = MSG::default();
         let mut shown = None;
         // SAFETY: all handles belong to this window thread. SetWindowTextW
@@ -259,17 +296,20 @@ impl Window {
                 // Compute from begin(), never count timer ticks or extend the
                 // observation window if a timer was delayed.
                 let elapsed = start.elapsed();
-                let second = elapsed.as_secs().min(TOTAL_SECONDS);
+                let second = elapsed.as_secs().min(duration);
                 if shown != Some(second) {
                     shown = Some(second);
-                    let text: Vec<u16> = instructions(second).encode_utf16().chain([0]).collect();
+                    let text: Vec<u16> = instructions(trial, second)
+                        .encode_utf16()
+                        .chain([0])
+                        .collect();
                     if SetWindowTextW(self.label, text.as_ptr()) == 0 {
                         break;
                     }
                 } else if msg.message != WM_TIMER {
                     continue;
                 }
-                if second == TOTAL_SECONDS {
+                if second == duration {
                     KillTimer(self.hwnd, 1);
                 } else if SetTimer(self.hwnd, 1, 1000 - elapsed.subsec_millis(), None) == 0 {
                     break;

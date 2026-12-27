@@ -1,4 +1,4 @@
-//! Shared exclusive access checks for P2 B/C/D/E. Only confirmed P2 C/D/E
+//! Shared exclusive access checks for P2. Only confirmed device
 //! trials can attempt a software mode transition.
 use super::{
     Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, event_guide::Guide,
@@ -207,10 +207,34 @@ pub fn mode_trial() -> Result<mode::Outcome, ProbeError> {
 
 pub fn light_trial() -> Result<(), ProbeError> {
     trial(confirm::confirm_lighting(), |io, _| {
-        light_trial::run(io).map_err(|error| match error {
-            light_trial::Error::Mode(reason) => ProbeError::Mode(reason),
-            reason => ProbeError::Lighting(reason),
-        })
+        light_trial::run(io).map_err(lighting_error)
+    })
+}
+
+fn lighting_error(error: light_trial::Error<io::Error>) -> ProbeError {
+    match error {
+        light_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+        reason => ProbeError::Lighting(reason),
+    }
+}
+
+impl light_trial::HoldGuide for Guide {
+    fn begin(&self) -> bool {
+        Guide::begin(self).is_some()
+    }
+
+    fn cancelled(&self) -> bool {
+        console::interrupted() || Guide::cancelled(self)
+    }
+}
+
+pub fn hold_trial() -> Result<light_trial::Hold, ProbeError> {
+    trial(confirm::confirm_hold(), |io, _| {
+        let guide = Guide::start_hold().map_err(ProbeError::Guide)?;
+        if guide.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        light_trial::hold(io, &guide).map_err(lighting_error)
     })
 }
 

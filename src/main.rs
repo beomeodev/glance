@@ -29,6 +29,9 @@ fn main() -> ExitCode {
         (Some("light-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             light_test()
         }
+        (Some("hold-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            hold_test()
+        }
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
@@ -37,7 +40,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | recover) --confirm-1b7c"
+                "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | hold-test | recover) --confirm-1b7c"
             );
             ExitCode::from(2)
         }
@@ -54,6 +57,8 @@ use windows_only as properties;
 use windows_only as mode_test;
 #[cfg(not(windows))]
 use windows_only as light_test;
+#[cfg(not(windows))]
+use windows_only as hold_test;
 #[cfg(not(windows))]
 use windows_only as event_test;
 #[cfg(not(windows))]
@@ -145,6 +150,71 @@ fn light_test() -> ExitCode {
     println!("6 frame acknowledgements | Hardware -> Software -> Hardware");
     println!("Verify positions, colors, original profile and normal input.");
     ExitCode::SUCCESS
+}
+
+#[cfg(windows)]
+fn hold_test() -> ExitCode {
+    println!("P2 hold | 1B1C:1B7C | G1 blue once | keep this window open");
+    let result = glance::windows::hold_trial();
+    let attempts = glance::windows::report_write_attempts();
+    match result {
+        Ok(hold) => show_hold(hold, attempts),
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            if matches!(
+                error,
+                glance::windows::ProbeError::Lighting(_)
+                    | glance::windows::ProbeError::Mode(glance::mode::Error::IdleReadback(_))
+            ) {
+                println!("Hardware return verified after error.");
+            }
+            eprintln!("Stopped: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn show_hold(hold: glance::light_trial::Hold, attempts: usize) -> ExitCode {
+    if !check_attempts(attempts, hold.expected_attempts()) {
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "G1 frame acknowledgements=1 | hold={}ms | stopped={}",
+        hold.elapsed_ms, hold.stopped
+    );
+    if hold.already_hardware {
+        println!("Mode before cleanup: Hardware | no new mode request");
+    } else {
+        println!("Mode before cleanup: Software | Hardware return verified");
+    }
+    println!("Check visible G1 duration, original profile and normal input.");
+    if hold.stopped || hold.already_hardware || hold.elapsed_ms < glance::light_trial::STATIC_MS {
+        return ExitCode::from(3);
+    }
+    ExitCode::SUCCESS
+}
+
+#[test]
+fn static_observation_requires_full_duration_and_software_before_cleanup() {
+    use glance::light_trial::{Hold, STATIC_MS};
+    let result = |elapsed_ms, stopped, already_hardware, attempts| {
+        show_hold(
+            Hold {
+                elapsed_ms,
+                stopped,
+                already_hardware,
+            },
+            attempts,
+        )
+    };
+    assert_eq!(result(STATIC_MS, false, false, 13), ExitCode::SUCCESS);
+    assert_eq!(result(STATIC_MS, false, false, 14), ExitCode::FAILURE);
+    assert_eq!(result(STATIC_MS, false, true, 10), ExitCode::from(3));
+    assert_eq!(result(STATIC_MS, false, true, 11), ExitCode::FAILURE);
+    assert_eq!(result(STATIC_MS, false, true, 13), ExitCode::FAILURE);
+    assert_eq!(result(STATIC_MS, true, false, 13), ExitCode::from(3));
+    assert_eq!(result(STATIC_MS - 1, false, false, 13), ExitCode::from(3));
 }
 
 #[cfg(windows)]

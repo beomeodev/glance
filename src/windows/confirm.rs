@@ -47,6 +47,26 @@ pub fn confirm_lighting() -> bool {
     }
 }
 
+pub fn confirm_hold() -> bool {
+    // SAFETY: static, terminated UTF-16. Ask before opening any device.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "이전 조명 시험 후 기존 프로필과 일반 입력이 정상일 때만 진행하세요.\r\n\
+                iCUE를 종료하고 Glance-Recover.cmd와 마우스를 준비하세요.\r\n\r\n\
+                G1에만 파란색을 한 번 보내고 75초 동안 유지되는지 확인합니다.\r\n\
+                키를 누르지 말고 안내 창을 앞에 두세요. 다른 창으로 전환하면 중단됩니다.\r\n\
+                시험이 끝나거나 안내 창의 시험 중단 또는 ×를 누르면 복귀를 시도합니다.\r\n\r\n\
+                PowerShell을 닫거나 키보드 USB를 분리하지 마세요.\r\n\
+                지금 조명 유지 시험을 시작할까요?"
+            ),
+            w!("Glance · K100 (1B7C) 조명 유지 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
 pub fn confirm_events() -> bool {
     // SAFETY: static, terminated UTF-16. Ask before opening any device.
     unsafe {
