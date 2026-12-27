@@ -12,6 +12,7 @@ pub mod input;
 pub mod lights;
 pub mod metrics;
 pub mod mocks;
+pub mod mode;
 pub mod output;
 pub mod probe;
 pub mod properties;

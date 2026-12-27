@@ -42,6 +42,17 @@ pub fn request(property: Property) -> [u8; REPORT_LEN] {
 /// The response echoes GET but has no property or transaction ID. The caller
 /// must serialize requests and discard the session on loss of synchronization.
 pub fn decode(property: Property, report: &[u8]) -> Result<Value, DecodeError> {
+    let value = response_word(GET, report)?;
+    match property {
+        Property::ProductId => u16::try_from(value)
+            .map(Value::ProductId)
+            .map_err(|_| DecodeError::ProductWidth),
+        Property::Firmware => Ok(Value::Firmware(value)),
+        Property::Layout => Ok(Value::Layout(value)),
+    }
+}
+
+pub(crate) fn response_word(command: u8, report: &[u8]) -> Result<u32, DecodeError> {
     if report.len() != REPORT_LEN {
         return Err(DecodeError::Length);
     }
@@ -53,7 +64,7 @@ pub fn decode(property: Property, report: &[u8]) -> Result<Value, DecodeError> {
     if report[1] != 0 {
         return Err(DecodeError::Header);
     }
-    if report[2] != GET {
+    if report[2] != command {
         return Err(DecodeError::Command);
     }
     if report[3] != 0 {
@@ -63,12 +74,7 @@ pub fn decode(property: Property, report: &[u8]) -> Result<Value, DecodeError> {
     if report[8..].iter().any(|&byte| byte != 0) {
         return Err(DecodeError::UnexpectedTail);
     }
-    let value = u32::from_le_bytes([report[4], report[5], report[6], report[7]]);
-    match property {
-        Property::ProductId => u16::try_from(value)
-            .map(Value::ProductId)
-            .map_err(|_| DecodeError::ProductWidth),
-        Property::Firmware => Ok(Value::Firmware(value)),
-        Property::Layout => Ok(Value::Layout(value)),
-    }
+    Ok(u32::from_le_bytes([
+        report[4], report[5], report[6], report[7],
+    ]))
 }
