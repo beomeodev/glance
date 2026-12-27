@@ -179,3 +179,76 @@ fn malformed_input_invalidates_an_otherwise_complete_trial() {
         assert!(!summary.matches_sequence(), "offset {offset}");
     }
 }
+
+#[test]
+fn full_volume_counts_belong_to_the_phase_of_each_rising_edge() {
+    let mut summary = replay(&sequence());
+    summary.observe(&keys(&[103]), 12_999);
+    summary.observe(&keys(&[103]), 13_000); // Still held across the boundary.
+    summary.observe(&keys(&[]), 13_001);
+    assert!(!summary.matches_sequence());
+    let text = summary.to_string();
+    assert!(
+        text.contains("Left phase: vendor volume up=1 down=0"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Roller phase: dial steps=0 | vendor volume up=0 down=0"),
+        "{text}"
+    );
+}
+
+#[test]
+fn repeated_volume_snapshots_are_distinct_from_a_burst_of_twenty_presses() {
+    let mut held = replay(&sequence());
+    let mut burst = replay(&sequence());
+    for i in 0..20 {
+        let t = 13_000 + i * 10;
+        held.observe(&keys(&[103]), t);
+        burst.observe(&keys(&[103]), t);
+        burst.observe(&keys(&[]), t + 1);
+    }
+    held.observe(&keys(&[]), 14_000);
+    held.observe(&keys(&[104]), 15_000);
+    held.observe(&keys(&[]), 15_001);
+    assert!(held.matches_sequence());
+    assert!(held.to_string().contains("vendor volume up=1 down=1"));
+    assert!(!burst.matches_sequence());
+    let text = burst.to_string();
+    assert!(
+        text.contains("Roller phase: dial steps=0 | vendor volume up=20 down=0"),
+        "{text}"
+    );
+    assert!(text.contains("sequence=CHECK"));
+}
+
+#[test]
+fn partial_reversed_or_extra_vendor_volume_edges_require_review() {
+    for edges in [&[103][..], &[104], &[104, 103], &[103, 104, 103]] {
+        let mut summary = replay(&sequence());
+        for (i, key) in edges.iter().enumerate() {
+            let t = 13_000 + i as u64 * 10;
+            summary.observe(&keys(&[*key]), t);
+            summary.observe(&keys(&[]), t + 1);
+        }
+        assert!(!summary.matches_sequence(), "{edges:?}");
+        assert!(
+            summary
+                .to_string()
+                .contains("unexpected=true sequence=CHECK")
+        );
+    }
+}
+
+#[test]
+fn extra_intentional_click_and_turn_preserve_totals_without_passing_fixed_script() {
+    let mut reports = sequence();
+    reports.splice(15..15, [keys(&[137]), keys(&[])]);
+    reports.push(dial(-1));
+    let summary = replay(&reports);
+    assert!(!summary.matches_sequence());
+    let text = summary.to_string();
+    assert!(text.contains("Center=2/2"));
+    assert!(text.contains("Left dial: CW=1 CCW=2"));
+    assert!(text.contains("malformed=0 unexpected=true sequence=CHECK"));
+}

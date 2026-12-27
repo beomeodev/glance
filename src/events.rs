@@ -14,7 +14,8 @@ pub struct Summary {
     up: [u32; 7],
     clockwise: u32,
     counterclockwise: u32,
-    volume: [u32; 2],
+    left_phase_volume: [u32; 2],
+    roller_phase_volume: [u32; 2],
     roller_dial_steps: u32,
     bitmap_seen: bool,
     malformed: u32,
@@ -94,8 +95,18 @@ impl Summary {
             if index >= 7 {
                 self.unexpected |= !roller;
                 if down {
-                    let count = &mut self.volume[index - 7];
+                    // Attribute each rising edge to its own window, even when
+                    // the release lands on the other side of the boundary.
+                    let volume = if roller {
+                        &mut self.roller_phase_volume
+                    } else {
+                        &mut self.left_phase_volume
+                    };
+                    let count = &mut volume[index - 7];
                     *count = count.saturating_add(1);
+                    // Optional vendor notifications, when present, should
+                    // follow the requested single up then single down.
+                    self.unexpected |= !matches!(*volume, [1, 0] | [1, 1]);
                 }
                 continue;
             }
@@ -114,11 +125,15 @@ impl Summary {
         }
     }
 
-    /// Only certifies the left-side sequence and absence of observed cross-talk.
-    /// Windows volume changes require an independent user observation.
+    fn unexpected(&self) -> bool {
+        self.unexpected || !matches!(self.roller_phase_volume, [0, 0] | [1, 1])
+    }
+
+    /// A match only describes the observed vendor signals. Neither silence
+    /// nor a single pair of edges proves that Windows volume was stable.
     pub fn matches_sequence(&self) -> bool {
         self.progress == 16
-            && !self.unexpected
+            && !self.unexpected()
             && self.malformed == 0
             && !self.held_at_start
             && self.previous == Some(0)
@@ -141,8 +156,13 @@ impl fmt::Display for Summary {
         )?;
         writeln!(
             f,
+            "Left phase: vendor volume up={} down={}",
+            self.left_phase_volume[0], self.left_phase_volume[1]
+        )?;
+        writeln!(
+            f,
             "Roller phase: dial steps={} | vendor volume up={} down={}",
-            self.roller_dial_steps, self.volume[0], self.volume[1]
+            self.roller_dial_steps, self.roller_phase_volume[0], self.roller_phase_volume[1]
         )?;
         write!(
             f,
@@ -150,7 +170,7 @@ impl fmt::Display for Summary {
             self.bitmap_seen,
             self.held_at_start,
             self.malformed,
-            self.unexpected,
+            self.unexpected(),
             if self.matches_sequence() {
                 "MATCH"
             } else {

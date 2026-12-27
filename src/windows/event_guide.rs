@@ -105,8 +105,9 @@ fn instructions(seconds: u64) -> String {
         ),
         LEFT_SECONDS..TOTAL_SECONDS => format!(
             "2 / 2     오른쪽 볼륨 롤러     ·     {}초 남음\r\n\r\n\
-             오른쪽 볼륨 롤러만 위아래로 한 칸씩 돌리세요.\r\n\
-             Windows 음량이 올라갔다 내려오는지 확인하세요.",
+             음량이 튄 적이 있으면 롤러를 건드리지 말고\r\n\
+             그대로 기다리세요.\r\n\r\n\
+             정상일 때만 위아래로 한 칸씩 돌려 보세요.",
             TOTAL_SECONDS - seconds
         ),
         _ => "복귀 중 · 키보드가 원래 모드로 돌아갈 때까지 기다려 주세요.".into(),

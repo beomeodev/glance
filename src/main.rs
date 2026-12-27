@@ -168,7 +168,7 @@ fn event_test() -> ExitCode {
     }
     println!("Mode readback: Hardware -> Software -> Hardware");
     println!("{summary}");
-    println!("Verify Windows volume up/down, original profile and normal input.");
+    println!("Windows volume not measured. Verify original profile and normal input.");
     if summary.matches_sequence() {
         ExitCode::SUCCESS
     } else {
