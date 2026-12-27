@@ -1,6 +1,6 @@
 # K100 RGB 하드웨어 호환성 및 소스 검토
 
-2026-12-27 · Windows용 Glance 설계 근거 · **사용자 기기 식별 완료, Windows 제어 실험 전**
+2026-12-27 · Windows용 Glance 설계 근거 · **1B7C 한 대에서 속성 확인 완료, 모드 전환 실험 전**
 
 **우선 대상은 K100 RGB OPX(USB `1B1C:1B7C`)로 확정했다.** 사용자가 제공한 Windows 장치 열거 결과에서 이 ID를 확인했다. 첫 번째 실기 관문은 해당 키보드가 소프트웨어 모드에서 문자 입력, 오른쪽 볼륨 롤러와 미디어 키를 유지하면서 G키와 왼쪽 다이얼 이벤트를 개별로 전달하는지 확인하는 것이다. iCUE 삭제와 자동 시작 등록은 이 판정을 얻기 위한 선행 조건이 아니다.
 
@@ -9,7 +9,7 @@
 - [Garulf/corsair-keyboard @ fcc89b7](https://github.com/Garulf/corsair-keyboard/tree/fcc89b73f249077b7d7a42931e8a85c29e879844)의 [Cargo.toml](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L5-L10) 기준 버전은 `0.1.0`, Rust 2024, `rust-version = 1.95`다. 이는 참조 프로젝트의 빌드 요건이다. 해당 저장소의 코드 링크를 이 커밋에 고정했다.
 - [커세어 기계식 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/NA_K100_RGB_Mechanical_QSG_AC.pdf)와 [광축 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/AP_K100_RGB_Optical_Mechanical_QSG_Web_AD.pdf)는 자체 프로필 재생과 소프트웨어 제어를 구분한다. 외부 프로그램이 조명 제어권을 얻은 후에도 온보드 매크로가 그대로 동작한다고 가정하지 않는다.
 - 상류의 [라이선스 선택지](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L8)는 MIT 또는 Apache-2.0이다. 직접 코드를 가져올 때는 선택한 조건과 포함 범위를 기록한다. MIT를 선택하면 [저작권 및 허가 고지 전문](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/LICENSE-MIT)을 해당 코드와 배포물에 함께 둔다. 이 문서는 코드 재배포 없이 동작과 차이점을 기록한다.
-- 소스, 문서 및 사용자가 제공한 장치 식별 결과를 검토했다. Glance의 Windows 빌드, 제어 연결, 펌웨어별 호환성, 물리 LED 위치 및 CPU·메모리 측정은 수행하지 않았다.
+- 소스, 문서 및 사용자가 제공한 [Windows 속성 확인 결과](P2-B.md#시험-b-결과)를 검토했다. 모드 전환과 복귀, 펌웨어별 호환성, 물리 LED 위치 및 Glance 상주 CPU·메모리 측정은 남아 있다.
 
 ## 2. Windows에서 가장 먼저 확인할 사항
 
@@ -84,6 +84,12 @@ Get-PnpDevice -PresentOnly | ForEach-Object { if ($_.InstanceId -match 'VID_1B1C
 Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs), [속성 번호](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/property.rs), [K100 조회](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/device.rs)를 참고했다. 외부 소스나 의존성을 추가하지 않고 GET(`02`)의 제품 ID(`12`), 펌웨어(`13`), 물리 배열(`41`)만 구현했다. 번호는 16진수다. [1B7C에서 관측한 명령 보고서 길이](P2-A.md#1b7c-첫-windows-관측) 이외에 응답 헤더, 여백, 숫자 인코딩은 미검증 가정이다.
 
 [사전 검사](P2-B.md)는 메타데이터와 알려진 경합 후보만 검사한다. 별도 속성 명령에서는 독점으로 연 명령 컬렉션에 한해 [HidD_FlushQueue](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_flushqueue)로 수신 대기 보고서를 비우고 하나씩 요청한다. GET 응답에는 속성 번호가 없다. 동일 값은 정상일 가능성이 있어도 중복과 구별할 수 없어 중단한다. 값이 서로 달라도 순서만으로 출처를 보증할 수 없으므로 장치 표시와 대조한다.
+
+### P2 C 모드 전환과 반환
+
+[시험 C](P2-C.md)는 [모드 속성 정의](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/property.rs), [패킷 구성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs#L28-L36), [ckb-next의 현재 모드 조회](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/device_bragi.c#L152-L162)를 참고했다. SET 명령은 동작 모드 속성 `0x03`의 하드웨어(1)와 소프트웨어(2)만 생성한다. 응답 코드 확인 후 GET으로 각 전환 결과를 다시 확인한다. 기존 키맵, 버퍼, 프로필, LED 데이터는 건드리지 않는다. [상류 세션](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/session.rs)과 1BC5 모의 결과는 1B7C 성공의 근거로 사용하지 않는다.
+
+진입 시도 중 통신이 끊기면 소프트웨어 모드에 진입했을 가능성을 고려해 같은 연결에서만 제한 시간 내에 복귀를 시도한다. [콘솔 처리기](https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler)는 해당 Glance 프로세스의 전환 구간에만 등록한다. 시스템이나 셸의 단축키 설정을 바꾸지 않는다.
 
 ### `1B7C` 최초 시험 순서
 
