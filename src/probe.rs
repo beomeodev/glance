@@ -19,6 +19,7 @@ pub enum Error<E> {
     Conflict(Clearance),
     Transport(Property, E),
     Response(Property, DecodeError),
+    Ambiguous(Property),
 }
 
 pub trait Transport {
@@ -61,15 +62,27 @@ pub fn run<T: Transport>(snapshot: &[Collection], io: &mut T) -> Result<Info, Er
                     Reply::ProductId(v)
                 }
                 Value::Firmware(v) => {
+                    // The wire format cannot distinguish repeated GET replies
+                    // from genuinely identical values. Fail closed on either.
+                    if pid.map(u32::from) == Some(v) {
+                        return Err(Error::Ambiguous(property));
+                    }
                     firmware = Some(v);
                     Reply::Firmware
                 }
                 Value::Layout(v) => {
+                    if pid.map(u32::from) == Some(v) || firmware == Some(v) {
+                        return Err(Error::Ambiguous(property));
+                    }
                     layout = Some(v);
                     Reply::Layout
                 }
             };
         event = check.reply(ticket, reply, io.elapsed_ms());
+    }
+    let clearance = io.clearance();
+    if clearance != Clearance::Clear {
+        return Err(Error::Conflict(clearance));
     }
     match (pid, firmware, layout) {
         (Some(pid), Some(firmware), Some(layout)) => Ok(Info {

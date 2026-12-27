@@ -13,6 +13,7 @@ struct Fake {
     wrong_pid: bool,
     slow: bool,
     bad_status: bool,
+    duplicate: Option<(u8, u32)>,
 }
 
 impl Transport for Fake {
@@ -39,6 +40,7 @@ impl Transport for Fake {
             return Err(());
         }
         let value: u32 = match request[3] {
+            key if self.duplicate.is_some_and(|(when, _)| key == when) => self.duplicate.unwrap().1,
             0x12 if self.wrong_pid => 0x1bc5,
             0x12 => 0x1b7c,
             0x13 => 0x123456,
@@ -71,7 +73,7 @@ fn only_three_serial_property_reads_no_mode_change() {
 #[test]
 fn fail_before_first_send_and_recheck_between_requests() {
     let mut bus = mock_k100();
-    for n in 0..=2 {
+    for n in 0..=3 {
         let mut io = Fake {
             blocked_after: Some(n),
             ..Fake::default()
@@ -86,6 +88,25 @@ fn fail_before_first_send_and_recheck_between_requests() {
         Err(Error::Policy(Failure::Descriptor))
     ));
     assert!(io.sent.is_empty());
+}
+
+#[test]
+fn repeated_get_payload_cannot_be_published_as_another_property() {
+    for (key, payload, stop, expected) in [
+        (0x13, 0x1b7c, 2, Property::Firmware),
+        (0x41, 0x1b7c, 3, Property::Layout),
+        (0x41, 0x123456, 3, Property::Layout),
+    ] {
+        let mut io = Fake {
+            duplicate: Some((key, payload)),
+            ..Fake::default()
+        };
+        assert!(matches!(
+            run(&mock_k100().collections, &mut io),
+            Err(Error::Ambiguous(property)) if property == expected
+        ));
+        assert_eq!(io.sent.len(), stop);
+    }
 }
 
 #[test]
