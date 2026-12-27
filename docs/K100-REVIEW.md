@@ -17,7 +17,7 @@
 
 | PID | 상류 모델명 | 상류 tested | Glance 초기 취급 |
 |---|---|---|---|
-| **`1B7C`** | **K100 RGB Optical-Mechanical (OPX)** | **false** | **실제 대상. 최우선 시험, 제어 미검증** |
+| **`1B7C`** | **K100 RGB Optical-Mechanical (OPX)** | **false** | **실제 대상. 한 대에서 모드 왕복, 여섯 곳 점등, G키·왼쪽 다이얼 수신 관찰** |
 | `1BC5` | K100 RGB Optical-Mechanical | true | 비교 자료에 한정 |
 | `1B7D` | K100 RGB Mechanical | false | 후순위 변형, 자동 제어 제외 |
 | 기타 | 확인 불가 | — | 자동 제어하지 않고 식별 정보만 표시 |
@@ -101,9 +101,11 @@ Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b
 
 [시험 E](P2-E.md)는 한 대의 FF42:0002에서 읽은 65바이트 보고서에 Windows의 보고서 ID 자리 1바이트가 포함된다고 가정한다. [알림 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/notification.rs#L13-L31)과 [상태 변화 해석](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/input.rs#L16-L48)을 대조했다. ID 자리 바로 다음 바이트가 0일 때 알림 0x02는 하위 비트부터 읽고 0x05의 속성 0x60은 부호 있는 16비트 회전량으로 읽는다. 양수는 시계 방향이라는 가설을 한 칸씩 시험한다.
 
-[키 인덱스](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/keys.rs#L152-L178)에서 G1~G6와 중앙 버튼은 131~137, 음량은 103·104가 후보다. 눌린 대상이 없는 첫 보고로 기준을 잡는다. 저장하거나 표시하는 값은 선택한 버튼의 변화 횟수, 다이얼 회전량과 진단 판정뿐이다. 오른쪽 롤러가 Windows에서 독립적으로 동작하는지 사용자가 확인해야 한다.
+[키 인덱스](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/keys.rs#L148-L178)에서 G1~G6와 중앙 버튼은 131~137, 음량은 103·104가 후보다. 눌린 대상이 없는 첫 보고로 기준을 잡는다. 저장하거나 표시하는 값은 선택한 버튼의 변화 횟수, 다이얼 회전량과 진단 판정뿐이다. 오른쪽 롤러가 Windows에서 독립적으로 동작하는지 사용자가 확인해야 한다.
 
 상류의 [알림 속성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/property.rs#L16-L20)과 [진단 명령](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/cli/src/diag.rs#L254-L272)을 검토했다. 1B7C에서 설정이 유지되는지와 원래 값으로 복구하는 방법이 미확인이라 0x92를 쓰지 않는다. 이 빌드는 키 매핑을 변경하지 않으며 알림이 없을 때 다른 PID의 설정이나 일반 키보드 수집으로 대체하지 않는다.
+
+[첫 시험 E](P2-E.md)에서 G키와 왼쪽 다이얼 입력 합계는 사용자가 확인한 조작과 일치했다. 롤러 구간에서 왼쪽 다이얼 회전은 관측되지 않았다. 103·104는 [ckb-next의 정의](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/keymap.c#L418-L419)와도 일치하지만 사용자 기기에서 오른쪽 롤러의 양방향 신호와 실제 Windows 음량이 일대일로 대응하는지는 미확인이다. 기존 급등락의 원인은 단정하지 않는다. 포착한 제조사 이벤트로 Windows 음량을 다시 변경하지 않는다.
 
 ### `1B7C` 최초 시험 순서
 
@@ -113,7 +115,7 @@ Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b
 | B · 속성 확인 | 경합이 없을 때 별도 진단으로 제품 ID, 펌웨어와 물리 배열만 요청한다. 속성 요청은 USB 송신이 발생한다. | HID 열거 결과와 프로토콜의 제품 ID가 모두 `1B7C`다. 응답 오류 시 소프트웨어 모드 진입을 생략한다. |
 | C · 짧은 모드 왕복 | 복구 경로를 준비한 뒤 소프트웨어 모드에 짧게 진입하고 다른 설정을 변경하지 않고 즉시 반환한다. | 전후 모두 한영 입력과 일반 키, 미디어 제어가 정상이고 종료 시 장치가 기존 프로필로 돌아간다. |
 | D · 조명만 | 키 할당을 바꾸기 전에 낮은 밝기로 상단 숫자 3, 키패드 3, G1·G6, 양측·다이얼 링을 순차 점등한다. | 인접 키 오점등, 색 채널 뒤바뀜, 문자·미디어 입력 손실이 없다. 장식 영역만 불일치하면 해당 영역 제어를 보류한다. |
-| E · 이벤트만 | 실행 동작을 끈 채 G1~G6, 좌우 각 한 칸, 다이얼 중앙 클릭, 우측 볼륨 롤러를 따로 시험한다. | 각 G키와 중앙 클릭은 누름·해제 한 쌍, 회전은 방향과 칸 수가 일치한다. 오른쪽 볼륨 입력은 왼쪽 다이얼 동작과 섞이지 않는다. |
+| E · 이벤트만 | 실행 동작을 끈 채 G1~G6, 좌우 각 한 칸, 다이얼 중앙 클릭, 우측 볼륨 롤러를 따로 시험한다. 음량 급등락 이력이 있으면 롤러는 생략한다. | 각 G키와 중앙 클릭은 누름·해제 한 쌍, 회전은 방향과 칸 수가 일치한다. 오른쪽 볼륨 입력은 왼쪽 다이얼 동작과 섞이지 않는다. |
 
 각 단계가 실패하면 임시 제어를 해제하고 기본 입력을 먼저 확인한다. 입력이 손실된 상태에서도 종료할 수 있도록 클릭 가능한 해제 동작과 자동 반환 제한 시간을 준비한다. 다른 PID 설정을 추측해서 재시도하지 않는다.
 
