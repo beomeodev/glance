@@ -1,6 +1,8 @@
 //! Glance. Platform adapters feed observations into deterministic domain modules.
 #![deny(unsafe_code)]
 
+pub mod bragi;
+pub mod conflict;
 pub mod config;
 pub mod devices;
 pub mod diagnostics;
@@ -9,6 +11,7 @@ pub mod lights;
 pub mod metrics;
 pub mod mocks;
 pub mod output;
+pub mod probe;
 pub mod properties;
 pub mod reachability;
 pub mod session;

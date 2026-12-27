@@ -1,6 +1,10 @@
-//! P2 B simulation. Only accepts synthetic outcomes; there is no HID transport,
-//! real property decoder or software-mode transition here.
+//! P2 B sequencing policy, independent of HID transport and device access.
 use crate::devices::{Collection, K100_OPX, Status, inspect};
+
+pub fn candidate(snapshot: &[Collection]) -> bool {
+    let reports = inspect(snapshot);
+    reports.len() == 1 && reports[0].status == Status::UnverifiedPair
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Clearance {
@@ -29,7 +33,7 @@ impl Ticket {
 }
 
 /// Firmware and Layout stand for successful, complete decodes. Their on-device
-/// formats and values are deliberately unspecified until hardware verification.
+/// values are retained separately as numbers with no assumed layout mapping.
 pub enum Reply {
     ProductId(u16),
     Firmware,
@@ -54,7 +58,7 @@ pub enum Event {
     Request(Ticket),
     Ignored,
     Stopped(Failure),
-    /// All three synthetic observations arrived. Does not authorize device I/O.
+    /// All three observations arrived. Does not authorize device I/O.
     Complete,
 }
 
@@ -76,8 +80,7 @@ impl Check {
         deadline_ms: u64,
     ) -> Event {
         self.cancel();
-        let reports = inspect(snapshot);
-        if reports.len() != 1 || reports[0].status != Status::UnverifiedPair {
+        if !candidate(snapshot) {
             return Event::Stopped(Failure::Descriptor);
         }
         if clearance != Clearance::Clear {
