@@ -114,3 +114,32 @@ fn containers_are_isolated_anonymous_and_required() {
     assert_eq!(reports.len(), 2);
     assert!(reports.iter().all(|r| r.status == Status::MultipleDevices));
 }
+
+#[test]
+fn vendor_pair_alone_cannot_hide_missing_or_duplicate_standard_inputs() {
+    for index in 0..3 {
+        let mut bus = mock_k100();
+        bus.collections.push(bus.collections[index]);
+        check(&bus, Status::UnexpectedInputs);
+        bus.collections.pop();
+        bus.collections[index].interface.input_bytes = 0;
+        check(&bus, Status::UnexpectedInputs);
+        bus.collections.remove(index);
+        check(&bus, Status::UnexpectedInputs);
+    }
+    let mut bus = mock_k100();
+    bus.collections.drain(..3);
+    check(&bus, Status::UnexpectedInputs);
+}
+
+#[test]
+fn shared_vendor_interface_is_unexpected_but_mi_never_selects_roles() {
+    let mut bus = mock_k100();
+    bus.collections[4].interface.mi = Some(1);
+    check(&bus, Status::SharedVendorInterface);
+    for c in &mut bus.collections {
+        c.interface.mi = None;
+        c.interface.col = None;
+    }
+    check(&bus, Status::UnverifiedPair);
+}

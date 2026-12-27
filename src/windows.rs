@@ -1,7 +1,7 @@
 //! Windows 11 P2 A: one present-device snapshot. No report reads, writes,
 //! feature requests, protocol sessions or retained handles.
 
-use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, k100_tags};
+use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
 use std::collections::BTreeMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
@@ -38,9 +38,21 @@ impl Drop for DeviceSet {
     }
 }
 
+/// Only a fixed stage and a numeric OS/parser code may leave the adapter.
+#[derive(Debug)]
+pub enum Stage {
+    DeviceList,
+    Interface,
+    DetailSize,
+    HardwareIds,
+    Container,
+    OpenMetadata,
+    Capabilities,
+}
+
 /// Returns only anonymized descriptors for 1B1C:1B7C. Abort on errors so an
 /// incomplete scan can never appear to resolve duplicate collections.
-pub fn enumerate() -> Result<Vec<Collection>, u32> {
+pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
     // SAFETY: local present HID devices only, no enumerator or owner window.
     let set = unsafe {
         SetupDiGetClassDevsW(
@@ -51,7 +63,7 @@ pub fn enumerate() -> Result<Vec<Collection>, u32> {
         )
     };
     if set == INVALID_HANDLE_VALUE as isize {
-        return Err(unsafe { GetLastError() });
+        return Err((Stage::DeviceList, unsafe { GetLastError() }));
     }
     let set = DeviceSet(set);
     let mut containers = BTreeMap::new();
@@ -68,7 +80,7 @@ pub fn enumerate() -> Result<Vec<Collection>, u32> {
         {
             return match unsafe { GetLastError() } {
                 ERROR_NO_MORE_ITEMS => Ok(snapshot),
-                error => Err(error),
+                error => Err((Stage::Interface, error)),
             };
         }
         let mut info = SP_DEVINFO_DATA {
@@ -82,21 +94,22 @@ pub fn enumerate() -> Result<Vec<Collection>, u32> {
             SetupDiGetDeviceInterfaceDetailW(set.0, &item, null_mut(), 0, &mut bytes, &mut info)
         };
         if ok != 0 {
-            return Err(ERROR_INVALID_DATA);
+            return Err((Stage::DetailSize, ERROR_INVALID_DATA));
         }
         let error = unsafe { GetLastError() };
         if error != ERROR_INSUFFICIENT_BUFFER {
-            return Err(error);
+            return Err((Stage::DetailSize, error));
         }
-        let ids = hardware_ids(&set, &info)?;
+        let ids = hardware_ids(&set, &info).map_err(|code| (Stage::HardwareIds, code))?;
         let Some((mi, col)) = k100_tags(&ids) else {
             continue;
         };
-        let guid = container_id(&set, &info)?;
+        let guid = container_id(&set, &info).map_err(|code| (Stage::Container, code))?;
         let next = containers.len() + 1;
         let container = *containers.entry(guid).or_insert(next);
-        let handle = open_metadata(&set, &item, bytes)?;
-        let caps = capabilities(&handle)?;
+        let handle =
+            open_metadata(&set, &item, bytes).map_err(|code| (Stage::OpenMetadata, code))?;
+        let caps = capabilities(&handle).map_err(|code| (Stage::Capabilities, code))?;
         snapshot.push(Collection {
             vid: CORSAIR,
             pid: K100_OPX,
@@ -138,6 +151,9 @@ fn hardware_ids(set: &DeviceSet, info: &SP_DEVINFO_DATA) -> Result<Vec<u16>, u32
         return Err(ERROR_INVALID_DATA);
     }
     ids.truncate(bytes as usize / 2);
+    if !ids.ends_with(&[0, 0]) {
+        return Err(ERROR_INVALID_DATA);
+    }
     Ok(ids)
 }
 
@@ -161,7 +177,7 @@ fn container_id(set: &DeviceSet, info: &SP_DEVINFO_DATA) -> Result<u128, u32> {
     {
         return Err(unsafe { GetLastError() });
     }
-    if kind != DEVPROP_TYPE_GUID || bytes != 16 || guid == 0 {
+    if kind != DEVPROP_TYPE_GUID || bytes != 16 || !device_container(guid) {
         return Err(ERROR_INVALID_DATA);
     }
     Ok(guid)

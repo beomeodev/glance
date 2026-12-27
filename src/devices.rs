@@ -36,6 +36,8 @@ pub enum Status {
     DuplicateRole,
     UnexpectedUsage,
     UnexpectedLengths,
+    UnexpectedInputs,
+    SharedVendorInterface,
     MultipleDevices,
     /// Consistent with the provisional fixture only. Never authorizes control.
     UnverifiedPair,
@@ -92,6 +94,17 @@ fn compare(interfaces: &[Interface]) -> Status {
         || (input.input_bytes, input.output_bytes) != (65, 0)
     {
         return Status::UnexpectedLengths;
+    }
+    // Check the observed composite shape independently of vendor role selection.
+    // Never open a control session on the strength of two vendor usages alone.
+    for usage in [(1, 6), (12, 1), (1, 2)] {
+        let mut inputs = interfaces.iter().filter(|i| (i.page, i.usage) == usage);
+        if !inputs.next().is_some_and(|i| i.input_bytes > 0) || inputs.next().is_some() {
+            return Status::UnexpectedInputs;
+        }
+    }
+    if command.mi.is_some() && command.mi == input.mi {
+        return Status::SharedVendorInterface;
     }
     Status::UnverifiedPair
 }
@@ -181,6 +194,22 @@ pub fn mock_k100() -> MockBus {
     }
 }
 
+/// ContainerId in little-endian Windows GUID storage. Neither the null GUID
+/// nor the shared system container can establish physical device identity.
+#[cfg(any(windows, test))]
+pub(crate) fn device_container(guid: u128) -> bool {
+    guid != 0 && guid != (u128::MAX << 64)
+}
+
+#[test]
+fn shared_system_and_null_container_ids_are_not_device_ids() {
+    let mut system = [0u8; 16];
+    system[8..].fill(0xff);
+    assert!(!device_container(0));
+    assert!(!device_container(u128::from_le_bytes(system)));
+    assert!(device_container(1));
+}
+
 /// Match the documented HIDClass hardware ID list (never a device path).
 /// Optional MI/Col tags describe the topology only.
 #[cfg(any(windows, test))]
@@ -193,7 +222,7 @@ pub(crate) fn k100_tags(ids: &[u16]) -> Option<(Option<u8>, Option<u8>)> {
         }
         let tag = |name| {
             let value = parts.clone().find_map(|field| field.strip_prefix(name))?;
-            if value.len() == 2 {
+            if value.len() == 2 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
                 u8::from_str_radix(value, 16).ok()
             } else {
                 None
@@ -212,6 +241,10 @@ fn hidclass_filter_ignores_other_products_and_paths() {
         Some((Some(0), Some(3)))
     );
     assert_eq!(tags(r"HID\VID_1B1C&PID_1B7C&MI_0A"), Some((Some(10), None)));
+    assert_eq!(
+        tags(r"HID\VID_1B1C&PID_1B7C&MI_+1&COL+2"),
+        Some((None, None))
+    );
     assert_eq!(tags(r"HID\VID_1B1C&PID_1B7C"), Some((None, None)));
     assert_eq!(tags(r"HID\VID_1B1C&PID_1BC5&MI_01"), None);
     assert_eq!(tags(r"HID\VID_1B1C&PID_1B7CA"), None);

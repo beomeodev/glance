@@ -37,8 +37,8 @@ fn enumerate() -> ExitCode {
     println!("P2 A | 1B1C:1B7C | HID metadata only | control disabled");
     let snapshot = match glance::windows::enumerate() {
         Ok(snapshot) => snapshot,
-        Err(code) => {
-            eprintln!("Incomplete enumeration (0x{code:08X}). Stop at A.");
+        Err((stage, code)) => {
+            eprintln!("Incomplete enumeration at {stage:?} (0x{code:08X}). Stop at A.");
             return ExitCode::FAILURE;
         }
     };
