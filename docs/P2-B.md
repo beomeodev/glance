@@ -23,16 +23,18 @@
 
 사용자가 Windows에서 `4a776d9` 빌드로 실행한 첫 `preflight`에서 `Glance HID reports sent=0`과 `Blocked: Controller(Conflict`까지 확인했다. 단일 장치 후보 검사를 통과한 뒤 알려진 제어 프로세스 이름을 감지해 중단한 결과다. 출력만으로 어떤 프로세스가 감지됐는지, 실제로 장치를 점유했는지 알 수 없다. 종료 코드는 전달되지 않았다.
 
+같은 빌드의 두 번째 검사에서 `Blocked: Controller(Conflict)`와 종료 코드 1을 확인했다. 직후 사용자가 차단 목록과 대조한 프로세스 이름은 `iCUE` 하나였다. 기존 프로세스가 계속 실행 중이었는지, 새 프로세스가 시작됐는지는 이 결과만으로 판단할 수 없다.
+
 1. 문자·한영 전환·오른쪽 볼륨 롤러·미디어 키를 확인한다. 이상이 있으면 중단한다.
-2. iCUE가 실행 중이면 알림 영역에서 iCUE만 정상 종료한다. Logi Options+와 Windows 서비스는 그대로 둔다.
-3. 같은 폴더에서 아래 두 줄을 실행해 출력과 종료 코드를 기록한다. 다시 차단돼도 강제 종료하지 않는다. 입력을 다시 확인하고 평소 사용하던 iCUE를 다시 실행한다.
+2. 같은 폴더에서 아래 한 줄을 실행한다. 안내가 뜨면 알림 영역에서 iCUE만 정상 종료한 뒤 PowerShell에서 Enter를 누른다. 종료 메뉴가 없으면 강제 종료하지 않고 Enter를 누른다. Logi Options+와 Windows 서비스는 그대로 둔다.
 
 ~~~powershell
-.\glance.exe preflight
-$LASTEXITCODE
+& { $old = @(Get-Process -Name iCUE -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id); if ($old) { [void](Read-Host '트레이에서 iCUE 종료 후 Enter') }; Start-Sleep -Seconds 5; $now = Get-Process -Name iCUE -ErrorAction SilentlyContinue; if (!$now) { 'iCUE=OFF' } elseif ($now | Where-Object { $_.Id -in $old }) { 'iCUE=SAME' } else { 'iCUE=NEW' }; .\glance.exe preflight; "ExitCode=$LASTEXITCODE" }
 ~~~
 
-재검사도 보고서를 보내지 않는다. 결과와 관계없이 여기서 멈춘다. 시험 A의 실제 트래픽과 입력 유지, 시험 B의 속성 응답은 아직 미확인이다.
+5초 뒤 조회한 iCUE 프로세스 ID 중 기존과 같은 값이 있으면 `SAME`, 새 ID만 보이면 `NEW`, 조회 결과가 없으면 `OFF`로 표시한다. 실제 ID는 출력하지 않는다. 두 시점만 비교하므로 자동 재시작 여부는 확정할 수 없다.
+
+재검사도 보고서를 보내지 않는다. 결과와 관계없이 여기서 멈춘다. 입력을 다시 확인하고 평소 사용하던 iCUE가 종료됐다면 다시 실행한다. 시험 A의 실제 트래픽과 입력 유지, 시험 B의 속성 응답은 아직 미확인이다.
 
 ## 후속 시험 B의 실행 조건
 

@@ -27,7 +27,8 @@ cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D war
 
 - `01dc051`에 1B7C 첫 열거의 일반 키보드·마우스 길이를 반영했다. `df48dfd`에 사용자가 측정한 [제조사 앱 예비 기준선](PLAN.md#결과-기록-양식)을 기록했다. 600개 표본을 정상 집계했다. Windows PowerShell의 정확한 버전은 미확인이다.
 - 맥미니에서 Rust **59건**, fmt, Clippy, 데모, 격리 ZLE, Release 모의 실행 및 Windows MSVC 대상 check·Clippy를 통과했다. 아래와 같은 도구로 Windows x64 Release PE와 전체 테스트를 교차 링크했다. Windows 임시 파일 기반 비동기 I/O 시험도 빌드만 했다.
-- PE 가져오기 표에 HID 메타데이터 함수와 HidD_FlushQueue, Toolhelp, 비동기 I/O 함수가 있다. `preflight`는 열거와 프로세스 검사에서 끝난다. `properties`는 별도 명시적 인자가 있어야 실행된다. [다음 Windows 실기 단계](P2-B.md#첫-windows-관측과-재검사)는 입력 동작을 확인하고 iCUE 정상 종료 전후의 사전 검사 결과를 비교하는 것이다.
+- PE 가져오기 표에 HID 메타데이터 함수와 HidD_FlushQueue, Toolhelp, 비동기 I/O 함수가 있다. `preflight`는 열거와 프로세스 검사에서 끝난다. `properties`는 별도 명시적 인자가 있어야 실행된다.
+- 두 번째 사전 검사에서 경합 차단과 종료 코드 1을 확인했다. 이후 차단 목록에 해당하는 프로세스는 iCUE 하나였다. [정상 종료 전후 비교 명령](P2-B.md#첫-windows-관측과-재검사)의 PowerShell 분기 6건을 macOS에서 합성 프로세스와 모의 실행 결과로 확인했다. 실제 Windows 종료 전후 비교는 남아 있다.
 
 ## P2 A 빌드 당시 기록 · 맥미니
 
