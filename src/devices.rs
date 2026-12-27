@@ -180,3 +180,41 @@ pub fn mock_k100() -> MockBus {
         sent: 0,
     }
 }
+
+/// Match the documented HIDClass hardware ID list (never a device path).
+/// Optional MI/Col tags describe the topology only.
+#[cfg(any(windows, test))]
+pub(crate) fn k100_tags(ids: &[u16]) -> Option<(Option<u8>, Option<u8>)> {
+    for id in ids.split(|c| *c == 0).take_while(|s| !s.is_empty()) {
+        let text = String::from_utf16_lossy(id).to_ascii_uppercase();
+        let mut parts = text.split('&');
+        if parts.next() != Some(r"HID\VID_1B1C") || parts.next() != Some("PID_1B7C") {
+            continue;
+        }
+        let tag = |name| {
+            let value = parts.clone().find_map(|field| field.strip_prefix(name))?;
+            if value.len() == 2 {
+                u8::from_str_radix(value, 16).ok()
+            } else {
+                None
+            }
+        };
+        return Some((tag("MI_"), tag("COL")));
+    }
+    None
+}
+
+#[test]
+fn hidclass_filter_ignores_other_products_and_paths() {
+    let tags = |text: &str| k100_tags(&text.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(
+        tags("HID_DEVICE\0HID\\Vid_1b1c&Pid_1b7c&Rev_0000&Mi_00&Col03\0\0"),
+        Some((Some(0), Some(3)))
+    );
+    assert_eq!(tags(r"HID\VID_1B1C&PID_1B7C&MI_0A"), Some((Some(10), None)));
+    assert_eq!(tags(r"HID\VID_1B1C&PID_1B7C"), Some((None, None)));
+    assert_eq!(tags(r"HID\VID_1B1C&PID_1BC5&MI_01"), None);
+    assert_eq!(tags(r"HID\VID_1B1C&PID_1B7CA"), None);
+    assert_eq!(tags(r"\\?\HID#VID_1B1C&PID_1B7C"), None);
+    assert_eq!(tags("HID_DEVICE\0\0HID\\VID_1B1C&PID_1B7C"), None);
+}

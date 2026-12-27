@@ -1,0 +1,233 @@
+//! Windows 11 P2 A: one present-device snapshot. No report reads, writes,
+//! feature requests, protocol sessions or retained handles.
+
+use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, k100_tags};
+use std::collections::BTreeMap;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::{
+    Devices::{
+        DeviceAndDriverInstallation::{
+            DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
+            SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
+            SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+            SetupDiGetDevicePropertyW,
+        },
+        HumanInterfaceDevice::{
+            GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS,
+            HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetCaps,
+        },
+        Properties::{
+            DEVPKEY_Device_ContainerId, DEVPKEY_Device_HardwareIds, DEVPROP_TYPE_GUID,
+            DEVPROP_TYPE_STRING_LIST,
+        },
+    },
+    Foundation::{
+        ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_NO_MORE_ITEMS, GetLastError,
+        INVALID_HANDLE_VALUE,
+    },
+    Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+};
+
+struct DeviceSet(HDEVINFO);
+
+impl Drop for DeviceSet {
+    fn drop(&mut self) {
+        // SAFETY: the unique owner of a successful SetupDiGetClassDevsW result.
+        unsafe { SetupDiDestroyDeviceInfoList(self.0) };
+    }
+}
+
+/// Returns only anonymized descriptors for 1B1C:1B7C. Abort on errors so an
+/// incomplete scan can never appear to resolve duplicate collections.
+pub fn enumerate() -> Result<Vec<Collection>, u32> {
+    // SAFETY: local present HID devices only, no enumerator or owner window.
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            &GUID_DEVINTERFACE_HID,
+            null(),
+            null_mut(),
+            DIGCF_DEVICEINTERFACE | DIGCF_PRESENT,
+        )
+    };
+    if set == INVALID_HANDLE_VALUE as isize {
+        return Err(unsafe { GetLastError() });
+    }
+    let set = DeviceSet(set);
+    let mut containers = BTreeMap::new();
+    let mut snapshot = Vec::new();
+    for index in 0.. {
+        let mut item = SP_DEVICE_INTERFACE_DATA {
+            cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: live set, matching class and initialized output structure.
+        if unsafe {
+            SetupDiEnumDeviceInterfaces(set.0, null(), &GUID_DEVINTERFACE_HID, index, &mut item)
+        } == 0
+        {
+            return match unsafe { GetLastError() } {
+                ERROR_NO_MORE_ITEMS => Ok(snapshot),
+                error => Err(error),
+            };
+        }
+        let mut info = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        let mut bytes = 0;
+        // SAFETY: documented sizing call fills the devnode even on
+        // ERROR_INSUFFICIENT_BUFFER. Both outputs remain in this iteration.
+        let ok = unsafe {
+            SetupDiGetDeviceInterfaceDetailW(set.0, &item, null_mut(), 0, &mut bytes, &mut info)
+        };
+        if ok != 0 {
+            return Err(ERROR_INVALID_DATA);
+        }
+        let error = unsafe { GetLastError() };
+        if error != ERROR_INSUFFICIENT_BUFFER {
+            return Err(error);
+        }
+        let ids = hardware_ids(&set, &info)?;
+        let Some((mi, col)) = k100_tags(&ids) else {
+            continue;
+        };
+        let guid = container_id(&set, &info)?;
+        let next = containers.len() + 1;
+        let container = *containers.entry(guid).or_insert(next);
+        let handle = open_metadata(&set, &item, bytes)?;
+        let caps = capabilities(&handle)?;
+        snapshot.push(Collection {
+            vid: CORSAIR,
+            pid: K100_OPX,
+            container,
+            interface: Interface {
+                mi,
+                col,
+                page: caps.UsagePage,
+                usage: caps.Usage,
+                input_bytes: caps.InputReportByteLength,
+                output_bytes: caps.OutputReportByteLength,
+            },
+        });
+    }
+    unreachable!()
+}
+
+fn hardware_ids(set: &DeviceSet, info: &SP_DEVINFO_DATA) -> Result<Vec<u16>, u32> {
+    let mut kind = 0;
+    let mut bytes = 0;
+    // SAFETY: bounded UTF-16 output, property buffer size specified in bytes.
+    let mut ids = vec![0u16; 4096];
+    if unsafe {
+        SetupDiGetDevicePropertyW(
+            set.0,
+            info,
+            &DEVPKEY_Device_HardwareIds,
+            &mut kind,
+            ids.as_mut_ptr().cast(),
+            size_of_val(ids.as_slice()) as u32,
+            &mut bytes,
+            0,
+        )
+    } == 0
+    {
+        return Err(unsafe { GetLastError() });
+    }
+    if kind != DEVPROP_TYPE_STRING_LIST || !bytes.is_multiple_of(2) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    ids.truncate(bytes as usize / 2);
+    Ok(ids)
+}
+
+fn container_id(set: &DeviceSet, info: &SP_DEVINFO_DATA) -> Result<u128, u32> {
+    let mut guid = 0u128;
+    let mut kind = 0;
+    let mut bytes = 0;
+    // SAFETY: u128 storage is aligned and sized for the 16-byte GUID.
+    if unsafe {
+        SetupDiGetDevicePropertyW(
+            set.0,
+            info,
+            &DEVPKEY_Device_ContainerId,
+            &mut kind,
+            (&raw mut guid).cast(),
+            size_of::<u128>() as u32,
+            &mut bytes,
+            0,
+        )
+    } == 0
+    {
+        return Err(unsafe { GetLastError() });
+    }
+    if kind != DEVPROP_TYPE_GUID || bytes != 16 || guid == 0 {
+        return Err(ERROR_INVALID_DATA);
+    }
+    Ok(guid)
+}
+
+fn open_metadata(
+    set: &DeviceSet,
+    item: &SP_DEVICE_INTERFACE_DATA,
+    bytes: u32,
+) -> Result<OwnedHandle, u32> {
+    type Detail = SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+    if (bytes as usize) < size_of::<Detail>() || bytes > 128 * 1024 {
+        return Err(ERROR_INVALID_DATA);
+    }
+    // SAFETY: u32 storage supplies the alignment of Detail. Reserve the full
+    // variable-size tail for Windows' terminated path, kept live through open.
+    let mut buffer = vec![0u32; (bytes as usize).div_ceil(4)];
+    let detail = buffer.as_mut_ptr().cast::<Detail>();
+    unsafe {
+        (*detail).cbSize = size_of::<Detail>() as u32;
+        if SetupDiGetDeviceInterfaceDetailW(set.0, item, detail, bytes, null_mut(), null_mut()) == 0
+        {
+            return Err(GetLastError());
+        }
+        // Desired access zero. Share flags permit other users to keep reading
+        // and writing. They grant this handle no such access.
+        let handle = CreateFileW(
+            (&raw const (*detail).DevicePath).cast(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(GetLastError());
+        }
+        Ok(OwnedHandle::from_raw_handle(handle))
+    }
+}
+
+fn capabilities(handle: &OwnedHandle) -> Result<HIDP_CAPS, u32> {
+    let mut attrs = HIDD_ATTRIBUTES {
+        Size: size_of::<HIDD_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    let mut caps = HIDP_CAPS::default();
+    let mut parsed = 0;
+    // SAFETY: the borrowed handle stays live. On success the HID parser's
+    // allocation is released exactly once, including when GetCaps fails.
+    unsafe {
+        if !HidD_GetAttributes(handle.as_raw_handle(), &mut attrs) {
+            return Err(GetLastError());
+        }
+        if (attrs.VendorID, attrs.ProductID) != (CORSAIR, K100_OPX) {
+            return Err(ERROR_INVALID_DATA);
+        }
+        if !HidD_GetPreparsedData(handle.as_raw_handle(), &mut parsed) {
+            return Err(GetLastError());
+        }
+        let status = HidP_GetCaps(parsed, &mut caps);
+        HidD_FreePreparsedData(parsed);
+        if status != HIDP_STATUS_SUCCESS {
+            return Err(status as u32);
+        }
+    }
+    Ok(caps)
+}
