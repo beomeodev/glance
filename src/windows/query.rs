@@ -78,7 +78,7 @@ fn exclusive(endpoint: &Endpoint) -> Result<OwnedHandle, ProbeError> {
 }
 
 struct Command {
-    handle: OwnedHandle,
+    handle: io::Session,
     start: Instant,
 }
 
@@ -92,7 +92,7 @@ impl Transport for Command {
     }
     fn exchange(&mut self, request: &[u8; REPORT_LEN]) -> Result<[u8; REPORT_LEN], Self::Error> {
         io::exchange(
-            &self.handle,
+            &mut self.handle,
             request,
             self.start + Duration::from_millis(BUDGET_MS),
         )
@@ -109,7 +109,7 @@ pub fn properties() -> Result<probe::Info, ProbeError> {
         return Err(ProbeError::DeviceChanged);
     }
     let mut command = Command {
-        handle,
+        handle: io::Session::new(handle),
         start: Instant::now(),
     };
     probe::run(&after.collections, &mut command).map_err(ProbeError::Query)

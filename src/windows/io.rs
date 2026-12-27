@@ -1,26 +1,68 @@
-//! One property request on an exclusively opened, overlapped HID command handle.
-//! The caller stops the entire diagnostic on any failure, including a timeout.
+//! Serialized requests on an exclusively opened, overlapped HID command handle.
 
 use std::fmt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread::JoinHandle;
 use std::time::Instant;
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::HidD_FlushQueue,
     Foundation::{
         ERROR_BAD_LENGTH, ERROR_GEN_FAILURE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, GetLastError,
-        WAIT_TIMEOUT,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{ReadFile, WriteFile},
     System::{
         IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED},
-        Threading::CreateEventW,
+        Threading::{CreateEventW, WaitForSingleObject},
     },
 };
 
 type Report = [u8; crate::bragi::REPORT_LEN];
+
+/// Keep the worker even when the caller times out before cancellation finishes.
+/// Its duplicate holds the device exclusively if the session itself is dropped.
+pub(super) struct Session {
+    handle: OwnedHandle,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    pub(super) fn new(handle: OwnedHandle) -> Self {
+        Self {
+            handle,
+            worker: None,
+        }
+    }
+
+    fn drain_previous(&mut self, deadline: Instant) -> Result<(), Error> {
+        let Some(worker) = &self.worker else {
+            return Ok(());
+        };
+        // SAFETY: the JoinHandle owns this thread handle for the entire wait.
+        // Only thread termination proves the worker has finished draining any
+        // canceled I/O. Keep the handle on timeout or failure for future waits.
+        match unsafe { WaitForSingleObject(worker.as_raw_handle(), remaining_ms(deadline)) } {
+            WAIT_OBJECT_0 => {
+                self.worker = None;
+                Ok(())
+            }
+            WAIT_TIMEOUT => Err(Error::Timeout(Phase::Write)),
+            _ => Err(Error::System(Phase::Write, unsafe { GetLastError() })),
+        }
+    }
+}
+
+fn remaining_ms(deadline: Instant) -> u32 {
+    // Round up to a millisecond. Never pass the INFINITE sentinel.
+    deadline
+        .saturating_duration_since(Instant::now())
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(u128::from(u32::MAX - 1)) as u32
+}
 
 // One diagnostic command per process. Count submissions at the single HID
 // write site, including immediate failures. Never reset between requests.
@@ -55,19 +97,22 @@ impl fmt::Display for Error {
 }
 
 pub(super) fn exchange(
-    handle: &OwnedHandle,
+    session: &mut Session,
     request: &Report,
     deadline: Instant,
 ) -> Result<Report, Error> {
-    exchange_with(handle, request, deadline, true)
+    exchange_with(session, request, deadline, true)
 }
 
 fn exchange_with(
-    handle: &OwnedHandle,
+    session: &mut Session,
     request: &Report,
     deadline: Instant,
     flush_hid: bool,
 ) -> Result<Report, Error> {
+    // A recovery request has its own deadline. Wait here, before spawning
+    // anything, so an expired request can never queue a delayed flush/write.
+    session.drain_previous(deadline)?;
     if Instant::now() >= deadline {
         return Err(Error::Timeout(Phase::Write));
     }
@@ -80,11 +125,11 @@ fn exchange_with(
     // Duplicate the original file handle, never reopen a possibly replaced device.
     // If the driver defers cancellation, the worker retains all storage and the
     // duplicate until the kernel completes it. Neither timeout path joins it.
-    let device = handle.try_clone().map_err(setup_error)?;
+    let device = session.handle.try_clone().map_err(setup_error)?;
     let mut packet = *request;
     let (sent, write) = channel();
     let (received, read) = channel();
-    std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .spawn(move || {
             if Instant::now() >= deadline {
                 let _ = sent.send(Err(Error::Timeout(Phase::Write)));
@@ -108,6 +153,7 @@ fn exchange_with(
             let _ = received.send(result.map(|()| response));
         })
         .map_err(setup_error)?;
+    session.worker = Some(worker);
     wait(write, Phase::Write, deadline)?;
     wait(read, Phase::Read, deadline)
 }
@@ -163,12 +209,7 @@ fn transfer(
                 return Err(Error::System(phase, code));
             }
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        // Round up to a millisecond. Never pass the INFINITE sentinel.
-        let ms = remaining
-            .as_nanos()
-            .div_ceil(1_000_000)
-            .min(u128::from(u32::MAX - 1)) as u32;
+        let ms = remaining_ms(deadline);
         let mut bytes = 0;
         if GetOverlappedResultEx(raw, op, &mut bytes, ms, 0) == 0 {
             let code = GetLastError();
@@ -197,7 +238,7 @@ mod tests {
     };
 
     #[test]
-    fn expired_request_is_not_written_and_overlapped_file_round_trips() {
+    fn expired_or_blocked_requests_never_write_and_the_session_can_recover() {
         // A temporary regular file exercises handle duplication, the complete
         // transfer path, and offset zero on each new OVERLAPPED without HID.
         let path = std::env::temp_dir().join(format!("glance-io-{}.tmp", std::process::id()));
@@ -208,17 +249,33 @@ mod tests {
             .custom_flags(FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE)
             .open(path)
             .unwrap();
-        let device: OwnedHandle = file.try_clone().unwrap().into();
-        let packet = [0x5a; 1025];
+        let mut session = Session::new(file.try_clone().unwrap().into());
+        let packet = [0x5a; crate::bragi::REPORT_LEN];
         assert!(matches!(
-            exchange(&device, &packet, Instant::now()),
+            exchange(&mut session, &packet, Instant::now()),
             Err(Error::Timeout(Phase::Write))
         ));
+        // Stand in for a worker still waiting on kernel cancellation. Multiple
+        // deadlines must leave that same worker in place and queue no writes.
+        let (release, blocked) = channel::<()>();
+        session.worker = Some(std::thread::spawn(move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+        }));
+        let previous = session.worker.as_ref().unwrap().thread().id();
+        for _ in 0..2 {
+            let deadline = Instant::now() + Duration::from_millis(10);
+            assert!(matches!(
+                exchange_with(&mut session, &packet, deadline, false),
+                Err(Error::Timeout(Phase::Write))
+            ));
+            assert_eq!(session.worker.as_ref().unwrap().thread().id(), previous);
+        }
         assert_eq!(file.metadata().unwrap().len(), 0);
         assert_eq!(report_write_attempts(), 0);
+        release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         assert_eq!(
-            exchange_with(&device, &packet, deadline, false).unwrap(),
+            exchange_with(&mut session, &packet, deadline, false).unwrap(),
             packet
         );
         assert_eq!(report_write_attempts(), 1);
