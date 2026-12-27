@@ -29,6 +29,24 @@ pub fn confirm_round_trip() -> bool {
     }
 }
 
+pub fn confirm_lighting() -> bool {
+    // SAFETY: both strings are static, terminated UTF-16. No device is held.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("모드 왕복 시험을 통과한 K100에서만 진행하세요.\r\n\
+                iCUE를 종료하고 Glance-Recover.cmd가 보이게 두세요.\r\n\r\n\
+                약 9초 동안 한 곳씩 점등한 뒤 하드웨어 모드로 돌아갑니다.\r\n\
+                1. 상단 3 빨강 → 2. 키패드 3 초록 → 3. G1 파랑\r\n\
+                4. G6 빨강 → 5. 양쪽 측면 초록 → 6. 다이얼 링 파랑\r\n\r\n\
+                창을 닫거나 키보드를 분리하지 마세요.\r\n\
+                지금 조명 시험을 시작할까요?"),
+            w!("Glance · K100 (1B7C) 조명 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
 pub fn confirm_recovery() -> bool {
     // SAFETY: no owner window, and w! supplies static NUL-terminated UTF-16.
     unsafe {

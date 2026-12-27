@@ -1,9 +1,9 @@
-//! Shared exclusive access checks for P2 B and C. Only the confirmed P2 C
-//! trial can attempt a software mode transition.
+//! Shared exclusive access checks for P2 B/C/D. Only confirmed P2 C/D
+//! trials can attempt a software mode transition.
 use super::{Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, io, snapshot};
 use crate::{
     bragi::REPORT_LEN,
-    mode,
+    light_trial, mode,
     probe::{self, BUDGET_MS, Transport},
     properties::{Clearance, candidate},
 };
@@ -28,6 +28,7 @@ pub enum ProbeError {
     Cancelled,
     ConsoleGuard(u32),
     Mode(mode::Error<io::Error>),
+    Lighting(light_trial::Error<io::Error>),
 }
 
 fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
@@ -130,6 +131,12 @@ impl mode::Transport for Command {
     }
 }
 
+impl light_trial::Display for Command {
+    fn wait_ms(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 fn open_command() -> Result<(Snapshot, Command), ProbeError> {
     let before = checked_snapshot(None)?;
     let handle = exclusive(&before.commands[0])?;
@@ -152,7 +159,25 @@ pub fn properties() -> Result<probe::Info, ProbeError> {
 }
 
 pub fn mode_trial() -> Result<mode::Outcome, ProbeError> {
-    if !confirm::confirm_round_trip() {
+    trial(confirm::confirm_round_trip(), |io| {
+        mode::round_trip(io).map_err(ProbeError::Mode)
+    })
+}
+
+pub fn light_trial() -> Result<(), ProbeError> {
+    trial(confirm::confirm_lighting(), |io| {
+        light_trial::run(io).map_err(|error| match error {
+            light_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+            reason => ProbeError::Lighting(reason),
+        })
+    })
+}
+
+fn trial<R>(
+    approved: bool,
+    exercise: fn(&mut Command) -> Result<R, ProbeError>,
+) -> Result<R, ProbeError> {
+    if !approved {
         return Err(ProbeError::Cancelled);
     }
     let (view, mut command) = open_command()?;
@@ -160,13 +185,13 @@ pub fn mode_trial() -> Result<mode::Outcome, ProbeError> {
     // is allowed to hold the trial open during the mode switch.
     probe::run(&view.collections, &mut command).map_err(ProbeError::Query)?;
     let guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
-    let result = mode::round_trip(&mut command);
+    let result = exercise(&mut command);
     drop(guard);
     drop(command);
-    if matches!(&result, Err(mode::Error::Restore { .. })) {
+    if matches!(&result, Err(ProbeError::Mode(mode::Error::Restore { .. }))) {
         confirm::recovery_warning();
     }
-    result.map_err(ProbeError::Mode)
+    result
 }
 
 pub fn recover() -> Result<mode::Outcome, ProbeError> {

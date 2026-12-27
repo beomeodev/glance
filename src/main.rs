@@ -26,12 +26,15 @@ fn main() -> ExitCode {
         (Some("mode-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             mode_test()
         }
+        (Some("light-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            light_test()
+        }
         (Some("recover"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             recover()
         }
         _ => {
             eprintln!(
-                "usage: glance mock | enumerate | preflight | (properties | mode-test | recover) --confirm-1b7c"
+                "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | recover) --confirm-1b7c"
             );
             ExitCode::from(2)
         }
@@ -46,6 +49,8 @@ use windows_only as preflight;
 use windows_only as properties;
 #[cfg(not(windows))]
 use windows_only as mode_test;
+#[cfg(not(windows))]
+use windows_only as light_test;
 #[cfg(not(windows))]
 use windows_only as recover;
 
@@ -116,6 +121,25 @@ fn properties() -> ExitCode {
 fn mode_test() -> ExitCode {
     println!("P2 C | 1B1C:1B7C | brief mode test | keep this window open");
     show_mode_result(glance::windows::mode_trial(), false)
+}
+
+#[cfg(windows)]
+fn light_test() -> ExitCode {
+    println!("P2 D | 1B1C:1B7C | 6 steps x 1.5s | keep this window open");
+    println!("Top 3 RED > Pad 3 GREEN > G1 BLUE > G6 RED > Sides GREEN > Dial ring BLUE");
+    let result = glance::windows::light_trial();
+    let attempts = glance::windows::report_write_attempts();
+    if let Err(error) = result {
+        println!("Glance HID write attempts={attempts}");
+        eprintln!("Stopped: {error:?}");
+        return ExitCode::FAILURE;
+    }
+    if !check_attempts(attempts, 17) {
+        return ExitCode::FAILURE;
+    }
+    println!("6 frame acknowledgements | Hardware -> Software -> Hardware");
+    println!("Verify positions, colors, original profile and normal input.");
+    ExitCode::SUCCESS
 }
 
 #[cfg(windows)]

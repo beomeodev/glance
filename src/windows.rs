@@ -1,4 +1,4 @@
-//! Windows 11 K100 diagnostics. Only explicit P2 B/C commands can open a
+//! Windows 11 K100 diagnostics. Only explicit P2 B/C/D commands can open a
 //! report handle. P2 A and preflight read metadata only.
 
 mod confirm;
@@ -7,7 +7,7 @@ mod console;
 mod io;
 mod query;
 pub use io::report_write_attempts;
-pub use query::{ProbeError, mode_trial, preflight, properties, recover};
+pub use query::{ProbeError, light_trial, mode_trial, preflight, properties, recover};
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
 use crate::endpoint::{Endpoint, LookupError};
