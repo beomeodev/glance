@@ -79,6 +79,12 @@ Get-PnpDevice -PresentOnly | ForEach-Object { if ($_.InstanceId -match 'VID_1B1C
 
 ## 5. 실기 통과 조건과 복구
 
+### P2 B 속성 질의의 근거와 한계
+
+Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs), [속성 번호](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/property.rs), [K100 조회](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/device.rs)를 참고했다. 외부 소스나 의존성을 추가하지 않고 GET(`02`)의 제품 ID(`12`), 펌웨어(`13`), 물리 배열(`41`)만 구현했다. 번호는 16진수다. [1B7C에서 관측한 명령 보고서 길이](P2-A.md#1b7c-첫-windows-관측) 이외에 응답 헤더, 여백, 숫자 인코딩은 미검증 가정이다.
+
+[사전 검사](P2-B.md)는 메타데이터와 알려진 경합 후보만 검사한다. 별도 속성 명령에서는 독점으로 연 명령 컬렉션에 한해 [HidD_FlushQueue](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_flushqueue)로 수신 대기 보고서를 비우고 하나씩 요청한다. GET 응답에는 속성 번호가 없다. 동일 값은 정상일 가능성이 있어도 중복과 구별할 수 없어 중단한다. 값이 서로 달라도 순서만으로 출처를 보증할 수 없으므로 장치 표시와 대조한다.
+
 ### `1B7C` 최초 시험 순서
 
 | 단계 | 실행 범위 | 통과 기준 |

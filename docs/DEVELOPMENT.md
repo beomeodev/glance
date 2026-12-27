@@ -9,6 +9,7 @@
 | P0 | `4d957c6` 진단, `ba96515` 설정, `30e6229` 장치, `9a7f0b4` CLI | 장치 경로와 원문 없이 오류 영역·코드별 시각 및 횟수 최대 32개. tests/devices.rs는 MI 변경, 일반 입력, 중복, 누락, 가상 길이 오류, 타 PID, 컨테이너 혼합, 분리와 송신 0건을 확인한다. 디스크 오류 로그와 복구 UI는 P6이다. |
 | P1 | `db19e18` SSH, `7752a7b` 입력, `5f08c6d` 조명, `8432673` 미확인 처리, `7e7fab4` 설정 변경 시 취소 | [최소 시험표 8행](PLAN.md#p1-자동-테스트의-최소-범위) 통과. 입력은 실행 의도만 생성한다. 합성 색은 논리 키 기준이다. 네트워크 요청은 생성·시한·판정만 구현했다. |
 | P2 A 일부 | `3ed6893` Windows 열거, `9a7f0b4` 명령 | MSVC 대상 타입 검사와 GNU LLVM 대상 교차 링크 완료. 사용자 제공 [Windows 실행 결과](P2-A.md#1b7c-첫-windows-관측)로 `44875be`의 모의 실행과 1B7C 한 대의 보고서 크기를 확인했다. 실기 트래픽과 입력 보존은 미확인이다. |
+| P2 B 일부 | `a8c3306` GET 코덱·순서·경합, `cd9f509` 중복 거부, `94766d4` Windows 진단 CLI | [사전 검사](P2-B.md)와 별도 속성 질의를 교차 빌드했다. Windows 실행과 장치 응답은 미확인이다. |
 | P3 일부 | `1edccb2` CPU·RAM·GPU 계산 | tests/metrics.rs에서 첫 샘플·역행·결측·엔진 집계 검사. 실제 Win32·PDH 호출과 부하 측정은 남았다. |
 | P4·P5 일부 | `7752a7b` 버튼·다이얼 순수 정책, `c261878` [기존 셸 조사와 격리 시험](SHELL.md) | BLE HID++·Core Audio·Windows 입력·실제 원격 복사 및 반환은 미구현이다. |
 | P6·P7 | 대기 | 트레이·설정 창·자동 시작·장시간 복구·리소스 비교는 아직 수행할 수 없다. |
@@ -22,7 +23,13 @@ cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ~~~
 
-## P2 후속 개발 · 맥미니
+## P2 B 진단 빌드
+
+- `01dc051`에 1B7C 첫 열거의 일반 키보드·마우스 길이를 반영했다. `df48dfd`에 사용자가 측정한 [제조사 앱 예비 기준선](PLAN.md#결과-기록-양식)을 기록했다. 600개 표본을 정상 집계했다. Windows PowerShell의 정확한 버전은 미확인이다.
+- 맥미니에서 Rust **59건**, fmt, Clippy, 데모, 격리 ZLE, Release 모의 실행 및 Windows MSVC 대상 check·Clippy를 통과했다. 아래와 같은 도구로 Windows x64 Release PE와 전체 테스트를 교차 링크했다. Windows 임시 파일 기반 비동기 I/O 시험도 빌드만 했다.
+- PE 가져오기 표에 HID 메타데이터 함수와 HidD_FlushQueue, Toolhelp, 비동기 I/O 함수가 있다. `preflight`는 열거와 프로세스 검사에서 끝난다. `properties`는 별도 명시적 인자가 있어야 실행된다. [다음 Windows 실기 단계](P2-B.md)는 iCUE를 켠 상태에서 차단을 확인하는 것이다.
+
+## P2 A 빌드 당시 기록 · 맥미니
 
 - `516f817`은 표준 입력 컬렉션의 누락·중복·입력 길이 0, 알려진 동일 제조사 MI, 시스템 공용 컨테이너를 거부하고 열거 오류에 단계명을 붙인다. 실제 Windows 관측이 다르면 [진단 절차](P2-A.md)에 따라 차이를 확인한다.
 - `daf6788`의 tests/properties.rs는 P2 B에서 단일 후보·경합 없음·일치한 PID·펌웨어·물리 배열 순서를 모의 시험한다. 중복·오류·일부 응답·기한 만료·취소·이전 세대는 완료로 처리하지 않는다. 펌웨어·배열은 완전한 응답을 나타내는 합성 표식만 썼다. 실제 패킷 해석, 질의 명령과 소프트웨어 모드 전환은 없다.
@@ -55,6 +62,6 @@ cargo test --workspace --locked --no-run --target x86_64-pc-windows-gnullvm
 cargo run --release --locked -- enumerate
 ~~~
 
-3. SetupAPI의 현재 HIDClass 하드웨어 ID에서 정확한 1B1C:1B7C를 선별하고 컨테이너별로 묶는다. 접근 권한 0으로 열어 속성과 HIDP_CAPS를 읽는다. 실제 경로·GUID·일련번호는 출력하지 않는다. HID 보고서를 보내는 함수가 없지만 **실제 송신 0건은 Windows에서 확인**해야 한다. [HIDP_CAPS 길이](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)는 ID 자리 포함이다.
+3. SetupAPI의 현재 HIDClass 하드웨어 ID에서 정확한 1B1C:1B7C를 선별하고 컨테이너별로 묶는다. 접근 권한 0으로 열어 속성과 HIDP_CAPS를 읽는다. 실제 경로·GUID·일련번호는 출력하지 않는다. `enumerate` 경로에 HID 보고서 송신 호출이 없지만 **실제 송신 0건은 Windows에서 확인**해야 한다. [HIDP_CAPS 길이](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)는 ID 자리 포함이다.
 4. MI_00의 일반 컬렉션과 FF42의 용도 1·2를 확인한다. MI 번호로 역할을 정하지 않는다. 첫 관측의 제조사 컬렉션 길이는 명령 후보 in/out 1025/1025, 입력 후보 65/0이다. `UnverifiedPair`와 종료 코드 0도 후보 일치만 뜻한다. 미발견·중복·크기 불일치·오류는 중단하고 실제 관측과 명세를 대조한다. 다른 PID 값을 대입하지 않는다.
 5. [시험 A~E](K100-REVIEW.md#1b7c-최초-시험-순서)를 각각 판정한다. A를 확인한 뒤에만 B를 실기에서 실행한다. B의 속성 질의는 실제 송신이다. C 이후에는 먼저 경합 해소, 시간 제한과 수동 반환 경로, 일반 입력 복구 절차를 갖춘다. 원본 측정은 로컬에만 보관한다. Windows 상주 프로세스 1개·개인 작업 집합 30MiB 이하·유휴 CPU 0.1% 이하는 모두 미측정이다.

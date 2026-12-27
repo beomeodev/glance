@@ -44,7 +44,7 @@ $ids = [int[]]((Read-Host 'Vendor process IDs, comma separated').Trim() -split '
 $LASTEXITCODE
 ~~~
 
-이때만 실제 장치를 열거한다. Windows가 제공하는 HID 속성과 기능 정보만 읽는다. 장치 보고서 송신 경로는 없으며, 실제 송신 0건은 Windows에서 별도로 확인한다. 일반 입력이 정상인지 다시 확인한다.
+이 명령은 실제 장치를 열거한다. Windows가 제공하는 HID 속성과 기능 정보만 읽는다. 장치 보고서 송신 경로는 없으며, 실제 송신 0건은 Windows에서 별도로 확인한다. 일반 입력이 정상인지 다시 확인한다.
 
 | 결과 | 다음 조치 |
 | --- | --- |
@@ -56,7 +56,7 @@ $LASTEXITCODE
 
 - 최초 관측은 MI_00 일반 키보드·소비자·마우스와 제조사 컬렉션 둘이다. 일반 마우스 컬렉션은 K100의 일부다. MI 번호만으로 역할을 정하지 않는다.
 - 같은 물리 컨테이너에서 FF42 용도 1·2를 각각 확인한다. 비교용 길이는 ID 자리 포함 명령 1025/1025, 입력 65/0이다. [Windows 시스템 공용 컨테이너와 null GUID](https://learn.microsoft.com/en-us/windows-hardware/test/hlk/api/productinstancefindtargetfromcontainer-method)는 개별 기기 식별에 쓰지 않는다.
-- 공유할 항목은 Glance의 익명 열거 결과, 종료 코드, 일반 입력 유지 여부와 트래픽 확인 여부다. 장치 경로·GUID·일련번호·PID 목록·원시 캡처는 공유하지 않는다. [시험 B](https://github.com/beomeodev/glance/blob/master/docs/K100-REVIEW.md) 속성 질의는 실제 송신이 필요한 다음 단계이며 이 실행 파일에는 없다.
+- 공유할 항목은 Glance의 익명 열거 결과, 종료 코드, 일반 입력 유지 여부와 트래픽 확인 여부다. 장치 경로·GUID·일련번호·PID 목록·원시 캡처는 공유하지 않는다. [시험 B](https://github.com/beomeodev/glance/blob/master/docs/K100-REVIEW.md) 속성 질의는 실제 송신이 필요하다. 기존 P2 A 빌드 `44875be`에는 없다. 이후 빌드에서는 [P2 B 사전 검사](P2-B.md)까지만 먼저 실행한다.
 
 ## 1B7C 첫 Windows 관측
 
