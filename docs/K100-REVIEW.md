@@ -1,6 +1,6 @@
 # K100 RGB 하드웨어 호환성 및 소스 검토
 
-2026-12-27 · Windows용 Glance 설계 근거 · **1B7C 한 대에서 속성 확인과 짧은 모드 왕복 통과**
+2026-12-27 · Windows용 Glance 설계 근거 · **1B7C 한 대에서 속성·모드 왕복 확인 및 여섯 곳 점등 관찰**
 
 **우선 대상은 K100 RGB OPX(USB `1B1C:1B7C`)로 확정했다.** 사용자가 제공한 Windows 장치 열거 결과에서 이 ID를 확인했다. 첫 번째 실기 관문은 해당 키보드가 소프트웨어 모드에서 문자 입력, 오른쪽 볼륨 롤러와 미디어 키를 유지하면서 G키와 왼쪽 다이얼 이벤트를 개별로 전달하는지 확인하는 것이다. iCUE 삭제와 자동 시작 등록은 이 판정을 얻기 위한 선행 조건이 아니다.
 
@@ -9,7 +9,7 @@
 - [Garulf/corsair-keyboard @ fcc89b7](https://github.com/Garulf/corsair-keyboard/tree/fcc89b73f249077b7d7a42931e8a85c29e879844)의 [Cargo.toml](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L5-L10) 기준 버전은 `0.1.0`, Rust 2024, `rust-version = 1.95`다. 이는 참조 프로젝트의 빌드 요건이다. 해당 저장소의 코드 링크를 이 커밋에 고정했다.
 - [커세어 기계식 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/NA_K100_RGB_Mechanical_QSG_AC.pdf)와 [광축 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/AP_K100_RGB_Optical_Mechanical_QSG_Web_AD.pdf)는 자체 프로필 재생과 소프트웨어 제어를 구분한다. 외부 프로그램이 조명 제어권을 얻은 후에도 온보드 매크로가 그대로 동작한다고 가정하지 않는다.
 - 상류의 [라이선스 선택지](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L8)는 MIT 또는 Apache-2.0이다. 직접 코드를 가져올 때는 선택한 조건과 포함 범위를 기록한다. MIT를 선택하면 [저작권 및 허가 고지 전문](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/LICENSE-MIT)을 해당 코드와 배포물에 함께 둔다. 이 문서는 코드 재배포 없이 동작과 차이점을 기록한다.
-- 소스, 문서 및 사용자가 제공한 [Windows 속성 확인 결과](P2-B.md#시험-b-결과)와 [모드 왕복 결과](P2-C.md)를 검토했다. 장시간 제어, 펌웨어별 호환성, 물리 LED 위치 및 Glance 상주 CPU·메모리 측정은 남아 있다.
+- 소스, 문서 및 사용자가 제공한 [Windows 속성 확인 결과](P2-B.md#시험-b-결과)와 [모드 왕복 결과](P2-C.md)를 검토했다. 장시간 제어, 펌웨어별 호환성, 나머지 물리 LED 위치 및 Glance 상주 CPU·메모리 측정은 남아 있다.
 
 ## 2. Windows에서 가장 먼저 확인할 사항
 
@@ -96,6 +96,14 @@ Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b
 [시험 D](P2-D.md)는 [Garulf의 버퍼 구분](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/command.rs)과 [패킷 구성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs), [ckb-next의 RGB 전송](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/led_bragi.c#L116-L147)을 참고했다. 일반 실시간 조명 버퍼 `0x22`에만 핸들 0으로 접근한다. [ckb-next의 보조 조명 간섭 기록](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/device_bragi.c#L94-L119)을 고려해 보조 버퍼는 열지 않는다. 외부 코드는 포함하지 않았다.
 
 상단 3, 키패드 3, G1, G6, 양측, 다이얼 링의 인덱스는 32, 91, 131, 136, 160~181, 182~189다. 사용자의 1B7C에서 [점등 위치와 색상](P2-D.md)을 눈으로 확인했다. 양측과 링은 각 영역을 일괄 점등했으므로 그 안의 개별 LED 순서는 미검증이다. 명령·상태가 일치하고 추가 응답 데이터가 없는 경우에만 다음 단계로 진행한다. 같은 쓰기 명령의 지연 응답을 구분하기 어려우므로 응답 수를 점등 검증 결과로 사용하지 않는다.
+
+### P2 E 입력 알림 시험
+
+[시험 E](P2-E.md)는 한 대의 FF42:0002에서 읽은 65바이트 보고서에 Windows의 보고서 ID 자리 1바이트가 포함된다고 가정한다. [알림 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/notification.rs#L13-L31)과 [상태 변화 해석](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/input.rs#L16-L48)을 대조했다. ID 자리 바로 다음 바이트가 0일 때 알림 0x02는 하위 비트부터 읽고 0x05의 속성 0x60은 부호 있는 16비트 회전량으로 읽는다. 양수는 시계 방향이라는 가설을 한 칸씩 시험한다.
+
+[키 인덱스](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/keys.rs#L152-L178)에서 G1~G6와 중앙 버튼은 131~137, 음량은 103·104가 후보다. 눌린 대상이 없는 첫 보고로 기준을 잡는다. 저장하거나 표시하는 값은 선택한 버튼의 변화 횟수, 다이얼 회전량과 진단 판정뿐이다. 오른쪽 롤러가 Windows에서 독립적으로 동작하는지 사용자가 확인해야 한다.
+
+상류의 [알림 속성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/property.rs#L16-L20)과 [진단 명령](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/cli/src/diag.rs#L254-L272)을 검토했다. 1B7C에서 설정이 유지되는지와 원래 값으로 복구하는 방법이 미확인이라 0x92를 쓰지 않는다. 이 빌드는 키 매핑을 변경하지 않으며 알림이 없을 때 다른 PID의 설정이나 일반 키보드 수집으로 대체하지 않는다.
 
 ### `1B7C` 최초 시험 순서
 
