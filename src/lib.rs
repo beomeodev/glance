@@ -6,6 +6,8 @@ pub mod config;
 pub mod conflict;
 pub mod devices;
 pub mod diagnostics;
+#[cfg(any(windows, test))]
+mod endpoint;
 pub mod input;
 pub mod lights;
 pub mod metrics;

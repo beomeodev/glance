@@ -8,6 +8,7 @@ pub use io::report_write_attempts;
 pub use query::{ProbeError, preflight, properties};
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
+use crate::endpoint::{Endpoint, LookupError};
 use std::collections::BTreeMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
@@ -52,16 +53,11 @@ pub enum Stage {
     DetailSize,
     HardwareIds,
     Container,
+    DevicePath,
+    ChangedContainer,
     OpenMetadata,
     Capabilities,
-}
-
-// Retain the command path and physical container only during this scan.
-// Do not implement Debug or expose either identifier to the CLI.
-#[derive(PartialEq, Eq)]
-struct Endpoint {
-    path: Vec<u16>,
-    container: u128,
+    HeldCapabilities,
 }
 
 #[derive(Default)]
@@ -73,10 +69,10 @@ struct Snapshot {
 /// Returns only anonymized descriptors for 1B1C:1B7C. Abort on errors so an
 /// incomplete scan can never appear to resolve duplicate collections.
 pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
-    Ok(snapshot()?.collections)
+    Ok(snapshot(None)?.collections)
 }
 
-fn snapshot() -> Result<Snapshot, (Stage, u32)> {
+fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage, u32)> {
     // SAFETY: local present HID devices only, no enumerator or owner window.
     let set = unsafe {
         SetupDiGetClassDevsW(
@@ -131,14 +127,21 @@ fn snapshot() -> Result<Snapshot, (Stage, u32)> {
         let guid = container_id(&set, &info).map_err(|code| (Stage::Container, code))?;
         let next = containers.len() + 1;
         let container = *containers.entry(guid).or_insert(next);
-        let path = device_path(&set, &item, bytes).map_err(|code| (Stage::OpenMetadata, code))?;
-        let handle = open_metadata(&path).map_err(|code| (Stage::OpenMetadata, code))?;
-        let caps = capabilities(&handle).map_err(|code| (Stage::Capabilities, code))?;
+        let path = device_path(&set, &item, bytes).map_err(|code| (Stage::DevicePath, code))?;
+        let endpoint = Endpoint {
+            path,
+            container: guid,
+        };
+        let caps = endpoint
+            .inspect(held, open_metadata, capabilities)
+            .map_err(|err| match err {
+                LookupError::ChangedContainer => (Stage::ChangedContainer, ERROR_INVALID_DATA),
+                LookupError::Open(code) => (Stage::OpenMetadata, code),
+                LookupError::Read(code) => (Stage::Capabilities, code),
+                LookupError::ReadHeld(code) => (Stage::HeldCapabilities, code),
+            })?;
         if (caps.UsagePage, caps.Usage) == (0xff42, 1) {
-            snapshot.commands.push(Endpoint {
-                path,
-                container: guid,
-            });
+            snapshot.commands.push(endpoint);
         }
         snapshot.collections.push(Collection {
             vid: CORSAIR,

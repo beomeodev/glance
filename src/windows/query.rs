@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 #[derive(Debug)]
 pub enum ProbeError {
     Enumeration(Stage, u32),
+    Reenumeration(Stage, u32),
     Descriptor,
     Controller(Clearance),
     ExclusiveOpen(u32),
@@ -24,8 +25,14 @@ pub enum ProbeError {
     Query(probe::Error<io::Error>),
 }
 
-fn checked_snapshot() -> Result<Snapshot, ProbeError> {
-    let view = snapshot().map_err(|(stage, code)| ProbeError::Enumeration(stage, code))?;
+fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
+    let view = snapshot(held).map_err(|(stage, code)| {
+        if held.is_some() {
+            ProbeError::Reenumeration(stage, code)
+        } else {
+            ProbeError::Enumeration(stage, code)
+        }
+    })?;
     if !candidate(&view.collections) || view.commands.len() != 1 {
         return Err(ProbeError::Descriptor);
     }
@@ -38,7 +45,7 @@ fn checked_snapshot() -> Result<Snapshot, ProbeError> {
 
 /// A successful preflight is never cached or used as a grant for a later process.
 pub fn preflight() -> Result<(), ProbeError> {
-    checked_snapshot().map(drop)
+    checked_snapshot(None).map(drop)
 }
 
 fn exclusive(endpoint: &Endpoint) -> Result<OwnedHandle, ProbeError> {
@@ -93,11 +100,11 @@ impl Transport for Command {
 }
 
 pub fn properties() -> Result<probe::Info, ProbeError> {
-    let before = checked_snapshot()?;
+    let before = checked_snapshot(None)?;
     let handle = exclusive(&before.commands[0])?;
     // Re-enumerate with the handle held. Stop on replug, duplicate, access
     // failure, or a different container even when the VID/PID stayed the same.
-    let after = checked_snapshot()?;
+    let after = checked_snapshot(Some((&before.commands[0], &handle)))?;
     if before.commands != after.commands {
         return Err(ProbeError::DeviceChanged);
     }
