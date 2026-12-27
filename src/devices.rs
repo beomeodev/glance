@@ -88,8 +88,8 @@ fn compare(interfaces: &[Interface]) -> Status {
         return Status::MissingRole;
     };
 
-    // Conservative hypotheses for P2 A, not measured 1B7C lengths. Upstream
-    // payload buffers (1024 and 64) do not establish actual HIDP_CAPS sizes.
+    // One Windows 1B7C enumeration matched these HIDP_CAPS lengths.
+    // They do not prove that either interface accepts protocol requests.
     if (command.input_bytes, command.output_bytes) != (1025, 1025)
         || (input.input_bytes, input.output_bytes) != (65, 0)
     {
@@ -164,10 +164,10 @@ impl MockBus {
 
 pub fn mock_k100() -> MockBus {
     let collections = [
-        // MI, Col, page, usage, input and output lengths. Synthetic only.
-        (0, Some(1), 1, 6, 9, 2),  // keyboard
+        // MI, Col, page, usage, in/out bytes from the reported P2 A snapshot.
+        (0, Some(1), 1, 6, 16, 2), // keyboard
         (0, Some(2), 12, 1, 3, 0), // consumer
-        (0, Some(3), 1, 2, 6, 0),  // mouse collection on K100, not an MX
+        (0, Some(3), 1, 2, 9, 0),  // mouse collection on K100, not an MX
         (1, None, VENDOR_PAGE, 1, 1025, 1025),
         (2, None, VENDOR_PAGE, 2, 65, 0),
     ]

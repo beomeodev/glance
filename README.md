@@ -4,7 +4,7 @@
 
 Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Logitech MX Master 3S를 함께 관리하는 경량 도구. 세벌식으로 입력할 때는 숫자열까지 파란색, 영어로 입력할 때는 알파벳과 스페이스바만 주황색으로 표시한다.
 
-> P0·P1의 Rust 코어와 모의 CLI를 구현했다. Windows x64용 읽기 전용 열거기는 교차 빌드와 링크까지 마쳤다. Windows 실행은 미검증이다. 상주 앱, 실제 장치 제어와 리소스 실측은 남아 있다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
+> P0·P1의 Rust 코어와 모의 CLI를 구현했다. 사용자의 [Windows 시험](docs/P2-A.md#1b7c-첫-windows-관측)에서 모의 실행과 K100 1B7C 한 대의 읽기 전용 열거 결과를 확인했다. 상주 앱, 실제 장치 제어와 리소스 실측은 남아 있다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
 
 [설정 데모 원본](demo/glance.html) · [제품 명세](PRD.md) · [기능별 인수 조건](FEATUREMAP.md) · [구조와 데이터 흐름](ARCHITECTURE.md) · [개발·성능 검증 계획](docs/PLAN.md)
 
@@ -30,7 +30,7 @@ node tests/demo.test.mjs
 cargo run --release --locked -- enumerate
 ~~~
 
-이 명령은 **1B1C:1B7C의 HID 메타데이터만** 표시한다. `UnverifiedPair`도 잠정 길이와 일치한다는 뜻이다. 실제 쓰기를 허용하는 모드는 없다. 다른 OS에서는 오류로 종료한다.
+이 명령은 **1B1C:1B7C의 HID 메타데이터만** 표시한다. `UnverifiedPair`는 관측된 컬렉션 구성과 제조사 보고서 길이가 후보 조건에 맞는다는 뜻이다. 실제 쓰기를 허용하는 모드는 없다. 다른 OS에서는 오류로 종료한다.
 
 ## 미리보기
 

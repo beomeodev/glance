@@ -8,22 +8,30 @@ fn check(bus: &MockBus, expected: Status) {
 }
 
 #[test]
-fn composite_roles_follow_usage_not_interface_numbers_or_order() {
+fn windows_1b7c_snapshot_matches_in_reported_order() {
     let mut bus = mock_k100();
+    bus.collections = [4, 1, 2, 3, 0].map(|i| bus.collections[i]).into();
     check(&bus, Status::UnverifiedPair);
     let report = bus.inspect().pop().unwrap();
     assert_eq!(report.pid, K100_OPX);
     assert_eq!(report.interfaces.len(), 5);
     let text = report.to_string();
-    for line in [
-        "MI_00 COL01 usage=0001:0006",
-        "MI_00 COL02 usage=000C:0001",
-        "MI_00 COL03 usage=0001:0002",
-        "MI_01 usage=FF42:0001 in=1025 out=1025",
+    let expected = [
         "MI_02 usage=FF42:0002 in=65 out=0",
-    ] {
-        assert!(text.contains(line));
-    }
+        "MI_00 COL02 usage=000C:0001 in=3 out=0",
+        "MI_00 COL03 usage=0001:0002 in=9 out=0",
+        "MI_01 usage=FF42:0001 in=1025 out=1025",
+        "MI_00 COL01 usage=0001:0006 in=16 out=2",
+    ];
+    assert_eq!(
+        text.lines().skip(1).map(str::trim).collect::<Vec<_>>(),
+        expected.map(|line| format!("{line} (incl. ID)"))
+    );
+}
+
+#[test]
+fn composite_roles_follow_usage_not_interface_numbers_or_order() {
+    let mut bus = mock_k100();
     bus.collections[3].interface.mi = Some(2);
     bus.collections[4].interface.mi = Some(1);
     bus.collections.reverse();
