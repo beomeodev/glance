@@ -9,6 +9,7 @@ pub mod lights;
 pub mod metrics;
 pub mod mocks;
 pub mod output;
+pub mod properties;
 pub mod reachability;
 pub mod session;
 #[cfg(windows)]
