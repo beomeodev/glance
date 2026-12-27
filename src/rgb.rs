@@ -1,5 +1,5 @@
-//! P2 D only. Volatile general lighting on handle 0. The positions below
-//! need physical verification in the 1B7C trial.
+//! Volatile general lighting on handle 0. Six positions observed on one
+//! 1B7C during P2 D. The static test reuses its G1 frame unchanged.
 use crate::bragi::{DecodeError, REPORT_LEN, response_word};
 
 // Windows report ID, wired target, opcode and operands. Resource 0x22

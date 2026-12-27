@@ -1,4 +1,4 @@
-//! P2 C/D/E mode transitions. No other settings, profile writes or key mappings.
+//! P2 mode transitions. No other settings, profile writes or key mappings.
 //! The adapter owns one exclusive session and serializes all I/O, including
 //! cancellation. Deadlines are absolute milliseconds from its monotonic clock.
 use crate::{
@@ -44,6 +44,8 @@ pub enum Error<E> {
     BeforeChange(Failure<E>),
     /// The transition failed, but the return to hardware was acknowledged and read back.
     Entry(Failure<E>),
+    /// Could not read the mode after a quiet interval. Hardware return verified.
+    IdleReadback(Failure<E>),
     /// At least one of the restoration checks failed. Require manual inspection.
     Restore {
         entry: Option<Failure<E>>,
@@ -168,6 +170,15 @@ pub(crate) fn with_software_unless_cancelled<T: Transport, R>(
     cancelled: impl FnOnce() -> bool,
     trial: impl FnOnce(&mut T) -> R,
 ) -> Result<R, Error<T::Error>> {
+    enter(io, cancelled)?;
+    let result = trial(io);
+    restore(io, Ok(result))
+}
+
+fn enter<T: Transport>(
+    io: &mut T,
+    cancelled: impl FnOnce() -> bool,
+) -> Result<(), Error<T::Error>> {
     if initial(io).map_err(Error::BeforeChange)? != Mode::Hardware {
         return Err(Error::BeforeChange(Failure::NotHardware));
     }
@@ -182,8 +193,44 @@ pub(crate) fn with_software_unless_cancelled<T: Transport, R>(
             Mode::Software => Ok(()),
             Mode::Hardware => Err(Failure::NotSoftware),
         });
-    let result = entry.map(|()| trial(io));
-    restore(io, result)
+    match entry {
+        Ok(()) => Ok(()),
+        Err(reason) => restore(io, Err(reason)),
+    }
+}
+
+/// An idle firmware timeout can invalidate a lighting handle. Query once
+/// before using it again. Never re-enter software mode or acquire a new handle.
+pub(crate) fn with_idle_readback<T: Transport, R, E: From<Error<T::Error>>>(
+    io: &mut T,
+    cancelled: impl FnOnce() -> bool,
+    trial: impl FnOnce(&mut T) -> Result<R, E>,
+    release: impl FnOnce(&mut T) -> Result<(), E>,
+) -> Result<(R, bool), E> {
+    enter(io, cancelled)?;
+    let observation = match trial(io) {
+        Ok(value) => value,
+        Err(error) => {
+            // The trial failed before entering the quiet interval.
+            restore(io, Ok(()))?;
+            return Err(error);
+        }
+    };
+    let deadline = io.now_ms().saturating_add(STEP_MS);
+    match read_mode(io, deadline) {
+        Ok(Mode::Hardware) => Ok((observation, true)),
+        Ok(Mode::Software) => {
+            let released = release(io);
+            restore(io, Ok(()))?;
+            released?;
+            Ok((observation, false))
+        }
+        Err(reason) => {
+            // Never CLOSE a handle whose ownership is now uncertain.
+            restore(io, Ok(()))?;
+            Err(Error::IdleReadback(reason).into())
+        }
+    }
 }
 
 /// Separate, user-confirmed recovery after a failed Glance trial. Never enter
