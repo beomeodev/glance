@@ -1,6 +1,6 @@
 # Glance · 개발 순서 및 검증 기준
 
-**현재 완료한 범위**는 설계 문서, 소스 검토와 HTML 시뮬레이터이다. P0~P7은 아직 구현하지 않았다. 아래 숫자는 목표와 재현 조건이며 실측 성적이 아니다.
+**P0·P1은 macOS 모의 시험을 통과했다.** P2 A 열거기의 Windows 대상 컴파일 검사, P3 계산 모듈, P5 격리 셸 실험까지 진행했다. [개발 기록](DEVELOPMENT.md)에서 실기 대기 항목을 확인한다. 아래 숫자는 목표와 재현 조건이며 실측 성적이 아니다.
 
 ## 개발 단계
 
@@ -25,16 +25,16 @@
 
 ## P1 자동 테스트의 최소 범위
 
-| 상태 | 입력 | 기대값 |
-| --- | --- | --- |
-| 조명 소유권 | 한글→영어→미확인, Num 토글, 배터리 84 동시 | 숫자패드 8 고정. 영문 기호·숫자열 소등. 미할당 백색과 충돌 없음 |
-| 사용률 | 0, 24.99, 25, 49.99, 50, 74.99, 75, 100, 무효 | 각 그룹 1·1·2·2·3·3·4·4칸과 별도 미확인 상태. 다른 그룹 불변 |
-| 잔량 | 0~100 전수, 미상, 단절, 절전, 충전 변화 | 단일 키와 색 일치. 참 잔량 0과 미상 구별. 499/500/1000ms 경계. 충전 중 소등 우선 |
-| 볼륨 | 모든 정수 양방향, 동시 누름, 손실된 해제 | 범위 0~100. 10↑12, 11↓10. 자동 반복 종료와 재연결 시 중복 0건 |
-| G키 | 일반·터미널·미상, 앱 전환, 중복 눌림 | 권한 없는 세션과 빈 줄이 아닌 경우 무동작. 새 입력에만 1회 실행. 기본 G6 비활성 |
-| 네트워크 | 호스트 미설정, 성공→실패→실패→성공, 재설정 | 미설정은 연결 호출 0건. 초록→초록→빨강→초록. 이전 호스트 결과 폐기 |
-| 상태 캐시 | 전송 실패·재시도, 장치 재연결·복귀 | 마지막 성공 프레임만 캐시. 실패 후 재시도 가능. 새 장치 첫 프레임 생략 금지 |
-| 설정 | 손상된 파일, 틀린 색상·범위·형식, 쓰기 실패 | 이전 정상값 유지. 알 수 없는 명령과 무제한 반복 불가. 오류 본문에 개인 정보 없음 |
+| 상태 | 입력 | 기대값 | 자동 테스트 (tests/ 아래) |
+| --- | --- | --- | --- |
+| 조명 소유권 | 한글→영어→미확인, Num 토글, 배터리 84 동시 | 숫자패드 8 고정. 영문 기호·숫자열 소등. 미할당 백색과 충돌 없음 | lights.rs · `ownership_focus_and_locks` |
+| 사용률 | 0, 24.99, 25, 49.99, 50, 74.99, 75, 100, 무효 | 각 그룹 1·1·2·2·3·3·4·4칸과 별도 미확인 상태. 다른 그룹 불변 | lights.rs · `gauges_before_rounding_and_ssh_only_on_g_keys` |
+| 잔량 | 0~100 전수, 미상, 단절, 절전, 충전 변화 | 단일 키와 색 일치. 참 잔량 0과 미상 구별. 499/500/1000ms 경계. 충전 중 소등 우선 | lights.rs · `battery_every_percent_and_cache_lifetime`, `blink_phase_survives_updates_and_stops_on_uncertainty`, `idle_overrides_blink_and_wakes_with_latest_state` |
+| 볼륨 | 모든 정수 양방향, 동시 누름, 손실된 해제 | 범위 0~100. 10↑12, 11↓10. 자동 반복 종료와 재연결 시 중복 0건 | input.rs · `volume_ladder_all_integer_inputs`, `mouse_repeat_boundaries_and_thumb_are_independent`, `simultaneous_buttons_error_or_output_switch_require_new_press`, `lost_release_timeout_and_reconnect_after_lock_or_disconnect` |
+| G키 | 일반·터미널·미상, 앱 전환, 중복 눌림 | 권한 없는 세션과 빈 줄이 아닌 경우 무동작. 새 입력에만 1회 실행. 기본 G6 비활성 | input.rs · `profiles_and_unassigned`, `keyboard_edges_and_device_generation`, `ambiguous_or_changed_focus_and_unlinked_sessions_do_nothing`, `copy_rechecks_shell_at_down_dispatch_and_receipt`, `queued_copy_is_invalidated_by_policy_changes` |
+| 네트워크 | 호스트 미설정, 성공→실패→실패→성공, 재설정 | 미설정은 연결 호출 0건. 초록→초록→빨강→초록. 이전 호스트 결과 폐기 | reachability.rs · `no_host_no_probes_then_debounce_and_recover`, `timeout_and_reconfigure_discard_old_results` |
+| 상태 캐시 | 전송 실패·재시도, 장치 재연결·복귀 | 마지막 성공 프레임만 캐시. 실패 후 재시도 가능. 새 장치 첫 프레임 생략 금지 | lights.rs · `only_successful_frames_cached_and_old_acks_ignored` |
+| 설정 | 손상된 파일, 틀린 색상·범위·형식, 쓰기 실패 | 이전 정상값 유지. 알 수 없는 명령과 무제한 반복 불가. 오류 본문에 개인 정보 없음 | config.rs · `rejects_invalid_settings_and_arbitrary_actions`, `diagnostics_do_not_echo_private_input`, `roundtrip_and_failures_preserve_last_good_settings` |
 
 ## 리소스 비교 실험
 

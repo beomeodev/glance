@@ -4,9 +4,33 @@
 
 Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Logitech MX Master 3S를 함께 관리하는 경량 도구. 세벌식으로 입력할 때는 숫자열까지 파란색, 영어로 입력할 때는 알파벳과 스페이스바만 주황색으로 표시한다.
 
-> 현재 단계는 구현 전 설계와 조작 가능한 HTML 데모다. Windows 실행 파일과 장치 실측 결과는 아직 없다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
+> P0·P1의 Rust 코어와 모의 CLI를 구현했다. Windows용 읽기 전용 열거기는 교차 컴파일 검사까지 마쳤다. 상주 앱, 실제 장치 제어와 리소스 실측은 남아 있다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
 
 [설정 데모 원본](demo/glance.html) · [제품 명세](PRD.md) · [기능별 인수 조건](FEATUREMAP.md) · [구조와 데이터 흐름](ARCHITECTURE.md) · [개발·성능 검증 계획](docs/PLAN.md)
+
+## 개발과 검증
+
+저장소 루트에서 Rust stable(2024 에디션, 시험 버전 1.101.0), rustfmt와 Clippy를 사용한다. Node.js는 기존 데모 검사에만 필요하다. macOS에서 rustup 설치 후 현재 셸에 Cargo 경로가 없으면 `. "$HOME/.cargo/env"`를 먼저 실행한다.
+
+~~~sh
+cargo run --locked -- mock
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+node tests/demo.test.mjs
+~~~
+
+`mock`은 빌드에 포함된 [기본값](config.example.toml)을 읽고 합성 장치, 가상 시계와 출력 기록기로 한 번 실행한 뒤 종료한다. 실제 입력·장치·네트워크·로그인 설정에 접근하지 않는다. `enumeration sends=0`, `SSH probes=0`, `static writes=1`을 확인한다. macOS에서는 `python3 tests/zle_smoke.py`로 [격리된 셸 실험](docs/SHELL.md)도 실행할 수 있다.
+
+### Windows 11 x64 첫 실행
+
+[개발 기록과 P2 A 절차](docs/DEVELOPMENT.md)를 읽고 기존 제조사 앱 상태에서 기준선을 남긴 다음, Rust MSVC와 C++ 빌드 도구가 있는 PowerShell에서 실행한다.
+
+~~~powershell
+cargo run --release --locked -- enumerate
+~~~
+
+이 명령은 **1B1C:1B7C의 HID 메타데이터만** 표시한다. `UnverifiedPair`도 잠정 길이와 일치한다는 뜻이다. 실제 쓰기를 허용하는 모드는 없다. 다른 OS에서는 오류로 종료한다.
 
 ## 미리보기
 
@@ -21,7 +45,7 @@ Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Lo
 
 데모의 장치 상태는 모두 모의 값이다. 미리보기의 버튼은 실제 프로그램을 실행하거나 키 입력을 전송하지 않는다.
 
-## 구현 전에 읽을 자료
+## 설계와 검증 자료
 
 | 문서 | 확인할 내용 |
 | --- | --- |

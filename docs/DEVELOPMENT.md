@@ -1,0 +1,43 @@
+# Glance 개발 기록 · 2026-12-27
+
+기획 기준 `47766e4` · macOS arm64 · Rust 1.101.0 · Node 25.9.0 · zsh 5.9
+
+## 구현과 시험 범위
+
+| 단계 | 코드와 커밋 | 근거와 남은 경계 |
+| --- | --- | --- |
+| P0 | `4d957c6` 진단, `ba96515` 설정, `30e6229` 장치, `9a7f0b4` CLI | 장치 경로와 원문 없이 오류 영역·코드별 시각 및 횟수 최대 32개. tests/devices.rs는 MI 변경, 일반 입력, 중복, 누락, 가상 길이 오류, 타 PID, 컨테이너 혼합, 분리와 송신 0건을 확인한다. 디스크 오류 로그와 복구 UI는 P6이다. |
+| P1 | `db19e18` SSH, `7752a7b` 입력, `5f08c6d` 조명, `8432673` 미확인 처리, `7e7fab4` 설정 변경 시 취소 | [최소 시험표 8행](PLAN.md#p1-자동-테스트의-최소-범위) 통과. 입력은 실행 의도만 생성한다. 합성 색은 논리 키 기준이다. 네트워크 요청은 생성·시한·판정만 구현했다. |
+| P2 A 일부 | `3ed6893` Windows 열거, `9a7f0b4` 명령 | Windows 전용 코드의 타입 검사만 완료. 실제 열거, 보고서 크기 및 트래픽은 미확인이다. |
+| P3 일부 | `1edccb2` CPU·RAM·GPU 계산 | tests/metrics.rs에서 첫 샘플·역행·결측·엔진 집계 검사. 실제 Win32·PDH 호출과 부하 측정은 남았다. |
+| P4·P5 일부 | `7752a7b` 버튼·다이얼 순수 정책, `c261878` [기존 셸 조사와 격리 시험](SHELL.md) | BLE HID++·Core Audio·Windows 입력·실제 원격 복사 및 반환은 미구현이다. |
+| P6·P7 | 대기 | 트레이·설정 창·자동 시작·장시간 복구·리소스 비교는 아직 수행할 수 없다. |
+
+[README의 검사 명령](../README.md#개발과-검증)으로 fmt, Clippy, Rust **39건**(macOS), Node 데모, 격리 ZLE 시험을 통과했다. `cargo run --release --locked -- mock`에서 열거 송신 0, 무설정 SSH 요청 0, 동일 화면 쓰기 1, 볼륨 10→14와 해제 후 타이머 없음, 소등 중 다음 조명 타이머 없음, 복귀까지 모의 쓰기 총 6회를 확인했다. Windows에서는 비 Windows 전용 CLI 거부 시험이 제외된다.
+
+맥에서 실행한 Windows 검사에는 `x86_64-pc-windows-msvc` Rust 표준 라이브러리가 필요하다. 링크와 Windows 실행은 별도다.
+
+~~~sh
+cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+~~~
+
+## 구현 선택과 운영 제약
+
+- v1은 [예시](../config.example.toml) 전체가 기본값이다. 일부가 누락된 파일은 거부한다. `Config::reload`는 성공한 경우에만 교체하고 `save`는 기존 디렉터리에 임시 파일을 만들어 검증 후 교체한다. 현재 CLI는 사용자 파일을 자동 생성·적용하지 않는다.
+- 비율 0~100%, 감광과 소등 각각 1~86,400초(감광 먼저), 점멸 반주기 100~60,000ms, 자원 측정 1~3,600초, 배터리 보완 1~86,400초, 다이얼 1~100줄로 제한했다. SSH는 빈 값 또는 ASCII 호스트명·IP 하나, 포트 1~65,535, 주기 1~86,400초, 제한 100~60,000ms이면서 주기 미만, 연속 실패 1~255회다. 처음 반복 대기 100~5,000ms, 간격 30~2,000ms다. 해제 유실 방지용 연속 반복 상한은 10초로 정했다. 실기 조정 후보이다.
+- 상시 루프 없이 상태가 바뀌거나 충전·절전·반복·조회 시한이 올 때만 계산한다. 통신 작업자는 한 번에 한 프레임만 처리하고 완료 시 최신 상태를 다시 확인해야 한다. 실패 재시도에는 대기를 둔다. 절전·잠금·큐 손실 시 입력 장치를 disconnect하고 복귀 시 새 세대의 첫 보고를 기준으로 삼는다. 오디오 장치 변경은 반복을 취소한다. 대상 설정이나 셸 준비 상태가 바뀌면 이전 등록과 대기 요청을 무효화해야 한다.
+- [K100 검토](K100-REVIEW.md)의 고정 소스에서 Garulf의 모델·열거·세션 진입(MIT 또는 Apache-2.0), ckb-next의 LED 수([GPL v2 라이선스 문서](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/LICENSE))를 재확인했다. [MX 검토](MX-REVIEW.md)의 quietmouse(GPL-3.0-or-later)와 Mouser(MIT)는 충전 코드 3·4 해석이 달라 검증된 충전 신호만 사용한다. 외부 소스나 데몬은 포함하지 않았다. 직접 의존성은 serde, toml, Windows 전용 windows-sys다. 배포 전 Cargo.lock의 전이 의존성까지 고지를 점검한다.
+
+## Windows 11 x64에서 P2 A 시작
+
+1. 일반 사용자 PowerShell에서 이 저장소의 깨끗한 master와 원격을 확인한다. Rust stable MSVC, Visual Studio C++ 빌드 도구와 Windows SDK를 준비한다. [비교 실험](PLAN.md#리소스-비교-실험)에 따라 **iCUE·Logi Options+가 평소대로 실행 중인 A 기준선**을 먼저 기록한다. 일반 문자·한영·우측 롤러·미디어 키·기존 프로필 동작도 확인한다. 시작 프로그램이나 서비스는 변경하지 않는다.
+2. 루트에서 `cargo test --workspace --locked`, `cargo run --release --locked -- mock`을 각각 실행한다. 성공 후 다음 한 줄로 실제 열거만 수행한다.
+
+~~~powershell
+cargo run --release --locked -- enumerate
+~~~
+
+3. SetupAPI의 현재 HIDClass 하드웨어 ID에서 정확한 1B1C:1B7C를 선별하고 컨테이너별로 묶는다. 접근 권한 0으로 열어 속성과 HIDP_CAPS를 읽는다. 실제 경로·GUID·일련번호는 출력하지 않는다. HID 보고서를 보내는 함수가 없지만 **실제 송신 0건은 Windows에서 확인**해야 한다. [HIDP_CAPS 길이](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)는 ID 자리 포함이다.
+4. MI_00의 일반 컬렉션과 FF42의 용도 1·2를 확인한다. MI 번호로 역할을 정하지 않는다. 모의 길이는 명령 in/out 1025/1025, 입력 65/0이다. **잠정 가정**이며 상류 버퍼 크기만으로 확정할 수 없다. `UnverifiedPair`와 종료 코드 0도 후보 일치만 뜻한다. 미발견·중복·크기 불일치·오류는 중단하고 실제 관측과 명세를 대조한다. 다른 PID 값을 대입하지 않는다.
+5. [시험 A~E](K100-REVIEW.md#1b7c-최초-시험-순서)를 각각 판정한다. A를 확인한 뒤에만 B를 실기에서 실행한다. B의 속성 질의는 실제 송신이다. C 이후에는 먼저 경합 해소, 시간 제한과 수동 반환 경로, 일반 입력 복구 절차를 갖춘다. 원본 측정은 로컬에만 보관한다. Windows 상주 프로세스 1개·개인 작업 집합 30MiB 이하·유휴 CPU 0.1% 이하는 모두 미측정이다.
