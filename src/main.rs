@@ -1,0 +1,168 @@
+#![forbid(unsafe_code)]
+
+use glance::{
+    config::Config,
+    devices,
+    input::{Action, Foreground, Keyboard, Keys, Mouse, MouseButtons, volume},
+    lights::{Charge, Dashboard, Focus, Key, Language, Locks, Reading, Source},
+    mocks::{Clock, Recorder},
+    output::Output,
+    reachability::Reachability,
+};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next().as_deref().and_then(|s| s.to_str()), args.next()) {
+        (Some("mock"), None) => {
+            simulate(&Config::default());
+            ExitCode::SUCCESS
+        }
+        (Some("enumerate"), None) => enumerate(),
+        _ => {
+            eprintln!("usage: glance mock | enumerate");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enumerate() -> ExitCode {
+    eprintln!("Windows only. Use 'glance mock' for synthetic data.");
+    ExitCode::FAILURE
+}
+
+#[cfg(windows)]
+fn enumerate() -> ExitCode {
+    println!("P2 A | 1B1C:1B7C | HID metadata only | control disabled");
+    let snapshot = match glance::windows::enumerate() {
+        Ok(snapshot) => snapshot,
+        Err(code) => {
+            eprintln!("Incomplete enumeration (0x{code:08X}). Stop at A.");
+            return ExitCode::FAILURE;
+        }
+    };
+    let reports = devices::inspect(&snapshot);
+    for r in &reports {
+        println!("{r}");
+    }
+    if reports.is_empty() {
+        eprintln!("No matching device.");
+    }
+    if reports.len() == 1 && reports[0].status == devices::Status::UnverifiedPair {
+        println!("Provisional match only. Review lengths and roles before any further test.");
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("No unique provisional match. Stop at A.");
+        ExitCode::FAILURE
+    }
+}
+
+fn simulate(cfg: &Config) {
+    let bus = devices::mock_k100();
+    for r in bus.inspect() {
+        println!("MOCK {r}");
+    }
+    println!(
+        "enumeration sends={} | real I/O disabled",
+        bus.sent_reports()
+    );
+
+    let mut clock = Clock::default();
+    let mut log = Recorder::default();
+    let mut out = Output::default();
+    let mut dashboard = Dashboard::default();
+    let mut network = Reachability::default();
+    network.configure(&cfg.ssh, clock.now());
+    let probes = usize::from(network.tick(clock.now()).is_some());
+    dashboard.ssh = network.status();
+    let focus = dashboard.focus_changed();
+    dashboard.ime(
+        focus,
+        clock.now(),
+        Focus {
+            language: Language::Korean,
+            overwrite: None,
+        },
+    );
+    dashboard.locks = Locks {
+        caps: Some(false),
+        num: Some(true),
+        scroll: Some(false),
+    };
+    dashboard.metrics([Some(32.), Some(61.), Some(8.)]);
+    let battery = dashboard.mouse_changed();
+    let reading = |charge| Reading::Report {
+        source: Source::Unified,
+        percent: Some(84),
+        charge,
+    };
+    dashboard.battery(battery, clock.now(), reading(Charge::Discharging));
+    out.reset(true);
+    let first = dashboard.frame(&cfg.lights, clock.now());
+    log.submit(&mut out, first);
+    log.submit(&mut out, first);
+    println!(
+        "SSH probes={probes} G1={:?} | top 3={:?} pad 8={:?} | static writes={}",
+        first.color(Key::G(1)),
+        first.color(Key::Character('3')),
+        first.color(Key::Numpad(8)),
+        log.attempts.len()
+    );
+
+    let mut k = Keyboard::default();
+    let keyboard = k.connect();
+    let foreground = Foreground::Normal(1);
+    k.keys(keyboard, Keys::default(), foreground);
+    let mut keys = Keys::default();
+    keys.g[0] = true;
+    for edge in k.keys(keyboard, keys, foreground) {
+        log.actions.extend(k.resolve(edge, foreground, cfg));
+    }
+    let mut m = Mouse::default();
+    let mouse = m.connect();
+    m.buttons(mouse, MouseButtons::default(), clock.now(), &cfg.mouse);
+    log.actions.extend(m.buttons(
+        mouse,
+        MouseButtons {
+            front: true,
+            ..Default::default()
+        },
+        clock.now(),
+        &cfg.mouse,
+    ));
+    clock.advance(cfg.mouse.hold_delay_ms);
+    log.actions.extend(m.tick(mouse, clock.now()));
+    m.buttons(mouse, MouseButtons::default(), clock.now(), &cfg.mouse);
+    let level = log.actions.iter().fold(10, |v, a| match a {
+        Action::Volume(direction) => volume(v, *direction),
+        _ => v,
+    });
+    println!(
+        "effects={:?} | volume 10 -> {level} | repeat={:?}",
+        log.actions,
+        m.deadline_ms()
+    );
+
+    dashboard.activity(clock.now());
+    dashboard.battery(battery, clock.now(), reading(Charge::Charging));
+    for delta in [
+        0,
+        cfg.lights.charge_half_period_ms,
+        cfg.lights.charge_half_period_ms,
+        cfg.lights.off_after_seconds * 1000,
+    ] {
+        clock.advance(delta);
+        let frame = dashboard.frame(&cfg.lights, clock.now());
+        log.submit(&mut out, frame);
+        println!(
+            "t={}ms pad 8={:?} next={:?}",
+            clock.now(),
+            frame.color(Key::Numpad(8)),
+            dashboard.wake_ms(&cfg.lights, clock.now())
+        );
+    }
+    dashboard.activity(clock.now());
+    log.submit(&mut out, dashboard.frame(&cfg.lights, clock.now()));
+    println!("mock writes after wake={}", log.attempts.len());
+}

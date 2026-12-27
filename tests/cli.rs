@@ -1,0 +1,53 @@
+use std::process::Command;
+
+#[test]
+fn mock_is_explicit_and_replays_the_demo_without_io() {
+    let output = Command::new(env!("CARGO_BIN_EXE_glance"))
+        .arg("mock")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "MOCK 1B1C:1B7C UnverifiedPair",
+        "enumeration sends=0",
+        "SSH probes=0",
+        "static writes=1",
+        "Normal(Chatgpt)",
+        "volume 10 -> 14",
+        "repeat=None",
+        "next=None",
+        "mock writes after wake=6",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn no_implicit_mode_or_arbitrary_arguments() {
+    for args in [
+        vec![],
+        vec!["enumerate", "private"],
+        vec!["private"],
+        vec!["mock", "private"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_glance"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8(out.stderr).unwrap().contains("private"));
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn enumerate_does_not_substitute_fixtures() {
+    let out = Command::new(env!("CARGO_BIN_EXE_glance"))
+        .arg("enumerate")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+}
