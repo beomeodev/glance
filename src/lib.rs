@@ -1,0 +1,4 @@
+//! Glance. Platform adapters feed observations into deterministic domain modules.
+#![deny(unsafe_code)]
+
+pub mod diagnostics;

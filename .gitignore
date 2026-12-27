@@ -14,3 +14,4 @@ config.local.toml
 glance.local.toml
 measurements/local/
 __pycache__/
+graphify-out/
