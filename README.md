@@ -32,7 +32,7 @@ cargo run --release --locked -- enumerate
 
 이 명령은 **1B1C:1B7C의 HID 메타데이터만** 표시한다. `UnverifiedPair`는 관측된 컬렉션 구성과 제조사 보고서 길이가 후보 조건에 맞는다는 뜻이다. 다른 OS에서는 오류로 종료한다.
 
-다음 단계는 [P2 B 사전 검사](docs/P2-B.md)다. iCUE를 켠 채 `cargo run --release --locked -- preflight`로 경합 차단을 확인한다. 열거와 사전 검사에서는 HID 보고서를 보내지 않는다. 별도 확인 인자를 받는 속성 진단은 실제 USB 송신이 필요하며 1B7C 실기 검증 전이다.
+다음 단계는 [P2 B 사전 검사](docs/P2-B.md)다. iCUE를 켠 채 `cargo run --release --locked -- preflight`로 경합 차단을 확인한다. 열거와 사전 검사에서는 HID 보고서를 보내지 않는다. 별도 확인 인자를 받는 속성 진단은 실제 USB 송신이 필요하다. 1B7C 한 대에서 제품 ID·펌웨어·배열 조회를 확인했다.
 
 ## 미리보기
 

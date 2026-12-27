@@ -1,5 +1,11 @@
 # Glance · Windows 11 x64 · K100 1B1C:1B7C
 
+## 시험 B 결과
+
+**사용자의 1B7C 한 대에서 속성 조회를 통과했다.** Windows에서 수정본 `31f83be`를 실행한 결과 Glance의 HID 쓰기 시도는 3건, 종료 코드는 0이다. 프로토콜의 제품 ID가 열거 결과 `1B7C`와 일치했고 펌웨어와 배열의 숫자 응답도 받았다. 이전 오류 32는 이 실행에서 재발하지 않았다. 원래 충돌의 원인과 USB 버스 트래픽은 별도로 확인하지 않았다.
+
+상세 값은 로컬에만 기록한다. [OpenLinkHub의 K100 판독](https://github.com/jurkovic-nikola/OpenLinkHub/blob/4bf0a064de6a4540d3480e85c2b7d1e39951d601/src/devices/k100/k100.go#L640-L652)은 펌웨어 응답을 앞 두 바이트와 뒤 두 바이트의 리틀엔디언 정수로 해석한다. [ckb-next의 배열 구분](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/structures.h#L196-L197)은 물리 형식의 참고값이다. iCUE 표시 및 실제 키캡과의 대조, 조회 직후 입력 유지와 모드 왕복은 별도 확인 대상이다.
+
 ## 다음 실기 시험
 
 **입력 확인 기준**은 iCUE를 종료한 상태에서 다음 세 동작이 유지되는 것이다. 조명은 이 시험에서 제어하지 않으며 점등 여부는 따로 기록한다.
