@@ -95,7 +95,7 @@ Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b
 
 [시험 D](P2-D.md)는 [Garulf의 버퍼 구분](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/command.rs)과 [패킷 구성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs), [ckb-next의 RGB 전송](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/led_bragi.c#L116-L147)을 참고했다. 일반 실시간 조명 버퍼 `0x22`에만 핸들 0으로 접근한다. [ckb-next의 보조 조명 간섭 기록](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/device_bragi.c#L94-L119)을 고려해 보조 버퍼는 열지 않는다. 외부 코드는 포함하지 않았다.
 
-상단 3, 키패드 3, G1, G6, 양측, 다이얼 링의 후보 인덱스는 32, 91, 131, 136, 160~181, 182~189다. 실제 기기에서 위치와 RGB 순서를 대조해야 한다. 명령·상태가 일치하고 추가 응답 데이터가 없는 경우에만 다음 단계로 진행한다. 같은 쓰기 명령의 지연 응답을 구분하기 어려우므로 응답 수를 점등 검증 결과로 사용하지 않는다.
+상단 3, 키패드 3, G1, G6, 양측, 다이얼 링의 인덱스는 32, 91, 131, 136, 160~181, 182~189다. 사용자의 1B7C에서 [점등 위치와 색상](P2-D.md)을 눈으로 확인했다. 양측과 링은 각 영역을 일괄 점등했으므로 그 안의 개별 LED 순서는 미검증이다. 명령·상태가 일치하고 추가 응답 데이터가 없는 경우에만 다음 단계로 진행한다. 같은 쓰기 명령의 지연 응답을 구분하기 어려우므로 응답 수를 점등 검증 결과로 사용하지 않는다.
 
 ### `1B7C` 최초 시험 순서
 
