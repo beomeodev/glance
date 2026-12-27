@@ -62,7 +62,7 @@ pub struct Keys {
 }
 
 enum Button {
-    G(usize),
+    G(usize, Option<CopyRequest>),
     Dial,
 }
 
@@ -87,7 +87,13 @@ impl Keyboard {
         self.reports.connected = false;
     }
 
-    pub fn keys(&mut self, generation: u64, keys: Keys, foreground: Foreground) -> Vec<Press> {
+    pub fn keys(
+        &mut self,
+        generation: u64,
+        keys: Keys,
+        foreground: Foreground,
+        ssh: &config::Ssh,
+    ) -> Vec<Press> {
         let Some(old) = self.reports.update(generation, keys) else {
             return Vec::new();
         };
@@ -99,7 +105,13 @@ impl Keyboard {
         };
         for (i, down) in keys.g.into_iter().enumerate() {
             if down && !old.g[i] {
-                pressed.push(edge(Button::G(i)));
+                let request = match foreground {
+                    Foreground::Terminal(_, Some(shell)) => {
+                        CopyRequest::new(i as u8 + 1, shell, ssh)
+                    }
+                    _ => None,
+                };
+                pressed.push(edge(Button::G(i, request)));
             }
         }
         if keys.dial && !old.dial {
@@ -115,7 +127,7 @@ impl Keyboard {
         {
             return None;
         }
-        let Button::G(i) = press.button else {
+        let Button::G(i, request) = press.button else {
             return Some(Action::PlayPause);
         };
         match current {
@@ -123,10 +135,8 @@ impl Keyboard {
                 let action = cfg.actions.normal[i];
                 (action != NormalAction::None).then_some(Action::Normal(action))
             }
-            Foreground::Terminal(_, Some(shell))
-                if cfg.ssh.allow_co && !cfg.ssh.host.is_empty() =>
-            {
-                CopyRequest::new(i as u8 + 1, shell).map(Action::Copy)
+            Foreground::Terminal(_, Some(_)) => {
+                request.filter(|r| r.authorized(&cfg.ssh)).map(Action::Copy)
             }
             _ => None,
         }

@@ -3,6 +3,7 @@
 //! addresses, window titles, or the actual contents of the command line.
 //! Zero is reserved for a missing observation, even when both snapshots agree.
 
+use crate::config::Ssh;
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub struct Shell {
 pub struct CopyRequest {
     count: u8,
     target: Shell,
+    // Local only. Never send settings or host information on the control channel.
+    policy: Ssh,
 }
 
 impl fmt::Debug for CopyRequest {
@@ -55,8 +58,10 @@ impl fmt::Debug for CopyRequest {
 }
 
 impl CopyRequest {
-    pub(crate) fn new(count: u8, target: Shell) -> Option<Self> {
+    pub(crate) fn new(count: u8, target: Shell, policy: &Ssh) -> Option<Self> {
         ((1..=5).contains(&count)
+            && policy.allow_co
+            && !policy.host.is_empty()
             && target.prompt != 0
             && target.active.terminal_pane != 0
             && target.active.ssh_connection != 0
@@ -65,11 +70,19 @@ impl CopyRequest {
             && target.single_pane
             && target.enrolled == target.active
             && target.state == ShellState::EmptyPrompt)
-            .then_some(Self { count, target })
+            .then(|| Self {
+                count,
+                target,
+                policy: policy.clone(),
+            })
+    }
+
+    pub(crate) fn authorized(&self, current: &Ssh) -> bool {
+        self.policy == *current
     }
 
     /// Receiver-side recheck at the point of dispatch. None also covers disconnects.
-    pub fn accept(self, current: Option<Shell>) -> Option<u8> {
-        (current == Some(self.target)).then_some(self.count)
+    pub fn accept(self, current: Option<Shell>, policy: &Ssh) -> Option<u8> {
+        (current == Some(self.target) && self.authorized(policy)).then_some(self.count)
     }
 }

@@ -113,10 +113,10 @@ fn simulate(cfg: &Config) {
     let mut k = Keyboard::default();
     let keyboard = k.connect();
     let foreground = Foreground::Normal(1);
-    k.keys(keyboard, Keys::default(), foreground);
+    k.keys(keyboard, Keys::default(), foreground, &cfg.ssh);
     let mut keys = Keys::default();
     keys.g[0] = true;
-    for edge in k.keys(keyboard, keys, foreground) {
+    for edge in k.keys(keyboard, keys, foreground, &cfg.ssh) {
         log.actions.extend(k.resolve(edge, foreground, cfg));
     }
     let mut m = Mouse::default();

@@ -33,10 +33,10 @@ fn enabled() -> Config {
 fn press(cfg: &Config, i: usize, at_down: Foreground, before_action: Foreground) -> Option<Action> {
     let mut k = Keyboard::default();
     let id = k.connect();
-    k.keys(id, Keys::default(), at_down);
+    k.keys(id, Keys::default(), at_down, &cfg.ssh);
     let mut keys = Keys::default();
     keys.g[i] = true;
-    let edge = k.keys(id, keys, at_down).pop().unwrap();
+    let edge = k.keys(id, keys, at_down, &cfg.ssh).pop().unwrap();
     k.resolve(edge, before_action, cfg)
 }
 
@@ -52,7 +52,7 @@ fn profiles_and_unassigned() {
         let Some(Action::Copy(request)) = press(&cfg, i, fg, fg) else {
             panic!()
         };
-        assert_eq!(request.accept(Some(READY)), Some(i as u8 + 1));
+        assert_eq!(request.accept(Some(READY), &cfg.ssh), Some(i as u8 + 1));
     }
     assert!(press(&cfg, 5, NORMAL, NORMAL).is_none());
     assert!(press(&cfg, 5, fg, fg).is_none());
@@ -163,7 +163,7 @@ fn copy_rechecks_shell_at_down_dispatch_and_receipt() {
             let Some(Action::Copy(request)) = press(&cfg, i, fg, fg) else {
                 panic!()
             };
-            assert_eq!(request.accept(Some(shell)), None);
+            assert_eq!(request.accept(Some(shell), &cfg.ssh), None);
         }
     }
     let next = Shell {
@@ -175,7 +175,7 @@ fn copy_rechecks_shell_at_down_dispatch_and_receipt() {
         let Some(Action::Copy(request)) = press(&cfg, 0, fg, fg) else {
             panic!()
         };
-        assert_eq!(request.accept(current), None);
+        assert_eq!(request.accept(current, &cfg.ssh), None);
     }
 }
 
@@ -188,11 +188,11 @@ fn keyboard_edges_and_device_generation() {
     let mut down = released;
     down.g[0] = true;
     down.dial = true;
-    assert!(k.keys(id, down, NORMAL).is_empty());
-    assert!(k.keys(id, released, NORMAL).is_empty());
-    let edges = k.keys(id, down, NORMAL);
-    assert!(k.keys(id, down, NORMAL).is_empty());
-    assert!(k.keys(id, down, terminal(READY)).is_empty());
+    assert!(k.keys(id, down, NORMAL, &cfg.ssh).is_empty());
+    assert!(k.keys(id, released, NORMAL, &cfg.ssh).is_empty());
+    let edges = k.keys(id, down, NORMAL, &cfg.ssh);
+    assert!(k.keys(id, down, NORMAL, &cfg.ssh).is_empty());
+    assert!(k.keys(id, down, terminal(READY), &cfg.ssh).is_empty());
     let actions: Vec<_> = edges
         .into_iter()
         .filter_map(|p| k.resolve(p, NORMAL, &cfg))
@@ -202,17 +202,17 @@ fn keyboard_edges_and_device_generation() {
         [Action::Normal(NormalAction::Chatgpt), Action::PlayPause]
     );
 
-    k.keys(id, released, NORMAL);
-    let pending = k.keys(id, down, NORMAL).pop().unwrap();
+    k.keys(id, released, NORMAL, &cfg.ssh);
+    let pending = k.keys(id, down, NORMAL, &cfg.ssh).pop().unwrap();
     k.disconnect();
-    assert!(k.keys(id, released, NORMAL).is_empty());
+    assert!(k.keys(id, released, NORMAL, &cfg.ssh).is_empty());
     let next = k.connect();
     assert_eq!(k.resolve(pending, NORMAL, &cfg), None);
-    assert!(k.keys(next, down, NORMAL).is_empty());
-    assert!(k.keys(id, released, NORMAL).is_empty());
-    assert!(k.keys(next, down, NORMAL).is_empty());
-    k.keys(next, released, NORMAL);
-    assert_eq!(k.keys(next, down, NORMAL).len(), 2);
+    assert!(k.keys(next, down, NORMAL, &cfg.ssh).is_empty());
+    assert!(k.keys(id, released, NORMAL, &cfg.ssh).is_empty());
+    assert!(k.keys(next, down, NORMAL, &cfg.ssh).is_empty());
+    k.keys(next, released, NORMAL, &cfg.ssh);
+    assert_eq!(k.keys(next, down, NORMAL, &cfg.ssh).len(), 2);
 }
 
 #[test]
@@ -357,4 +357,30 @@ fn lost_release_timeout_and_reconnect_after_lock_or_disconnect() {
     m.buttons(next, FRONT, t + 752, &settings);
     assert_eq!(m.tick(id, t + 1102), None);
     assert_eq!(m.tick(next, t + 1102), Some(Action::Volume(Direction::Up)));
+}
+
+#[test]
+fn queued_copy_is_invalidated_by_policy_changes() {
+    let original = enabled();
+    let fg = terminal(READY);
+    let mut revoked = original.clone();
+    revoked.ssh.allow_co = false;
+    let mut redirected = original.clone();
+    redirected.ssh.host = "other.invalid".into();
+    let mut port = original.clone();
+    port.ssh.port += 1;
+    for changed in [revoked, redirected, port] {
+        let mut k = Keyboard::default();
+        let id = k.connect();
+        k.keys(id, Keys::default(), fg, &original.ssh);
+        let mut down = Keys::default();
+        down.g[0] = true;
+        let edge = k.keys(id, down, fg, &original.ssh).pop().unwrap();
+        assert_eq!(k.resolve(edge, fg, &changed), None);
+        let Some(Action::Copy(request)) = press(&original, 0, fg, fg) else {
+            panic!()
+        };
+        assert!(!format!("{request:?}").contains("invalid"));
+        assert_eq!(request.accept(Some(READY), &changed.ssh), None);
+    }
 }
