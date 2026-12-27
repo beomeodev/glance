@@ -1,0 +1,101 @@
+# K100 RGB 하드웨어 호환성 및 소스 검토
+
+2026-12-27 · Windows용 Glance 설계 근거 · **사용자 기기 식별 완료, Windows 제어 실험 전**
+
+**우선 대상은 K100 RGB OPX(USB `1B1C:1B7C`)로 확정했다.** 사용자가 제공한 Windows 장치 열거 결과에서 이 ID를 확인했다. 첫 번째 실기 관문은 해당 키보드가 소프트웨어 모드에서 문자 입력, 오른쪽 볼륨 롤러와 미디어 키를 유지하면서 G키와 왼쪽 다이얼 이벤트를 개별로 전달하는지 확인하는 것이다. iCUE 삭제와 자동 시작 등록은 이 판정을 얻기 위한 선행 조건이 아니다.
+
+## 1. 참조 범위
+
+- [Garulf/corsair-keyboard @ fcc89b7](https://github.com/Garulf/corsair-keyboard/tree/fcc89b73f249077b7d7a42931e8a85c29e879844)의 [Cargo.toml](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L5-L10) 기준 버전은 `0.1.0`, Rust 2024, `rust-version = 1.95`다. 이는 참조 프로젝트의 빌드 요건이다. 해당 저장소의 코드 링크를 이 커밋에 고정했다.
+- [커세어 기계식 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/NA_K100_RGB_Mechanical_QSG_AC.pdf)와 [광축 설명서](https://assets.corsair.com/image/upload/corsairmedia/sys_master/productcontent/AP_K100_RGB_Optical_Mechanical_QSG_Web_AD.pdf)는 자체 프로필 재생과 소프트웨어 제어를 구분한다. 외부 프로그램이 조명 제어권을 얻은 후에도 온보드 매크로가 그대로 동작한다고 가정하지 않는다.
+- 상류의 [라이선스 선택지](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/Cargo.toml#L8)는 MIT 또는 Apache-2.0이다. 직접 코드를 가져올 때는 선택한 조건과 포함 범위를 기록한다. MIT를 선택하면 [저작권 및 허가 고지 전문](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/LICENSE-MIT)을 해당 코드와 배포물에 함께 둔다. 이 문서는 코드 재배포 없이 동작과 차이점을 기록한다.
+- 소스, 문서 및 사용자가 제공한 장치 식별 결과를 검토했다. Glance의 Windows 빌드, 제어 연결, 펌웨어별 호환성, 물리 LED 위치 및 CPU·메모리 측정은 수행하지 않았다.
+
+## 2. Windows에서 가장 먼저 확인할 사항
+
+[장치 목록](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/model.rs#L1-L23)에는 공통 VID `1B1C`와 다음 PID가 있다.
+
+| PID | 상류 모델명 | 상류 tested | Glance 초기 취급 |
+|---|---|---|---|
+| **`1B7C`** | **K100 RGB Optical-Mechanical (OPX)** | **false** | **실제 대상. 최우선 시험, 제어 미검증** |
+| `1BC5` | K100 RGB Optical-Mechanical | true | 비교 자료에 한정 |
+| `1B7D` | K100 RGB Mechanical | false | 후순위 변형, 자동 제어 제외 |
+| 기타 | 확인 불가 | — | 자동 제어하지 않고 식별 정보만 표시 |
+
+상류의 `tested`는 해당 개발자의 표시다. `1BC5` 시험 결과를 `1B7C`에 적용할 수 없다.
+
+### 관찰한 인터페이스와 검증할 역할
+
+| Windows 열거 결과 | Glance의 처리 |
+|---|---|
+| `MI_00`의 `COL01` 키보드, `COL02` 소비자 제어, `COL03` 마우스 | 일반 입력을 그대로 둔다. 이 마우스 컬렉션은 K100의 일부이므로 Logitech MX Master 3S로 분류하지 않는다. |
+| `MI_01`, `MI_02` 제조사 전용 HID | 두 인터페이스의 명령·입력 역할은 아직 미확인이다. 번호와 용도 코드가 우연히 같아도 번호로 역할을 추정하지 않는다. |
+
+### `1B7C`의 교차 근거
+
+- ckb-next의 [제품 코드 정의](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/usb.h#L107-L108), [Bragi Jumbo 분기](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/usb.h#L298), [LED 개수](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/led_bragi.c#L44-L45)도 광축 `1B7C`에 대형 Bragi 보고서와 193개 LED를 사용한다. Glance가 검증할 형식을 좁혀 주지만 Windows HID 보고서 길이와 키별 위치는 실제 기기에서 대조해야 한다.
+- [ckb-next #651의 G키 재할당·매크로 성공 사례](https://github.com/ckb-next/ckb-next/issues/651#issuecomment-954674313)와 [같은 이슈의 다이얼·측면 LED·숫자 3 키 색상 문제](https://github.com/ckb-next/ckb-next/issues/651#issuecomment-1031268530)가 함께 있다. 과거 Linux 시험 브랜치 사용자 경험으로, 모든 댓글에 개별 기기의 PID가 명시되지는 않는다. Windows의 입력 경로, 사용자의 펌웨어, 한국어 배열과 중앙 클릭의 독립 동작은 이 사례만으로 판단할 수 없다.
+
+### 재현 및 읽기 전용 검사
+
+다음 **Windows PowerShell** 명령은 장치를 바꿨거나 재현할 때만 사용한다. 현재 커세어 제품의 PID만 출력하며 설정을 바꾸지 않는다.
+
+```powershell
+Get-PnpDevice -PresentOnly | ForEach-Object { if ($_.InstanceId -match 'VID_1B1C&PID_([0-9A-F]{4})') { $Matches[1] } } | Sort-Object -Unique
+```
+
+1. 초기 진단에서는 PnP 및 HID 열거 정보만 수집한다. [상류 열거 코드](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/hid.rs#L23-L60)의 대상은 사용 페이지 `0xFF42`에서 명령 `0x01`, 입력 `0x02` 두 인터페이스다. PID가 같은 두 장치를 섞지 않도록 Windows 컨테이너 ID로 묶는다. 두 제조사 인터페이스의 HID 기능 정보에서 사용 페이지·용도·입출력 보고서 크기를 조회한다. 보고서 ID 포함 여부를 구분해 상류 전송 길이와 대조한다. 짝이 빠지거나 중복되거나 길이가 맞지 않으면 쓰지 않고 중단한다.
+2. **진단에서 `Session::start`를 호출하면 이미 쓰기가 발생한다.** [세션 생성](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/session.rs#L31-L47)은 속성 조회 뒤 즉시 소프트웨어 모드로 전환한다. [종료 처리](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/session.rs#L110-L145)도 장치에 명령을 보낸다. 펌웨어 및 물리 배열에 대한 프로토콜 질의는 단순 열거와 별개로 구분한다.
+3. 제어 시험 시 [충돌 후보](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/daemon/src/conflict.rs#L3-L13)를 확인한다. iCUE 창이 닫혀 있어도 관련 서비스가 남아 있을 수 있다. 점유가 의심되면 사용자에게 경합 원인을 표시하고 키보드 쓰기를 보류한다. 프로세스 강제 종료, 서비스 변경, 장치 초기화는 자동으로 수행하지 않는다.
+
+## 3. 재사용할 부분과 바꿀 부분
+
+| 주제 | 확인한 동작 | Glance 설계 |
+|---|---|---|
+| 통신 | [패킷](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/packet.rs#L1-L8) 본문 1,024바이트. [HID 전송](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/hid.rs)은 출력 앞에 보고서 ID 바이트를 더하고 입력 인터페이스는 최대 64바이트를 읽는다. | 명령·응답을 한 작업자에서 직렬화한다. [요청 대기](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/device.rs#L32-L67)가 입력이나 설정 UI를 막지 않게 한다. |
+| 조명 | [일반 프레임](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/leds.rs#L1-L74)은 193개의 RGB와 2바이트 헤더로 총 581바이트다. 별도 표시등 데이터와 구분된다. | 영역별 상태를 합쳐 전체 프레임을 구성한다. **마지막으로 전송에 성공한 프레임**과 동일하면 쓰기를 건너뛴다. 연결 세대가 바뀌면 캐시를 비운다. |
+| 자원 | [상류 루프](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/daemon/src/runtime.rs#L100-L141)와 [제어기](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/daemon/src/controller.rs#L363-L396)는 매 주기 렌더링 및 장치 쓰기를 시도한다. [동일 프레임 생략](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/daemon/src/runtime.rs#L201-L211)은 구독자 전송 경로에 있다. | 프레임 단위 반복을 없애고 상태 변화·충전 점멸·유휴 전환·통신 유지에 필요한 시점만 깨운다. [상류 유지 신호 24초](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/session.rs#L10-L15)를 별도로 관리하고 장시간 정적 화면을 검증한다. |
+| G키 | [입력 비트맵](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/input.rs#L16-L48)의 이전 상태와 비교해 눌림과 해제를 분리한다. [키맵](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/config.rs#L295-L304)은 명시한 키의 기본 보고를 선택적으로 억제한다. | G1~G5만 눌림당 한 번 실행한다. G6은 두 프로필 모두 아무 동작도 없어야 한다. 기본 숫자·매크로 이벤트가 중복되는지도 검사한다. 원시 입력 비트맵과 입력 문자열은 저장하지 않는다. |
+| 다이얼 | [상류 다이얼](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/dial.rs#L50-L141)은 짧게 눌러 모드를 바꾸고 사용자 정의 press를 길게 눌렀을 때 처리한다. [일반 키 재매핑](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/config.rs#L1-L7)에서도 중앙 버튼을 보호한다. | **Glance 전용 처리 필요.** 회전 변화량으로 시계 방향 아래, 반시계 방향 위를 전송한다. 중앙 버튼은 한 번 눌러 재생·일시정지를 한 번만 전송한다. 모드 순환과 길게 누르기를 넣지 않는다. |
+| 포커스 | [상류 포커스 추적](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/daemon/src/focus.rs#L1-L27)은 250ms마다 활성 앱을 확인한다. | G키를 누르는 시점에 활성 창을 판별한다. 터미널 프로세스가 떠 있는 것만으로 터미널 동작을 선택하지 않는다. SSH 접속 가능 여부도 셸 입력 준비의 증거가 될 수 없다. |
+| 부가 기능 | [상류 README](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/README.md#L163-L188)에 SDK 호환 프로세스와 ANSI 화면의 한계가 기록돼 있다. | `bragi`와 `k100`의 필요한 동작을 참고한다. 상류 데몬 전체, SDK 호환 프로세스, 녹화기, 오디오 캡처, 온보드 편집, 폴링률·디바운스 변경은 제외한다. |
+
+## 4. 물리 키 검증표
+
+[키 정의](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/keys.rs#L54-L190)와 [LED 상수](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/leds.rs#L22-L51)에서 얻은 **0 기준 물리 인덱스 후보**다. Windows 가상 키 코드와 다르다. 입력 맵에는 138개 자리가 있으며 RGB 프레임은 장식 조명까지 포함한다.
+
+| 키 또는 영역 | 인덱스 후보 | 검증 포인트 |
+|---|---|---|
+| A~Z, 위 숫자열 1~0 | 4~29, 30~39 | 세벌식에서 숫자열을 보조 키패드와 구분 |
+| Space, 기호 | 44, 45~56 | 한글·영문 모두 Space 연동. 역슬래시·원화 기호 위치와 배열 변형 확인 |
+| Caps / Scroll / Insert / Num | 57 / 71 / 73 / 83 | 각각의 키 조명만 변경. Insert를 키패드 0과 분리 |
+| F1~F4 / F5~F8 / F9~F12 | 58~61 / 62~65 / 66~69 | 각 묶음 왼쪽부터 1~4개, 남은 칸은 소등 |
+| 키패드 1~9, 0 | 89~97, 98 | 0번은 맨 마지막. 소수점·연산자·Num Lock은 충전 점멸에서 제외 |
+| 오른쪽 볼륨·미디어 | 102~104, 123~126 | 원래 기능 유지, 중복 입력 검사 |
+| G1~G6, 좌측 다이얼 클릭 | 131~136, 137 | G키 LED 여섯 개는 공통 연결 상태. 클릭과 회전은 별도 이벤트 |
+| 상단 바, 양측, 다이얼 링, 로고 | 138~159, 160~181, 182~189, 190~192 | 미할당 영역용 기본 조명. 다이얼 색은 기능 변경에 쓰지 않음 |
+
+첫 시험에서 한 영역씩 짧게 점등해 실제 키캡과 대조한다. 특히 물리 배열, 한/영·한자 전용 키 유무, 오른쪽 Alt·Ctrl 위치와 세벌식 기호 범위를 기록한다. 한국어 입력기의 상태와 물리 키의 배치는 각각 검증한다. 한영 변환을 검출하기 위해 문자 키 자체를 재매핑하지 않는다.
+
+## 5. 실기 통과 조건과 복구
+
+### `1B7C` 최초 시험 순서
+
+| 단계 | 실행 범위 | 통과 기준 |
+|---|---|---|
+| A · 식별 | 위 표의 제조사 컬렉션과 보고서 길이를 확인한다. 일반 입력을 건드리지 않는다. | 동일 장치의 명령·입력 역할이 유일하게 정해진다. 이때 장치로 보낸 보고서는 0건이다. |
+| B · 속성 확인 | 경합이 없을 때 별도 진단으로 제품 ID, 펌웨어와 물리 배열만 요청한다. 속성 요청은 USB 송신이 발생한다. | HID 열거 결과와 프로토콜의 제품 ID가 모두 `1B7C`다. 응답 오류 시 소프트웨어 모드 진입을 생략한다. |
+| C · 짧은 모드 왕복 | 복구 경로를 준비한 뒤 소프트웨어 모드에 짧게 진입하고 다른 설정을 변경하지 않고 즉시 반환한다. | 전후 모두 한영 입력과 일반 키, 미디어 제어가 정상이고 종료 시 장치가 기존 프로필로 돌아간다. |
+| D · 조명만 | 키 할당을 바꾸기 전에 낮은 밝기로 상단 숫자 3, 키패드 3, G1·G6, 양측·다이얼 링을 순차 점등한다. | 인접 키 오점등, 색 채널 뒤바뀜, 문자·미디어 입력 손실이 없다. 장식 영역만 불일치하면 해당 영역 제어를 보류한다. |
+| E · 이벤트만 | 실행 동작을 끈 채 G1~G6, 좌우 각 한 칸, 다이얼 중앙 클릭, 우측 볼륨 롤러를 따로 시험한다. | 각 G키와 중앙 클릭은 누름·해제 한 쌍, 회전은 방향과 칸 수가 일치한다. 오른쪽 볼륨 입력은 왼쪽 다이얼 동작과 섞이지 않는다. |
+
+각 단계가 실패하면 임시 제어를 해제하고 기본 입력을 먼저 확인한다. 입력이 손실된 상태에서도 종료할 수 있도록 클릭 가능한 해제 동작과 자동 반환 제한 시간을 준비한다. 다른 PID 설정을 추측해서 재시도하지 않는다.
+
+### 회귀 시험
+
+1. **연결 전**에 하드웨어 모드에서 문자, 한영, 볼륨·미디어 키, 기존 온보드 동작을 기록한다. 강제 종료 시에도 접근 가능한 제어 해제 경로를 먼저 준비한다.
+2. **제어 중**에 텍스트 입력, G키 기본·터미널 전환, G6 무동작, 세로 스크롤 양방향과 중앙 클릭을 시험한다. 키를 누른 채 연결을 끊고 재연결해 유령 입력이나 자동 재실행이 없는지 확인한다. 재접속 후 처음 받은 눌림 상태는 기준으로 잡고 해제 후 새로 눌러야 실행한다.
+3. **절전·재연결** 시 명령 핸들과 입력 핸들을 함께 폐기해 이전 이벤트가 남지 않게 한다. 새 세션에서 최신 상태 한 프레임만 재전송한다. 24초를 여러 번 초과하는 정적 화면에서 조명 유지와 USB 쓰기 횟수를 확인한다.
+4. **정상 종료** 시 [상류 복구 순서](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/session.rs#L111-L135)를 참조해 임시 키맵의 일반 입력 복귀, 핸들 해제, 하드웨어 모드 복귀를 각각 시도하고 결과를 확인한다. 이는 이전 소프트웨어의 모든 매핑을 복원하는 기능과 구분한다. 저장 프로필·펌웨어에는 쓰지 않는다.
+5. **비정상 종료** 시 소멸자 실행을 보장할 수 없다. 동일 장치에 대한 명시적 제어 해제 동작을 제공하고 장치 응답이 없으면 USB 재연결 후 하드웨어 모드부터 확인한다. 자동 공장 초기화는 금지한다.
+6. **로컬 시험 기록**에는 PID, 펌웨어, 물리 배열 값, Windows 빌드, 시험별 성공·실패·미검증, 실패 복구 결과와 시간만 남긴다. 공개 저장소에는 일반 모델·인터페이스 정보와 익명화한 시험 판정만 올린다. 장치 경로, 일련번호, 컨테이너 ID, 원시 입력, 창 제목 및 진단 원본은 제외한다. 모델별 검증이 끝날 때까지 호환성 표의 상류 표시를 Glance의 성공으로 집계하지 않는다.

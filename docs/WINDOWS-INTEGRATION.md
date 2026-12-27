@@ -1,0 +1,120 @@
+# Windows 연동 설계와 실기 검증
+
+2026-12-27 · Windows 데스크톱 / K100 RGB / Bluetooth MX Master 3S / 맥미니의 대화형 zsh
+
+이 문서는 공개 API 문서에 근거한 구현안이다. 사용자 PC의 IME 종류, 실제 SSH 접속 설정, `co1`~`co5` 정의, 연결된 GPU·오디오 장치, 실제 부하는 아직 확인하지 않았다. macOS에서는 상태 변환, 경계값, 모의 장치와 셸 테스트까지 수행한다. Windows 실기 확인 전에는 아래의 성공 조건을 통과로 표시하지 않는다.
+
+## 1. 공통 규칙
+
+- 측정값은 정상·미확인·오류를 구분한다. 조회 실패를 영문, 사용률 0%, 배터리 0%, 연결 성공으로 해석하지 않는다.
+- 활성 창과 포커스가 바뀔 때 세대 번호를 올린다. 지연된 이전 조회 결과와 동작은 폐기한다. 이벤트 처리 중에 SSH 연결, 셸 실행, 긴 장치 I/O를 기다리지 않는다.
+- 창 제목, 명령어, 키 입력 원문, 클립보드, SSH 출력은 기록하지 않는다. 오류 로그에는 기능명·오류 코드·발생 시각과 횟수 정도만 남긴다. 전역 키 입력 수집이나 프로세스 주입 없이 먼저 구현한다.
+- 재연결·세션 잠금 해제 때 장치별 상태를 다시 읽는다. 절전 및 종료 시 반복 입력을 취소하고 프로그램이 눌렀던 키를 해제한다. 다른 사용자의 세션이나 보안 데스크톱으로 입력을 보내지 않는다.
+
+## 2. 세벌식과 잠금 키
+
+### 한글과 영어 판정
+
+1. `SetWinEventHook`의 포그라운드 및 포커스 변경 이벤트를 받고 `GetForegroundWindow`와 `GetGUIThreadInfo`로 실제 포커스 창과 해당 GUI 스레드를 찾는다. 자체 트레이 스레드의 입력 언어를 읽으면 오류가 난다.
+2. 해당 스레드의 `GetKeyboardLayout` 결과로 입력 언어를 분류한다. 영어 배열이면 영어로 표시한다. 한국어 배열 안에서도 ‘가’와 ‘A’가 바뀌므로 한국어 식별자만으로 파란색을 켜지 않는다. 미지원 언어는 미확인 처리한다.
+3. 한국어 입력기에서는 현재 변환 모드를 조회한다. 접근할 수 있는 유효한 입력 컨텍스트에서는 `ImmGetConversionStatus`의 성공 여부부터 확인하고 `IME_CMODE_NATIVE` 비트를 판정한다. 변환 모드가 0인 정상 응답과 API 실패는 구분한다. 다른 앱의 컨텍스트에 항상 접근할 수 있다고 가정하지 않는다.
+4. 교차 프로세스에서는 `ImmGetDefaultIMEWnd`와 시간 제한이 있는 메시지 조회를 호환성 실험 대상으로 둔다. 제3자 세벌식 IME, TSF 전용 컨트롤, 권한이 더 높은 창에서는 무응답이나 고정값이 나올 수 있다. 실제 상태와 일치하는지 검증한 조합에만 적용한다. 불명확하면 17번 별도 색상으로 표시한다.
+5. 같은 입력 칸에서 한/영 키와 작업 표시줄 클릭으로 전환했을 때도 갱신해야 한다. 포커스 이벤트만으로 부족하면 상태 전환 직후의 짧은 재조회와 제한된 주기 확인을 함께 측정한다. 절전 중에는 멈춘다.
+
+한글은 문자부·상단 숫자열·기호·스페이스, 영어는 A~Z와 스페이스를 점등한다. 영어 상태의 상단 숫자열과 문자부 기호는 소등한다. 이 소등 지시를 기본 백색 조명이 덮어쓰지 않게 한다. 실제 세벌식 입력기와 물리적인 한글 배열의 기호 위치는 실기로 대조한다. 입력기 교체나 배열 변경은 하지 않는다.
+
+### Lock 3종과 Insert
+
+Caps·Num·Scroll은 Windows의 토글 상태와 하드웨어 표시를 대조한다. `GetKeyState`의 하위 비트는 호출 스레드의 입력 큐와 관련되므로 백그라운드에서 읽은 값의 동기화 여부를 확인한다. 키를 누른 횟수를 누적해 상태를 추측하지 않는다. 다른 키보드로 토글해도 일치해야 한다.
+
+Insert의 목표는 현재 편집기의 덮어쓰기 상태다. VS Code처럼 메뉴 명령으로도 달라지는 상태는 전역 Insert 키만으로 알 수 없다. 앱이 상태를 신뢰할 수 있게 제공할 때만 활성 빨강·비활성 초록을 표시한다. **확인할 수 없는 앱은 미확인 표시가 기본 제안**이다. 지원 앱과 미지원 앱을 구현 보고서에 분리한다.
+
+근거 · [한국어 IME](https://learn.microsoft.com/en-us/globalization/input/korean-ime) · [포커스 정보](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo) · [스레드 입력 언어](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeyboardlayout) · [변환 모드](https://learn.microsoft.com/en-us/windows/win32/intl/ime-conversion-mode-values) · [IMM 상태 조회](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetconversionstatus) · [기본 IME 창](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetdefaultimewnd) · [토글 상태](https://learn.microsoft.com/ko-kr/windows/win32/api/winuser/nf-winuser-getkeystate) · [VS Code 덮어쓰기 모드](https://code.visualstudio.com/updates/v1_96)
+
+## 3. G키와 맥미니
+
+### 일반 프로필
+
+G키를 누른 시점에 실제 포그라운드 프로세스를 확인한다. Windows Terminal의 실행 파일과 설치 경로 또는 패키지 식별자를 대조한다. 창 제목이나 백그라운드 프로세스 존재 여부는 판정 근거로 부족하다. 창을 확인할 수 없거나 실행 직전 포커스가 달라졌으면 그 입력은 버린다.
+
+| 키 | 일반 환경 | Windows Terminal이 앞에 있을 때 |
+|---|---|---|
+| G1 | ChatGPT 데스크톱 | co1 |
+| G2 | Windows Terminal | co2 |
+| G3 | Win+Shift+S | co3 |
+| G4 | Win+V | co4 |
+| G5 | Win+H | co5 |
+| G6 | 없음 | 없음 |
+
+- G1·G2는 사용 가능한 기존 창을 복원하고 활성화를 요청한다. Windows가 포커스를 허용하지 않으면 작업 표시줄 알림으로 끝낸다. 이미 실행된 앱을 중복 실행하지 않는다. 설치된 패키지의 AUMID나 사용자 지정 앱 경로를 설정 시 찾아 저장한다. 패키지 버전이 포함된 경로를 고정하지 않는다. 터미널 실행은 원격 명령을 자동 실행하지 않는다.
+- G3~G5는 시스템 기능을 호출한다. 클립보드 기록이나 음성 입력이 꺼져 있더라도 Windows 설정을 임의로 변경하지 않는다. 주입한 키 조합은 누름과 해제를 쌍으로 보낸다. 사용자가 별도 보조 키를 누르고 있거나 더 높은 권한의 창에서 입력이 차단되면 중단한다.
+- 터미널이 활성화된 동안 원격 접속 확인에 실패해도 일반 프로필로 대체 실행하지 않는다. 터미널 모드 G6은 항상 무동작이다.
+
+근거 · [활성 창](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) · [창 활성화 제한](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) · [설치 앱 식별](https://learn.microsoft.com/en-us/windows/configuration/find-the-application-user-model-id-of-an-installed-app) · [입력 및 권한 제한](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+
+### 원격 co1~co5의 실행 조건
+
+Windows Terminal은 PowerShell, 여러 SSH 세션, tmux, Codex, 편집기, 암호 입력 등을 한 창에 표시할 수 있다. 활성 창 확인은 프로필 선택까지만 담당한다. **터미널에 `co1` 같은 문자열과 Enter를 보내거나, 기존 입력을 지우거나, 클립보드로 명령어를 붙여 넣지 않는다.** 분할 창의 브로드캐스트 모드는 같은 입력을 여러 창에 전달할 수도 있다.
+
+구현 순서와 실험할 설계는 다음과 같다.
+
+1. 맥미니에서 기존 `copyssh`, `co1`~`co5`의 정의 위치와 종류, 현재 셸의 기록·tmux pane·클립보드 의존성을 읽기 전용으로 조사한다. 새 비대화형 SSH 셸에서 함수를 부르면 대상 셸의 직전 출력이 보장되지 않는다. 기존 설정과 명령은 보존한다.
+2. 기존 SSH 흐름에 명시적으로 연동한 세션만 허용한다. 선택한 터미널 탭·pane과 실제 원격 TTY를 일대일로 연결하는 방법부터 검증한다. 초기 시험은 단일 창·단일 pane에서 한다. 탭 전환, 중첩 SSH 또는 tmux에서 대상 식별이 불명확하면 실행하지 않는다. 창 제목이나 색상만 믿지 않는다.
+3. 권장 실험은 연결된 세션의 제어 채널로 **요청 번호 1~5와 현재 프롬프트 식별자**만 전달하는 방식이다. 별도 외부 수신 포트는 열지 않는다. 제어 채널은 기존 SSH 연결을 활용할 수 있는지 우선 확인한다. 프롬프트가 종료되면 요청을 폐기하고 새 프롬프트에 전달하지 않는다. 대상 셸, pane, 요청을 각각 식별하지 못하면 기능을 준비 중으로 표시한다.
+4. 맥미니에서는 zsh의 `zle -N` 위젯과 `zle -F -w` 방식의 읽기 이벤트 처리기를 후보로 검증한다. 수신자도 기본 프롬프트(`CONTEXT=start`), 빈 `BUFFER`, 대기 입력 없음, 편집·검색·선택 모드 아님, 같은 프롬프트와 pane임을 재확인한다. 승인된 5개 동작만 명시적 분기로 호출한다. 임의 명령 문자열과 `eval`은 사용하지 않는다. 원래의 출력 복사 경로와 셸 이력은 보존한다.
+5. 종료·접속 끊김 때 처리기와 연결을 정리한다. Codex, 비밀번호 입력, Vim, 셸 명령 실행 중 또는 연결이 모호한 경우는 모두 무동작이다. 재접속 후 이전 키 입력을 재생하지 않는다. 단순 키 시퀀스 전송은 다른 TUI에서 문자가 입력될 수 있으므로 위 조건을 만족하는지 검증 없이 채택하지 않는다.
+
+이 제어 채널은 아직 설계 후보이며 기존 환경에서 작동이 입증된 구성은 아니다. 먼저 모의 전송과 테스트 셸에서 G1~G5 호출 횟수, 복사 범위, 오입력 0건을 검증한다. 그 뒤 실제 설정 적용 범위와 원복 방법을 기록한다.
+
+근거 · [Windows Terminal의 sendInput과 브로드캐스트](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/actions) · [Zsh Line Editor의 위젯·BUFFER·CONTEXT·파일 디스크립터 처리](https://zsh.sourceforge.io/Doc/Release/Zsh-Line-Editor.html)
+
+### G키 조명과 원격 기능의 분리
+
+지정한 맥미니 SSH 주소와 포트 한 곳의 TCP 접속 가능 여부만 검사한다. 30초 간격, 연속 두 번 실패 시 빨강, 한 번 성공 시 초록을 초기값으로 제안한다. 첫 판정 전과 주소 미설정 시 G키는 미확인 상태로 둔다. 비밀번호나 개인 키는 필요하지 않다. 이 표시는 로그인 성공, 셸 대기, CROWN 정상 여부를 보증하지 않는다. 연결 가능 표시만으로 co 동작을 허가하지 않는다.
+
+## 4. 마우스 볼륨과 K100 다이얼
+
+기본 출력 장치의 `IAudioEndpointVolume` 스칼라를 읽고 0~100 정수로 반올림한다. 아래 계산을 거친 후 목표값을 100으로 나누어 기록하고 장치의 실제 값을 확인한다. 현재 기본 출력이 변경되면 이전 장치에 대한 반복을 취소하고 새 장치를 찾는다.
+
+| 동작 | 현재값 p | 다음 값 |
+|---|---|---|
+| 증가 | 0~9 | p + 1 |
+| 증가 | 10~100 | min(100, p + 2) |
+| 감소 | 0~10 | max(0, p − 1) |
+| 감소 | 11~100 | max(10, p − 2) |
+
+10에서 증가할 때 12로 이동하는 규칙은 v0.5 경계 예시를 따른다. 외부 슬라이더로 11이 된 경우 감소할 때 10으로 이동한다. 목표는 Windows 표시 볼륨의 퍼센트포인트다. 실제 음압 또는 각 하드웨어의 물리적 스텝과 다를 수 있다. 음소거 해제는 자동으로 수행하지 않는다. 시스템 볼륨 표시창이 반드시 뜬다고 가정하지 않는다.
+
+- 앞 버튼은 증가, 뒤 버튼은 감소다. 즉시 한 번 조절하고 길게 눌렀을 때만 반복한다. 놓음, 양쪽 동시 입력, 장치 해제, 잠금, 종료, 입력 경로 오류에서 반복을 즉시 취소한다. 브라우저 앞뒤 이동이 함께 발생하지 않도록 확인한다.
+- 마우스 엄지 버튼은 Win+D를 한 번 보낸다. 가로 휠은 원래 횡스크롤을 유지한다. 키보드 좌측 다이얼은 시계 방향으로 아래, 반시계 방향으로 위를 스크롤한다. 회전량 누적 시 과도한 이벤트를 합치고 중앙 버튼은 `VK_MEDIA_PLAY_PAUSE` 한 쌍만 전송한다. 우측 볼륨 롤러는 기존 동작을 보존한다.
+- 기본 볼륨 검증값은 0↓0, 0↑1, 9↑10, 10↑12, 10↓9, 11↓10, 12↓10, 99↑100, 100↑100이다. 실기에서 외부 조절 직후, 음소거 상태, 출력 장치 전환, Bluetooth 끊김도 시험한다.
+
+근거 · [기본 오디오 장치](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdefaultaudioendpoint) · [볼륨 읽기](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-getmastervolumelevelscalar) · [볼륨 쓰기](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-setmastervolumelevelscalar) · [휠 이벤트](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput) · [미디어 키](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
+
+## 5. F키 자원 표시
+
+3초 간격의 초기 제안으로 시작하고, 측정값과 LED 변경 횟수를 분리해 확인한다. 샘플링 주기마다 PowerShell, WMI 프로세스나 별도 감시 도구를 실행하지 않는다.
+
+| 영역 | 원천 | 처리 |
+|---|---|---|
+| F1~F4 | GetSystemTimes | 연속 두 샘플에서 총량 ΔKernel + ΔUser를 계산한다. Kernel에 Idle이 포함되므로 사용률은 100 × (총량 − ΔIdle) / 총량이다. |
+| F5~F8 | GlobalMemoryStatusEx | 성공 시 dwMemoryLoad 사용. 물리 메모리의 근사 사용률이다. |
+| F9~F12 | PDH의 GPU Engine 사용률 | 동일 물리 어댑터·엔진의 프로세스별 값을 합산한 후 가장 바쁜 엔진의 사용률을 고른다. 여러 GPU 중 표시 대상을 정하지 않은 경우 최댓값을 기본안으로 둔다. |
+
+- 한국어 Windows에서는 영어 카운터 경로의 지역화를 처리한다. `PdhAddEnglishCounterW`의 와일드카드 확장 절차를 적용하고 동적으로 사라지는 인스턴스의 상태 코드를 검사한다. 어댑터 식별자·물리 번호·엔진 인덱스가 다른 값들을 무조건 더하지 않는다. 작업 관리자와 같은 시간 구간의 추세를 비교하되 수치 완전 일치를 전제하지 않는다.
+- CPU 첫 샘플, 0인 분모, 절전 직후 역행한 시간, GPU 미지원, 전체 카운터 실패는 해당 네 키만 미확인으로 둔다. 처음부터 다시 샘플링하고 오류 반복 시 재시도 간격을 늘린다. GPU 카운터가 성능 예산을 넘으면 GPU 측정만 끄고 재측정한다.
+- 유효값을 0~100으로 제한하고 **반올림 전에** 25·50·75 경계와 비교한다. 점등은 왼쪽부터 초록 1개, 초록 2개, 노랑 3개, 빨강 4개다. 나머지는 소등한다. 0%도 초록 1개다. 각 4키 영역의 출력 단계가 바뀔 때만 새 LED 상태를 요청한다. 하드웨어 프로토콜이 요구하는 연결 유지 신호는 별도다.
+
+근거 · [CPU 누적 시간](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes) · [물리 메모리](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex) · [GPU 엔진 해석](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/) · [카운터 지역화](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw) · [샘플 수집](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata)
+
+## 6. 실기 통과 사례
+
+| 시험 | 통과 조건 |
+|---|---|
+| 메모장·브라우저·ChatGPT·Terminal에서 한영 전환 | 한/영 키와 작업 표시줄 클릭, 창 전환 모두 실제 입력 상태와 일치한다. 실패 시 지정한 미확인색이 보인다. |
+| 다른 키보드로 Lock 전환, 편집기 메뉴로 덮어쓰기 전환 | 지원 상태와 미지원 상태가 분리된다. 확인되지 않은 초록색이 남지 않는다. |
+| 일반 창, 터미널 활성, 최소화, 탭 전환 | 프로필 두 개가 의도대로 갈린다. 한 번 누르면 한 번만 동작한다. |
+| 빈 원격 셸에서 G1~G5 | 기존 co1~5와 명령·출력 범위가 일치하고 추가 명령이 이력에 남지 않는다. |
+| 명령 입력 중, Codex, Vim, 암호 프롬프트, 다중 pane, 접속 단절 | 문자가 삽입되거나 줄이 제출되지 않는다. 복귀 후 뒤늦은 실행도 없다. |
+| 한 손으로 마우스 볼륨 조절 중 연결 해제 | 반복이 멈추고 기본 장치가 바뀌어도 음량이 계속 변하지 않는다. |
+| GPU 없는 환경, 성능 카운터 실패, 절전 복귀 | 해당 영역만 미확인 처리하고 입력·배터리·마우스는 계속 작동한다. |

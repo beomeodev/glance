@@ -1,0 +1,65 @@
+# MX Master 3S 블루투스 호환성 검토
+
+**판정 — Windows 실기 시제품 구현을 권장한다.** 측면 두 버튼과 엄지 받침 버튼을 개별 제어할 선행 구현이 있다. 가로 휠은 기본 기능을 유지한다. 배터리 잔량과 충전 여부는 별도로 검증한다. 이 문서는 소스 검토 결과이며 사용자 마우스에 연결하거나 드라이버를 설치한 기록은 없다.
+
+## 1. 확인한 근거
+
+아래 파일은 2026-12-27 검토한 커밋에 고정했다. 프로젝트에서 발표한 검증 범위와 Glance가 직접 통과한 테스트는 구별한다.
+
+| 근거 | 확인한 동작과 한계 |
+|---|---|
+| [quietmouse 실기 범위](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/README.md#L333-L337) · [라이선스](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/Cargo.toml#L8) | 개발자가 Windows와 macOS의 MX Master 3S 블루투스 연결에서 버튼 재할당, 탭·스와이프, 설정 조회, 종료 시 버튼 반환을 확인했다. 정확한 충전 감지나 Glance의 볼륨 규칙까지 검증했다는 의미는 없다. Rust, GPL-3.0-or-later. |
+| [quietmouse 전송 계층](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/hid.rs#L13-L111) · [기능 번호](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/hidpp/src/features/mod.rs#L10-L26) | Bluetooth LE 후보는 HID++ 사용 페이지 0xFF43, 사용 ID 0x0202, 긴 보고서다. Windows는 같은 장치가 여러 컬렉션으로 보일 수 있다. USB 리시버의 0xFF00 경로와 구분한다. |
+| [Mouser 기기 목록](https://github.com/TomBadash/Mouser/blob/7bd6737d872beeb4d21249edbc8e32960e5b0806/core/logi_device_catalog.py#L200-L212) · [라이선스](https://github.com/TomBadash/Mouser/blob/7bd6737d872beeb4d21249edbc8e32960e5b0806/LICENSE) | MX Master 3S 후보 PID는 0xB034와 0xB043이다. 실물의 제품명·전송 유형·지원 기능도 함께 확인한다. Python, MIT. |
+| [Mouser Windows 처리](https://github.com/TomBadash/Mouser/blob/7bd6737d872beeb4d21249edbc8e32960e5b0806/core/mouse_hook_windows.py#L338-L393) · [충돌 안내](https://github.com/TomBadash/Mouser/blob/7bd6737d872beeb4d21249edbc8e32960e5b0806/README.md#L65-L80) | 전역 마우스 훅은 다른 마우스의 입력까지 받을 수 있다. Logi Options+ 동시 제어도 충돌 요인이다. Glance의 기본 경로는 특정 기기의 HID++ 기능만 사용한다. |
+
+두 프로그램은 구현 방식과 테스트 항목을 조사하기 위한 참고 자료다. Glance에서 외부 프로그램을 실행하거나 소스를 복제하는 전제는 없다. 기본 계획은 독립 구현이며, 향후 코드 도입 시 해당 커밋의 라이선스와 배포 의무를 별도 기록한다.
+
+## 2. 버튼과 휠
+
+1. **발견 단계**에서 모델과 사용 페이지를 읽고 실제 지원 기능을 조회한다. 여러 후보가 있으면 임의로 하나를 선택하지 않는다. 버튼 목록을 확인하기 전에는 설정을 바꾸지 않는다.
+2. **제어 단계**에서 HID++ 기능 0x1B04의 개별 버튼 지원 여부와 현재 보고 설정을 읽는다. 다른 앱이 이미 제어하는 버튼은 건드리지 않는다. 아래 3개 중 지원되는 버튼만 원래 동작 대신 눌림·해제 신호를 보내도록 일시 설정한다. 기본 클릭·포인터 이동·기울기·장치 전환은 그대로 둔다.
+3. **동작 단계**에서 이전과 현재 눌림 목록의 차이만 처리한다. 같은 패킷이 반복돼도 단발 동작을 중복 실행하지 않는다. 두 측면 버튼이 동시에 눌리면 반복을 취소한다. 엄지 버튼은 스와이프를 사용하지 않으므로 원시 포인터 이동 보고도 켜지 않는다.
+4. **해제 단계**에서 반복 타이머와 눌림 상태를 먼저 지우고, Glance가 실제 변경한 버튼만 이전 상태로 돌린다. 일부 버튼 설정 도중 통신이 끊기면 성공한 변경을 기록해 다음 연결에서 확인한다. 종료·일시정지·장치 전환·절전·읽기 오류 모두에 적용한다. 강제 종료 시 복원 코드는 실행되지 않을 수 있어 다음 실행의 복구와 장치 전원 재연결도 시험한다.
+
+| 물리 입력 | 참조 제어 ID | 동작 |
+|---|---|---|
+| 측면 뒤 | 0x0053 | 기본 재생 장치 전체 볼륨 감소 |
+| 측면 앞 | 0x0056 | 기본 재생 장치 전체 볼륨 증가 |
+| 납작한 엄지 받침 | 0x00C3 | 한 번 누르면 Win+D 한 번, 다시 누르면 복원 |
+| 엄지 가로 휠 | 0x2150 기능 | Windows 기본 가로 스크롤 유지. 휠 보고 모드를 변경하지 않는다. |
+
+ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/hidpp/src/features/reprog.rs#L9-L140)의 후보값이다. [장치별 버튼 확인](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/worker.rs#L810-L848), [기존 입력과 비교](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/worker.rs#L556-L584), [종료 처리](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/worker.rs#L397-L427)를 참고한다. Windows [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)은 높은 권한 창에서 제한될 수 있다. 실패를 알리고 같은 동작을 자동 재시도하지 않는다.
+
+## 3. 볼륨 제어
+
+[GetMasterVolumeLevelScalar](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-getmastervolumelevelscalar)로 현재 값을 읽고 100을 곱해 반올림한 정수 p를 기준으로 [SetMasterVolumeLevelScalar](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-setmastervolumelevelscalar)에 목표값을 100으로 나눠 전달한다. 이는 Windows 볼륨 표시 기준이다.
+
+| 입력 | 다음 값 | 경계 예시 |
+|---|---|---|
+| 증가 | p < 10이면 +1, 그 외 +2. 상한 100 | 0→1, 9→10, 10→12, 11→13, 99→100 |
+| 감소 | p ≤ 10이면 −1, 그 외 −2로 내리되 10 아래로 건너뛰지 않음. 하한 0 | 12→10, 11→10, 10→9, 1→0 |
+
+최초 누름에서 한 번 적용하고 길게 누른 경우에만 반복한다. 해제 패킷 유실에 대비해 연속 반복에 시간 상한을 둔다. [기본 오디오 장치 변경 알림](https://learn.microsoft.com/en-us/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immnotificationclient-ondefaultdevicechanged)이 오면 반복을 중지하고 새 장치에서 다시 읽는다. 별도 음소거 변경은 하지 않는다. 장치의 실제 반올림 동작과 기본 화면 표시 여부는 실기에서 확인한다.
+
+## 4. 배터리와 충전 판정
+
+- **측정값** — HID++ 0x1004의 백분율 지원 여부를 먼저 확인하고, 0x1000 또는 Windows의 [Bluetooth BatteryLevel](https://learn.microsoft.com/en-us/uwp/api/windows.devices.bluetooth.genericattributeprofile.gattcharacteristicuuids.batterylevel?view=winrt-28000)도 확인한다. 로지텍의 [Windows 설정 확인 방법](https://hub.sync.logitech.com/mx-master-3s/post/how-do-i-check-the-battery-level-on-my-mice-and-keyboard-WkcnD9dnohFqEyM)으로 교차 검증한다. 출처와 마지막 수신 시각을 내부 상태에 보관한다.
+- **0%와 미상** — [quietmouse의 배터리 해석](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/hidpp/src/features/battery.rs#L32-L99)은 일부 0값을 대략적 단계 또는 미상으로 바꾼다. 진짜 0%인지, 미지원 필드인지 구분한다. 전압·단계만 보고한 장치를 임의의 정밀한 백분율로 표시하지 않는다.
+- **충전 여부** — [Mouser의 파서](https://github.com/TomBadash/Mouser/blob/7bd6737d872beeb4d21249edbc8e32960e5b0806/core/hid_gesture.py#L2634-L2647)는 상태 3·4도 충전으로 묶지만 quietmouse는 0x1004의 3을 완충, 4를 오류로 분리한다. 이 차이 때문에 공급 전원 연결만으로 충전을 추정하지 않는다. 기능별 응답과 케이블 탈착·완충 시험으로 확인된 충전 중 상태만 초록 점멸에 쓴다. 충전을 판별하지 못하면 유효한 잔량만 표시한다.
+- **키패드** — 유효한 0~100%에서 십의 자리를 내림하고 상한을 9로 제한한다. 0은 빨강, 1~3은 주황, 4~6은 노랑, 7~9는 파랑이다. 나머지 숫자키는 소등한다. 충전 중에는 0~9 전체가 함께 초록색으로 점멸한다. 완충 시 단일 표시로 복귀한다. 그 외 숫자패드 키와 Num Lock 상태는 보존한다.
+- **예외 처리 제안** — 일시적 조회 실패와 절전은 직전 유효값을 유지하고, 확정된 연결 해제 또는 최초 미상은 소등한다. 연결·복귀와 상태 알림을 우선하고 누락 보완은 낮은 빈도로 수행한다. 동일한 표시 상태의 USB 재전송은 피한다.
+
+## 5. Windows 실기 통과 조건
+
+| 시험 | 통과 기준 |
+|---|---|
+| Logi Options+ 종료, 블루투스 직접 연결 | 기기 식별과 버튼별 지원 정보 확인. 다른 마우스나 터치패드 입력은 유지 |
+| 브라우저에서 앞·뒤 클릭, 엄지 두 번 | 브라우저 이동 없이 볼륨만 한 단계씩 변동. 바탕화면 표시 후 창 복귀 |
+| 스프레드시트에서 가로 휠 | 양방향 가로 스크롤이 기존과 동일. 세로 휠, 포인터, 가운데 클릭, 모드 버튼도 기존 동작 유지 |
+| 볼륨 경계·길게 누르기·출력 장치 교체 | 표의 전이대로 동작. 해제·절전·연결 해제·장치 변경 뒤 잔류 반복 0회 |
+| 가상 배터리 값과 실기 충전 | 0·9·10·39·40·69·70·89·90·100·미상과 충전·완충·오류를 가상 입력으로 검증. 실기 케이블 탈착 및 완충 관찰 결과는 분리 기록 |
+| 재연결·종료·오류 | 재연결 후 한 번만 적용. 정상 종료 시 기존 동작 복구. 실패 시 장치별 미지원 사유를 확인할 수 있고 K100은 독립적으로 동작 |
+
+**보류 기준** — 실물에서 측면 버튼의 개별 제어를 지원하지 않거나 기본 앞뒤 동작까지 발생하면 해당 기능은 미통과로 남긴다. 전역 훅으로 다른 마우스까지 바꾸는 대체는 자동 활성화하지 않는다.
+

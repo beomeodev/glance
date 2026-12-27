@@ -1,0 +1,56 @@
+# Glance v1 설계 예시. 실제 설정은 %LOCALAPPDATA%\Glance\config.toml
+# 실제 주소와 기기 식별자는 커밋하지 않는다.
+schema_version = 1
+language = "ko-KR"
+start_at_login = true
+error_log = true
+
+[devices]
+keyboard = "1B1C:1B7C"
+mouse = "MX Master 3S"
+transport = "bluetooth_le"
+# 수동 시험과 복구 검증을 통과한 기기만 로컬에서 각각 활성화한다.
+enable_keyboard_control = false
+enable_mouse_control = false
+
+[lights]
+brightness_pct = 80
+unassigned_white_pct = 15
+idle_enabled = true
+dim_after_seconds = 300
+dim_factor_pct = 25
+off_after_seconds = 900
+charge_half_period_ms = 500
+
+[lights.colors]
+blue = "#54A4FF"
+orange = "#FF983F"
+green = "#55DF9B"
+red = "#FF626F"
+yellow = "#FFD35D"
+unknown = "#C7B0FF"
+
+[metrics]
+sample_seconds = 3
+gpu_enabled = true
+
+[ssh]
+# 빈 호스트는 미설정이며 연결을 시도하지 않는다.
+host = ""
+port = 22
+period_seconds = 30
+timeout_ms = 1500
+failure_threshold = 2
+allow_co = false
+
+[mouse]
+battery_refresh_seconds = 600
+hold_delay_ms = 350
+repeat_ms = 95
+# 볼륨 경계 및 3개 물리 버튼은 v1 고정 정책
+
+[actions]
+normal = ["chatgpt", "terminal", "snip", "clipboard_history", "dictation", "none"]
+terminal = ["co1", "co2", "co3", "co4", "co5", "none"]
+dial_scroll_lines = 3
+dial_press = "play_pause"
