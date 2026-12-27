@@ -47,6 +47,27 @@ pub fn confirm_lighting() -> bool {
     }
 }
 
+pub fn confirm_events() -> bool {
+    // SAFETY: static, terminated UTF-16. Ask before opening any device.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "모드 왕복과 조명 시험 후 기존 프로필과 입력이 정상인 경우에만 진행하세요.\r\n\
+                iCUE를 종료하고 Glance-Recover.cmd와 마우스를 준비하세요.\r\n\
+                기존 G키 매크로가 작동할 수 있습니다. 위험한 작업이 지정돼 있으면 취소하세요.\r\n\r\n\
+                안내가 뜨면 13초 동안 왼쪽 Shift → G1~G6 → 왼쪽 다이얼 가운데 →\r\n\
+                시계 방향 한 칸 → 반시계 방향 한 칸 순으로 조작하세요.\r\n\
+                화면이 바뀌면 5초 동안 오른쪽 볼륨 롤러만 위아래 한 칸씩 돌리세요.\r\n\r\n\
+                안내 창의 시험 중단 버튼을 누르면 복귀를 시도합니다.\r\n\
+                PowerShell을 닫지 마세요. 18초 입력 시험을 시작할까요?"
+            ),
+            w!("Glance · K100 (1B7C) 입력 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
 pub fn confirm_recovery() -> bool {
     // SAFETY: no owner window, and w! supplies static NUL-terminated UTF-16.
     unsafe {

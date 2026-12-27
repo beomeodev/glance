@@ -1,6 +1,9 @@
-//! Shared exclusive access checks for P2 B/C/D. Only confirmed P2 C/D
+//! Shared exclusive access checks for P2 B/C/D/E. Only confirmed P2 C/D/E
 //! trials can attempt a software mode transition.
-use super::{Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, io, snapshot};
+use super::{
+    Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, event_guide::Guide,
+    events, io, snapshot,
+};
 use crate::{
     bragi::REPORT_LEN,
     light_trial, mode,
@@ -12,7 +15,9 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE},
-    Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING},
+    Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    },
 };
 
 #[derive(Debug)]
@@ -22,6 +27,10 @@ pub enum ProbeError {
     Descriptor,
     Controller(Clearance),
     ExclusiveOpen(u32),
+    InputOpen(u32),
+    InputCaps(u32),
+    Guide(u32),
+    Capture(events::Error),
     Recheck(u32),
     DeviceChanged,
     Query(probe::Error<io::Error>),
@@ -39,7 +48,11 @@ fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot,
             ProbeError::Enumeration(stage, code)
         }
     })?;
-    if !candidate(&view.collections) || view.commands.len() != 1 {
+    if !candidate(&view.collections)
+        || view.commands.len() != 1
+        || view.inputs.len() != 1
+        || view.commands[0].container != view.inputs[0].container
+    {
         return Err(ProbeError::Descriptor);
     }
     let status = conflict::scan();
@@ -77,6 +90,34 @@ fn exclusive(endpoint: &Endpoint) -> Result<OwnedHandle, ProbeError> {
     if (caps.UsagePage, caps.Usage) != (0xff42, 1)
         || usize::from(caps.InputReportByteLength) != REPORT_LEN
         || usize::from(caps.OutputReportByteLength) != REPORT_LEN
+    {
+        return Err(ProbeError::DeviceChanged);
+    }
+    Ok(handle)
+}
+
+fn open_input(endpoint: &Endpoint) -> Result<OwnedHandle, ProbeError> {
+    // SAFETY: this terminated path belongs to the same uniquely matched
+    // device as the held command endpoint. Never fall back to a keyboard TLC.
+    let handle = unsafe {
+        let raw = CreateFileW(
+            endpoint.path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            null_mut(),
+        );
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(ProbeError::InputOpen(GetLastError()));
+        }
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let caps = capabilities(&handle).map_err(ProbeError::InputCaps)?;
+    if (caps.UsagePage, caps.Usage) != (0xff42, 2)
+        || usize::from(caps.InputReportByteLength) != crate::events::REPORT_LEN
+        || caps.OutputReportByteLength != 0
     {
         return Err(ProbeError::DeviceChanged);
     }
@@ -143,7 +184,7 @@ fn open_command() -> Result<(Snapshot, Command), ProbeError> {
     // Re-enumerate with the handle held. Stop on replug, duplicate, access
     // failure, or a different container even when the VID/PID stayed the same.
     let after = checked_snapshot(Some((&before.commands[0], &handle)))?;
-    if before.commands != after.commands {
+    if before.commands != after.commands || before.inputs != after.inputs {
         return Err(ProbeError::DeviceChanged);
     }
     let command = Command {
@@ -159,13 +200,13 @@ pub fn properties() -> Result<probe::Info, ProbeError> {
 }
 
 pub fn mode_trial() -> Result<mode::Outcome, ProbeError> {
-    trial(confirm::confirm_round_trip(), |io| {
+    trial(confirm::confirm_round_trip(), |io, _| {
         mode::round_trip(io).map_err(ProbeError::Mode)
     })
 }
 
 pub fn light_trial() -> Result<(), ProbeError> {
-    trial(confirm::confirm_lighting(), |io| {
+    trial(confirm::confirm_lighting(), |io, _| {
         light_trial::run(io).map_err(|error| match error {
             light_trial::Error::Mode(reason) => ProbeError::Mode(reason),
             reason => ProbeError::Lighting(reason),
@@ -173,9 +214,30 @@ pub fn light_trial() -> Result<(), ProbeError> {
     })
 }
 
+pub fn event_trial() -> Result<crate::events::Summary, ProbeError> {
+    trial(confirm::confirm_events(), |io, view| {
+        let input = open_input(&view.inputs[0])?;
+        let guide = Guide::start().map_err(ProbeError::Guide)?;
+        if guide.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        // Preserve capture errors until after SET hardware and its readback.
+        mode::with_software_unless_cancelled(
+            io,
+            || guide.cancelled(),
+            |_| {
+                let start = guide.begin().ok_or(events::Error::Cancelled)?;
+                events::capture(&input, start, || guide.cancelled())
+            },
+        )
+        .map_err(ProbeError::Mode)?
+        .map_err(ProbeError::Capture)
+    })
+}
+
 fn trial<R>(
     approved: bool,
-    exercise: fn(&mut Command) -> Result<R, ProbeError>,
+    exercise: fn(&mut Command, &Snapshot) -> Result<R, ProbeError>,
 ) -> Result<R, ProbeError> {
     if !approved {
         return Err(ProbeError::Cancelled);
@@ -185,7 +247,7 @@ fn trial<R>(
     // is allowed to hold the trial open during the mode switch.
     probe::run(&view.collections, &mut command).map_err(ProbeError::Query)?;
     let guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
-    let result = exercise(&mut command);
+    let result = exercise(&mut command, &view);
     drop(guard);
     drop(command);
     if matches!(&result, Err(ProbeError::Mode(mode::Error::Restore { .. }))) {

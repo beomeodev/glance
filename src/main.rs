@@ -29,12 +29,15 @@ fn main() -> ExitCode {
         (Some("light-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             light_test()
         }
+        (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            event_test()
+        }
         (Some("recover"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             recover()
         }
         _ => {
             eprintln!(
-                "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | recover) --confirm-1b7c"
+                "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | recover) --confirm-1b7c"
             );
             ExitCode::from(2)
         }
@@ -51,6 +54,8 @@ use windows_only as properties;
 use windows_only as mode_test;
 #[cfg(not(windows))]
 use windows_only as light_test;
+#[cfg(not(windows))]
+use windows_only as event_test;
 #[cfg(not(windows))]
 use windows_only as recover;
 
@@ -140,6 +145,35 @@ fn light_test() -> ExitCode {
     println!("6 frame acknowledgements | Hardware -> Software -> Hardware");
     println!("Verify positions, colors, original profile and normal input.");
     ExitCode::SUCCESS
+}
+
+#[cfg(windows)]
+fn event_test() -> ExitCode {
+    println!("P2 E | 1B1C:1B7C | 18s input test | keep this window open");
+    let result = glance::windows::event_trial();
+    let attempts = glance::windows::report_write_attempts();
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            if matches!(error, glance::windows::ProbeError::Capture(_)) {
+                println!("Mode readback: Hardware -> Software -> Hardware");
+            }
+            eprintln!("Stopped: {error:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !check_attempts(attempts, 9) {
+        return ExitCode::FAILURE;
+    }
+    println!("Mode readback: Hardware -> Software -> Hardware");
+    println!("{summary}");
+    println!("Verify Windows volume up/down, original profile and normal input.");
+    if summary.matches_sequence() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
+    }
 }
 
 #[cfg(windows)]

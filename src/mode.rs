@@ -1,4 +1,4 @@
-//! P2 C/D mode transitions. No other settings, profile writes or key mappings.
+//! P2 C/D/E mode transitions. No other settings, profile writes or key mappings.
 //! The adapter owns one exclusive session and serializes all I/O, including
 //! cancellation. Deadlines are absolute milliseconds from its monotonic clock.
 use crate::{
@@ -28,6 +28,7 @@ pub enum Outcome {
 #[derive(Debug)]
 pub enum Failure<E> {
     Controller(Clearance),
+    Cancelled,
     Timeout,
     Transport(E),
     Response(DecodeError),
@@ -151,17 +152,30 @@ pub fn round_trip<T: Transport>(io: &mut T) -> Result<Outcome, Error<T::Error>> 
     with_software(io, |_| Outcome::RoundTrip)
 }
 
-/// Only the two fixed trials in this crate can run between the confirmed
-/// transition and the mandatory return. No UI or arbitrary user callbacks.
+/// Only fixed trials in this crate can run between the confirmed transition
+/// and the mandatory return. No blocking prompts or user callbacks.
 pub(crate) fn with_software<T: Transport, R>(
     io: &mut T,
+    trial: impl FnOnce(&mut T) -> R,
+) -> Result<R, Error<T::Error>> {
+    with_software_unless_cancelled(io, || false, trial)
+}
+
+/// Check the UI after the potentially slow identity and mode queries.
+/// Once entry has been attempted, cancellation must never suppress recovery.
+pub(crate) fn with_software_unless_cancelled<T: Transport, R>(
+    io: &mut T,
+    cancelled: impl FnOnce() -> bool,
     trial: impl FnOnce(&mut T) -> R,
 ) -> Result<R, Error<T::Error>> {
     if initial(io).map_err(Error::BeforeChange)? != Mode::Hardware {
         return Err(Error::BeforeChange(Failure::NotHardware));
     }
+    if cancelled() {
+        return Err(Error::BeforeChange(Failure::Cancelled));
+    }
     let deadline = io.now_ms().saturating_add(STEP_MS);
-    // Do not propagate an error or call the UI between SET and restore.
+    // Do not propagate an error or wait for UI between SET and restore.
     // Missing ACKs cannot tell us whether the device changed modes.
     let entry =
         set_mode(io, Mode::Software, deadline).and_then(|()| match read_mode(io, deadline)? {
@@ -179,4 +193,87 @@ pub fn recover<T: Transport>(io: &mut T) -> Result<Outcome, Error<T::Error>> {
         return Ok(Outcome::AlreadyHardware);
     }
     restore(io, Ok(Outcome::Recovered))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::WINDOW_MS;
+
+    #[derive(Default)]
+    struct Device {
+        now: u64,
+        commands: usize,
+        fail_restore: bool,
+    }
+
+    impl Transport for Device {
+        type Error = ();
+        fn now_ms(&self) -> u64 {
+            self.now
+        }
+        fn clearance(&self) -> Clearance {
+            Clearance::Clear
+        }
+        fn exchange_until(
+            &mut self,
+            request: &[u8; REPORT_LEN],
+            deadline: u64,
+        ) -> Result<[u8; REPORT_LEN], ()> {
+            assert!(deadline > self.now);
+            let (op, property, value, reply) = [
+                (GET, 0x12, 0, K100_OPX),
+                (GET, 3, 0, 1),
+                (SET, 3, 2, 0),
+                (GET, 3, 0, 2),
+                (SET, 3, 1, 0),
+                (GET, 3, 0, 1),
+            ][self.commands];
+            self.commands += 1;
+            assert_eq!(request[..6], [0, 8, op, property, 0, value]);
+            if self.fail_restore && self.commands == 5 {
+                return Err(());
+            }
+            let mut response = [0; REPORT_LEN];
+            response[2] = op;
+            response[4..6].copy_from_slice(&reply.to_le_bytes());
+            Ok(response)
+        }
+    }
+
+    #[test]
+    fn stop_during_initial_checks_prevents_any_mode_write() {
+        let mut io = Device::default();
+        let result = with_software_unless_cancelled(&mut io, || true, |_| panic!("started"));
+        assert!(matches!(
+            result,
+            Err(Error::BeforeChange(Failure::Cancelled))
+        ));
+        assert_eq!(io.commands, 2);
+    }
+
+    #[test]
+    fn capture_error_still_returns_and_failed_recovery_takes_priority() {
+        for fail_restore in [false, true] {
+            let mut io = Device {
+                fail_restore,
+                ..Default::default()
+            };
+            let result = with_software_unless_cancelled(
+                &mut io,
+                || false,
+                |device| {
+                    assert_eq!(device.commands, 4);
+                    device.now += WINDOW_MS;
+                    Err::<(), _>("capture stopped")
+                },
+            );
+            assert_eq!(io.commands, 6);
+            if fail_restore {
+                assert!(matches!(result, Err(Error::Restore { set: Some(_), .. })));
+            } else {
+                assert!(matches!(result, Ok(Err("capture stopped"))));
+            }
+        }
+    }
 }

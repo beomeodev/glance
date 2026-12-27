@@ -1,13 +1,15 @@
-//! Windows 11 K100 diagnostics. Only explicit P2 B/C/D commands can open a
+//! Windows 11 K100 diagnostics. Only explicit P2 B/C/D/E commands can open a
 //! report handle. P2 A and preflight read metadata only.
 
 mod confirm;
 mod conflict;
 mod console;
+mod event_guide;
+mod events;
 mod io;
 mod query;
 pub use io::report_write_attempts;
-pub use query::{ProbeError, light_trial, mode_trial, preflight, properties, recover};
+pub use query::{ProbeError, event_trial, light_trial, mode_trial, preflight, properties, recover};
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
 use crate::endpoint::{Endpoint, LookupError};
@@ -66,6 +68,7 @@ pub enum Stage {
 struct Snapshot {
     collections: Vec<Collection>,
     commands: Vec<Endpoint>,
+    inputs: Vec<Endpoint>,
 }
 
 /// Returns only anonymized descriptors for 1B1C:1B7C. Abort on errors so an
@@ -142,8 +145,10 @@ fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage,
                 LookupError::Read(code) => (Stage::Capabilities, code),
                 LookupError::ReadHeld(code) => (Stage::HeldCapabilities, code),
             })?;
-        if (caps.UsagePage, caps.Usage) == (0xff42, 1) {
-            snapshot.commands.push(endpoint);
+        match (caps.UsagePage, caps.Usage) {
+            (0xff42, 1) => snapshot.commands.push(endpoint),
+            (0xff42, 2) => snapshot.inputs.push(endpoint),
+            _ => {}
         }
         snapshot.collections.push(Collection {
             vid: CORSAIR,
