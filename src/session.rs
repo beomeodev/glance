@@ -1,6 +1,7 @@
 //! Authorization for the existing interactive shell, independent of SSH port status.
 //! All IDs are ephemeral generations assigned by the integration, never OS handles,
 //! addresses, window titles, or the actual contents of the command line.
+//! Zero is reserved for a missing observation, even when both snapshots agree.
 
 use std::fmt;
 
@@ -56,6 +57,11 @@ impl fmt::Debug for CopyRequest {
 impl CopyRequest {
     pub(crate) fn new(count: u8, target: Shell) -> Option<Self> {
         ((1..=5).contains(&count)
+            && target.prompt != 0
+            && target.active.terminal_pane != 0
+            && target.active.ssh_connection != 0
+            && target.active.tty != 0
+            && target.active.tmux_pane != 0
             && target.single_pane
             && target.enrolled == target.active
             && target.state == ShellState::EmptyPrompt)

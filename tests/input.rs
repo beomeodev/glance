@@ -102,6 +102,28 @@ fn copy_rechecks_shell_at_down_dispatch_and_receipt() {
         single_pane: false,
         ..READY
     }];
+    blocked.push(Shell { prompt: 0, ..READY });
+    for missing in [
+        Route {
+            terminal_pane: 0,
+            ..ROUTE
+        },
+        Route {
+            ssh_connection: 0,
+            ..ROUTE
+        },
+        Route { tty: 0, ..ROUTE },
+        Route {
+            tmux_pane: 0,
+            ..ROUTE
+        },
+    ] {
+        blocked.push(Shell {
+            enrolled: missing,
+            active: missing,
+            ..READY
+        });
+    }
     for active in [
         Route {
             terminal_pane: 11,

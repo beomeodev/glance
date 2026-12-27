@@ -192,7 +192,10 @@ impl<T: Default> Stream<T> {
     }
 
     fn accept(&mut self, generation: u64, at: u64) -> Option<&mut T> {
-        if generation != self.generation || self.last_ms.is_some_and(|last| last > at) {
+        if generation == 0
+            || generation != self.generation
+            || self.last_ms.is_some_and(|last| last > at)
+        {
             return None;
         }
         self.last_ms = Some(at);

@@ -293,3 +293,27 @@ fn only_successful_frames_cached_and_old_acks_ignored() {
     assert!(output.begin(b).is_none());
     assert!(output.begin(a).is_some());
 }
+
+#[test]
+fn observations_before_enrollment_and_uncertain_charging() {
+    let l = lights();
+    let mut d = Dashboard::default();
+    let initial = d.frame(&l, 0);
+    d.ime(
+        0,
+        1,
+        Focus {
+            language: Korean,
+            overwrite: Some(true),
+        },
+    );
+    d.battery(0, 1, report(Some(59), Charging));
+    assert_eq!(d.frame(&l, 1), initial);
+    let id = d.mouse_changed();
+    for lost in [Reading::Failed, Reading::Sleeping] {
+        d.battery(id, 2, report(Some(59), Charging));
+        d.battery(id, 3, lost);
+        assert_eq!(d.frame(&l, 3).color(Numpad(5)), l.colors.yellow);
+        assert_eq!(d.wake_ms(&l, 3), Some(300000));
+    }
+}
