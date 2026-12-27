@@ -4,6 +4,7 @@
 use std::fmt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Instant;
 use windows_sys::Win32::{
@@ -20,6 +21,15 @@ use windows_sys::Win32::{
 };
 
 type Report = [u8; crate::bragi::REPORT_LEN];
+
+// One diagnostic command per process. Count submissions at the single HID
+// write site, including immediate failures. Never reset between requests.
+static WRITE_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Process-local attempts, not successful transfers or USB bus observations.
+pub fn report_write_attempts() -> usize {
+    WRITE_ATTEMPTS.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Phase {
@@ -141,7 +151,10 @@ fn transfer(
     // submitting a pending operation and observing its final completion.
     unsafe {
         let started = match phase {
-            Phase::Write => WriteFile(raw, packet.as_ptr(), len, null_mut(), op),
+            Phase::Write => {
+                WRITE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                WriteFile(raw, packet.as_ptr(), len, null_mut(), op)
+            }
             Phase::Read => ReadFile(raw, packet.as_mut_ptr(), len, null_mut(), op),
         };
         if started == 0 {
@@ -202,10 +215,12 @@ mod tests {
             Err(Error::Timeout(Phase::Write))
         ));
         assert_eq!(file.metadata().unwrap().len(), 0);
+        assert_eq!(report_write_attempts(), 0);
         let deadline = Instant::now() + Duration::from_secs(5);
         assert_eq!(
             exchange_with(&device, &packet, deadline, false).unwrap(),
             packet
         );
+        assert_eq!(report_write_attempts(), 1);
     }
 }

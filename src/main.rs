@@ -43,10 +43,24 @@ fn windows_only() -> ExitCode {
     ExitCode::FAILURE
 }
 
+#[cfg(any(windows, test))]
+fn check_attempts(actual: usize, expected: usize) -> bool {
+    println!("Glance HID write attempts={actual}");
+    if actual != expected {
+        eprintln!("Unexpected write count. Stop here.");
+        return false;
+    }
+    true
+}
+
 #[cfg(windows)]
 fn preflight() -> ExitCode {
-    println!("P2 B preflight | 1B1C:1B7C | Glance HID reports sent=0");
-    match glance::windows::preflight() {
+    println!("P2 B preflight | 1B1C:1B7C | HID metadata only");
+    let result = glance::windows::preflight();
+    if !check_attempts(glance::windows::report_write_attempts(), 0) {
+        return ExitCode::FAILURE;
+    }
+    match result {
         Ok(()) => {
             println!(
                 "No known controller detected. Exclusive access and device replies unverified."
@@ -65,6 +79,9 @@ fn properties() -> ExitCode {
     println!("P2 B | 1B1C:1B7C | real HID | up to 3 GET requests");
     match glance::windows::properties() {
         Ok(info) => {
+            if !check_attempts(glance::windows::report_write_attempts(), 3) {
+                return ExitCode::FAILURE;
+            }
             println!(
                 "PID={:04X} firmware=0x{:08X} layout=0x{:08X}",
                 info.pid, info.firmware, info.layout
@@ -73,6 +90,10 @@ fn properties() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
+            println!(
+                "Glance HID write attempts={}",
+                glance::windows::report_write_attempts()
+            );
             eprintln!("Stopped: {error:?}");
             ExitCode::FAILURE
         }
@@ -82,7 +103,11 @@ fn properties() -> ExitCode {
 #[cfg(windows)]
 fn enumerate() -> ExitCode {
     println!("P2 A | 1B1C:1B7C | HID metadata only | control disabled");
-    let snapshot = match glance::windows::enumerate() {
+    let result = glance::windows::enumerate();
+    if !check_attempts(glance::windows::report_write_attempts(), 0) {
+        return ExitCode::FAILURE;
+    }
+    let snapshot = match result {
         Ok(snapshot) => snapshot,
         Err((stage, code)) => {
             eprintln!("Incomplete enumeration at {stage:?} (0x{code:08X}). Stop at A.");
@@ -102,6 +127,14 @@ fn enumerate() -> ExitCode {
     } else {
         eprintln!("No unique provisional match. Stop at A.");
         ExitCode::FAILURE
+    }
+}
+
+#[test]
+fn metadata_requires_zero_attempts_and_complete_query_requires_three() {
+    for attempts in 0..=4 {
+        assert_eq!(check_attempts(attempts, 0), attempts == 0);
+        assert_eq!(check_attempts(attempts, 3), attempts == 3);
     }
 }
 

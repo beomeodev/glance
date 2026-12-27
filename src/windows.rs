@@ -4,6 +4,7 @@
 mod conflict;
 mod io;
 mod query;
+pub use io::report_write_attempts;
 pub use query::{ProbeError, preflight, properties};
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
