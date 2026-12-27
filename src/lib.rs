@@ -9,6 +9,7 @@ pub mod diagnostics;
 #[cfg(any(windows, test))]
 mod endpoint;
 pub mod input;
+pub mod light_trial;
 pub mod lights;
 pub mod metrics;
 pub mod mocks;
@@ -17,6 +18,7 @@ pub mod output;
 pub mod probe;
 pub mod properties;
 pub mod reachability;
+pub mod rgb;
 pub mod session;
 #[cfg(windows)]
 #[allow(unsafe_code)]

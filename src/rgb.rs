@@ -1,0 +1,127 @@
+//! P2 D only. Volatile general lighting on handle 0. The positions below
+//! need physical verification in the 1B7C trial.
+use crate::bragi::{DecodeError, REPORT_LEN, response_word};
+
+// Windows report ID, wired target, opcode and operands. Resource 0x22
+// takes a 581-byte payload: 0x0012 followed by 193 interleaved RGB triples.
+const OPEN: [u8; 6] = [0, 8, 0x0d, 0, 0x22, 0];
+const WRITE: [u8; 10] = [0, 8, 6, 0, 0x45, 2, 0, 0, 0x12, 0];
+const CLOSE: [u8; 5] = [0, 8, 5, 1, 0];
+const FRAME_END: usize = WRITE.len() + 193 * 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Top3,
+    Pad3,
+    G1,
+    G6,
+    Sides,
+    Dial,
+}
+
+fn packet(header: &[u8]) -> [u8; REPORT_LEN] {
+    let mut report = [0; REPORT_LEN];
+    report[..header.len()].copy_from_slice(header);
+    report
+}
+
+pub fn open() -> [u8; REPORT_LEN] {
+    packet(&OPEN)
+}
+
+pub fn frame(step: Step) -> [u8; REPORT_LEN] {
+    let (indices, color) = match step {
+        Step::Top3 => (32..=32, [48, 0, 0]),
+        Step::Pad3 => (91..=91, [0, 48, 0]),
+        Step::G1 => (131..=131, [0, 0, 48]),
+        Step::G6 => (136..=136, [48, 0, 0]),
+        Step::Sides => (160..=181, [0, 48, 0]),
+        Step::Dial => (182..=189, [0, 0, 48]),
+    };
+    let mut report = packet(&WRITE);
+    for index in indices {
+        let offset = WRITE.len() + 3 * index;
+        report[offset..offset + 3].copy_from_slice(&color);
+    }
+    report
+}
+
+pub fn close() -> [u8; REPORT_LEN] {
+    packet(&CLOSE)
+}
+
+/// Require a status-only ACK. Consecutive writes share an opcode, so even
+/// a valid ACK cannot identify a particular frame or prove visible output.
+pub fn check(request: &[u8; REPORT_LEN], response: &[u8; REPORT_LEN]) -> Result<(), DecodeError> {
+    let used = if request.starts_with(&OPEN) {
+        OPEN.len()
+    } else if request.starts_with(&WRITE) {
+        FRAME_END
+    } else if request.starts_with(&CLOSE) {
+        CLOSE.len()
+    } else {
+        return Err(DecodeError::Header);
+    };
+    if request[used..].iter().any(|&byte| byte != 0) || response_word(request[2], response)? != 0 {
+        return Err(DecodeError::UnexpectedTail);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_general_lighting_on_handle_zero() {
+        let bind = open();
+        assert_eq!(&bind[..6], &[0, 8, 13, 0, 34, 0]);
+        assert!(bind[6..].iter().all(|&b| b == 0));
+        let unbind = close();
+        assert_eq!(&unbind[..5], &[0, 8, 5, 1, 0]);
+        assert!(unbind[5..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn each_step_fits_one_write_and_lights_only_the_selected_channel_and_range() {
+        for (step, indices, channel) in [
+            (Step::Top3, 32..=32, 0),
+            (Step::Pad3, 91..=91, 1),
+            (Step::G1, 131..=131, 2),
+            (Step::G6, 136..=136, 0),
+            (Step::Sides, 160..=181, 1),
+            (Step::Dial, 182..=189, 2),
+        ] {
+            let report = frame(step);
+            assert_eq!(&report[..4], &[0, 8, 6, 0]);
+            assert_eq!(&report[4..8], &581u32.to_le_bytes());
+            assert_eq!(&report[8..10], &[0x12, 0]);
+            for (i, &value) in report[10..].iter().enumerate() {
+                let lit = i % 3 == channel && indices.contains(&(i / 3));
+                assert_eq!(value, if lit { 48 } else { 0 }, "{step:?} byte {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn require_matching_opcode_and_zero_status_without_data_or_echo() {
+        for request in [open(), frame(Step::G1), close()] {
+            let mut ack = [0; REPORT_LEN];
+            ack[2] = request[2];
+            assert_eq!(check(&request, &ack), Ok(()));
+            assert!(check(&request, &request).is_err());
+            for offset in [0, 1, 2, 3, 4, 7, 8, 1024] {
+                let mut bad = ack;
+                bad[offset] ^= 1;
+                assert!(check(&request, &bad).is_err());
+            }
+            let mut other_handle = request;
+            let handle = if request[2] == 5 { 4 } else { 3 };
+            other_handle[handle] = 1;
+            assert!(check(&other_handle, &ack).is_err());
+            let mut stray = request;
+            stray[1024] = 1;
+            assert!(check(&stray, &ack).is_err());
+        }
+    }
+}

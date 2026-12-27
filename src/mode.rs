@@ -1,4 +1,4 @@
-//! P2 C only. No other settings, profile writes, lighting, or key mappings.
+//! P2 C/D mode transitions. No other settings, profile writes or key mappings.
 //! The adapter owns one exclusive session and serializes all I/O, including
 //! cancellation. Deadlines are absolute milliseconds from its monotonic clock.
 use crate::{
@@ -123,10 +123,10 @@ fn initial<T: Transport>(io: &mut T) -> Result<Mode, Failure<T::Error>> {
     Ok(mode)
 }
 
-fn restore<T: Transport>(
+fn restore<T: Transport, R>(
     io: &mut T,
-    entry: Option<Failure<T::Error>>,
-) -> Result<(), Error<T::Error>> {
+    result: Result<R, Failure<T::Error>>,
+) -> Result<R, Error<T::Error>> {
     // Reserve independent time for both operations even if the entry or its
     // acknowledgement timed out. Never open another device to do this.
     let deadline = io.now_ms().saturating_add(STEP_MS);
@@ -138,15 +138,25 @@ fn restore<T: Transport>(
         Err(error) => Some(error),
     };
     if set.is_some() || verify.is_some() {
-        return Err(Error::Restore { entry, set, verify });
+        return Err(Error::Restore {
+            entry: result.err(),
+            set,
+            verify,
+        });
     }
-    if let Some(error) = entry {
-        return Err(Error::Entry(error));
-    }
-    Ok(())
+    result.map_err(Error::Entry)
 }
 
 pub fn round_trip<T: Transport>(io: &mut T) -> Result<Outcome, Error<T::Error>> {
+    with_software(io, |_| Outcome::RoundTrip)
+}
+
+/// Only the two fixed trials in this crate can run between the confirmed
+/// transition and the mandatory return. No UI or arbitrary user callbacks.
+pub(crate) fn with_software<T: Transport, R>(
+    io: &mut T,
+    trial: impl FnOnce(&mut T) -> R,
+) -> Result<R, Error<T::Error>> {
     if initial(io).map_err(Error::BeforeChange)? != Mode::Hardware {
         return Err(Error::BeforeChange(Failure::NotHardware));
     }
@@ -158,8 +168,8 @@ pub fn round_trip<T: Transport>(io: &mut T) -> Result<Outcome, Error<T::Error>> 
             Mode::Software => Ok(()),
             Mode::Hardware => Err(Failure::NotSoftware),
         });
-    restore(io, entry.err())?;
-    Ok(Outcome::RoundTrip)
+    let result = entry.map(|()| trial(io));
+    restore(io, result)
 }
 
 /// Separate, user-confirmed recovery after a failed Glance trial. Never enter
@@ -168,6 +178,5 @@ pub fn recover<T: Transport>(io: &mut T) -> Result<Outcome, Error<T::Error>> {
     if initial(io).map_err(Error::BeforeChange)? == Mode::Hardware {
         return Ok(Outcome::AlreadyHardware);
     }
-    restore(io, None)?;
-    Ok(Outcome::Recovered)
+    restore(io, Ok(Outcome::Recovered))
 }
