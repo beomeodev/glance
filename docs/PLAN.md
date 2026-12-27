@@ -1,6 +1,6 @@
 # Glance · 개발 순서 및 검증 기준
 
-**P0·P1은 macOS 모의 시험을 통과했다.** P2 A 열거기의 Windows 대상 컴파일 검사, P3 계산 모듈, P5 격리 셸 실험까지 진행했다. [개발 기록](DEVELOPMENT.md)에서 실기 대기 항목을 확인한다. 아래 숫자는 목표와 재현 조건이며 실측 성적이 아니다.
+**P0·P1은 macOS 모의 시험을 통과했다.** P2 A Windows x64 교차 빌드, P2 B 모의 속성 검사, P3 계산 모듈, P5 격리 셸 실험까지 진행했다. [개발 기록](DEVELOPMENT.md)에서 실기 대기 항목을 확인한다. 아래 숫자는 목표와 재현 조건이며 실측 성적이 아니다.
 
 ## 개발 단계
 
@@ -37,6 +37,8 @@
 | 설정 | 손상된 파일, 틀린 색상·범위·형식, 쓰기 실패 | 이전 정상값 유지. 알 수 없는 명령과 무제한 반복 불가. 오류 본문에 개인 정보 없음 | config.rs · `rejects_invalid_settings_and_arbitrary_actions`, `diagnostics_do_not_echo_private_input`, `roundtrip_and_failures_preserve_last_good_settings` |
 
 ## 리소스 비교 실험
+
+[제조사 기준선 측정 스크립트와 P2 A 진단 절차](P2-A.md)를 참고한다.
 
 ### 같은 PC에서 순서와 조건을 기록한다
 

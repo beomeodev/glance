@@ -4,7 +4,7 @@
 
 Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Logitech MX Master 3S를 함께 관리하는 경량 도구. 세벌식으로 입력할 때는 숫자열까지 파란색, 영어로 입력할 때는 알파벳과 스페이스바만 주황색으로 표시한다.
 
-> P0·P1의 Rust 코어와 모의 CLI를 구현했다. Windows용 읽기 전용 열거기는 교차 컴파일 검사까지 마쳤다. 상주 앱, 실제 장치 제어와 리소스 실측은 남아 있다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
+> P0·P1의 Rust 코어와 모의 CLI를 구현했다. Windows x64용 읽기 전용 열거기는 교차 빌드와 링크까지 마쳤다. Windows 실행은 미검증이다. 상주 앱, 실제 장치 제어와 리소스 실측은 남아 있다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
 
 [설정 데모 원본](demo/glance.html) · [제품 명세](PRD.md) · [기능별 인수 조건](FEATUREMAP.md) · [구조와 데이터 흐름](ARCHITECTURE.md) · [개발·성능 검증 계획](docs/PLAN.md)
 
@@ -24,7 +24,7 @@ node tests/demo.test.mjs
 
 ### Windows 11 x64 첫 실행
 
-[개발 기록과 P2 A 절차](docs/DEVELOPMENT.md)를 읽고 기존 제조사 앱 상태에서 기준선을 남긴 다음, Rust MSVC와 C++ 빌드 도구가 있는 PowerShell에서 실행한다.
+[P2 A 진단 절차와 기준선 측정 방법](docs/P2-A.md)를 읽고 기존 제조사 앱 상태에서 기준선을 남긴 다음, Rust MSVC와 C++ 빌드 도구가 있는 PowerShell에서 실행한다.
 
 ~~~powershell
 cargo run --release --locked -- enumerate

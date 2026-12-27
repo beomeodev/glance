@@ -8,18 +8,35 @@
 | --- | --- | --- |
 | P0 | `4d957c6` 진단, `ba96515` 설정, `30e6229` 장치, `9a7f0b4` CLI | 장치 경로와 원문 없이 오류 영역·코드별 시각 및 횟수 최대 32개. tests/devices.rs는 MI 변경, 일반 입력, 중복, 누락, 가상 길이 오류, 타 PID, 컨테이너 혼합, 분리와 송신 0건을 확인한다. 디스크 오류 로그와 복구 UI는 P6이다. |
 | P1 | `db19e18` SSH, `7752a7b` 입력, `5f08c6d` 조명, `8432673` 미확인 처리, `7e7fab4` 설정 변경 시 취소 | [최소 시험표 8행](PLAN.md#p1-자동-테스트의-최소-범위) 통과. 입력은 실행 의도만 생성한다. 합성 색은 논리 키 기준이다. 네트워크 요청은 생성·시한·판정만 구현했다. |
-| P2 A 일부 | `3ed6893` Windows 열거, `9a7f0b4` 명령 | Windows 전용 코드의 타입 검사만 완료. 실제 열거, 보고서 크기 및 트래픽은 미확인이다. |
+| P2 A 일부 | `3ed6893` Windows 열거, `9a7f0b4` 명령 | MSVC 대상 타입 검사와 GNU LLVM 대상 교차 링크 완료. 실제 열거, 보고서 크기 및 트래픽은 미확인이다. |
 | P3 일부 | `1edccb2` CPU·RAM·GPU 계산 | tests/metrics.rs에서 첫 샘플·역행·결측·엔진 집계 검사. 실제 Win32·PDH 호출과 부하 측정은 남았다. |
 | P4·P5 일부 | `7752a7b` 버튼·다이얼 순수 정책, `c261878` [기존 셸 조사와 격리 시험](SHELL.md) | BLE HID++·Core Audio·Windows 입력·실제 원격 복사 및 반환은 미구현이다. |
 | P6·P7 | 대기 | 트레이·설정 창·자동 시작·장시간 복구·리소스 비교는 아직 수행할 수 없다. |
 
-[README의 검사 명령](../README.md#개발과-검증)으로 fmt, Clippy, Rust **39건**(macOS), Node 데모, 격리 ZLE 시험을 통과했다. `cargo run --release --locked -- mock`에서 열거 송신 0, 무설정 SSH 요청 0, 동일 화면 쓰기 1, 볼륨 10→14와 해제 후 타이머 없음, 소등 중 다음 조명 타이머 없음, 복귀까지 모의 쓰기 총 6회를 확인했다. Windows에서는 비 Windows 전용 CLI 거부 시험이 제외된다.
+[README의 검사 명령](../README.md#개발과-검증)으로 fmt, Clippy, Rust **39건**(첫 세션 macOS), Node 데모, 격리 ZLE 시험을 통과했다. `cargo run --release --locked -- mock`에서 열거 송신 0, 무설정 SSH 요청 0, 동일 화면 쓰기 1, 볼륨 10→14와 해제 후 타이머 없음, 소등 중 다음 조명 타이머 없음, 복귀까지 모의 쓰기 총 6회를 확인했다. Windows에서는 비 Windows 전용 CLI 거부 시험이 제외된다.
 
-맥에서 실행한 Windows 검사에는 `x86_64-pc-windows-msvc` Rust 표준 라이브러리가 필요하다. 링크와 Windows 실행은 별도다.
+맥에서 실행한 Windows 검사에는 `x86_64-pc-windows-msvc` Rust 표준 라이브러리가 필요하다. MSVC 링크 및 Windows 실행은 별도다.
 
 ~~~sh
 cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+~~~
+
+## P2 후속 개발 · 맥미니
+
+- `516f817`은 표준 입력 컬렉션의 누락·중복·입력 길이 0, 알려진 동일 제조사 MI, 시스템 공용 컨테이너를 거부하고 열거 오류에 단계명을 붙인다. 실제 Windows 관측이 다르면 [진단 절차](P2-A.md)에 따라 차이를 확인한다.
+- `daf6788`의 tests/properties.rs는 P2 B에서 단일 후보·경합 없음·일치한 PID·펌웨어·물리 배열 순서를 모의 시험한다. 중복·오류·일부 응답·기한 만료·취소·이전 세대는 완료로 처리하지 않는다. 펌웨어·배열은 완전한 응답을 나타내는 합성 표식만 썼다. 실제 패킷 해석, 질의 명령과 소프트웨어 모드 전환은 없다.
+- `9b9c22a`의 기준선 스크립트는 macOS PowerShell 7.7.1에서 `./tests/baseline.ps1`로 정상 집계 및 11개 오류 사례를 확인했다. Windows PowerShell 5.1과 실시간 CIM 카운터는 미검증이다.
+- Rust **46건**, fmt, Clippy, HTML 데모, ZLE, Release 모의 실행과 Windows MSVC 대상 check·Clippy 통과. [LLVM-MinGW 20261215 UCRT](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215)와 Rust `x86_64-pc-windows-gnullvm`을 사용해 Windows x64 Release 실행 파일과 테스트 바이너리를 링크했다. PE 가져오기 표에서 HID 함수는 속성·사전 처리 데이터 조회와 해제·GetCaps만 확인했다. Windows에서 테스트 바이너리를 실행한 결과는 없다.
+
+맥에서 해당 LLVM-MinGW의 bin 디렉터리를 PATH에 넣은 뒤 재현하는 명령은 다음과 같다.
+
+~~~sh
+rustup target add x86_64-pc-windows-gnullvm
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+cargo build --release --target x86_64-pc-windows-gnullvm --locked
+cargo test --workspace --locked --no-run --target x86_64-pc-windows-gnullvm
 ~~~
 
 ## 구현 선택과 운영 제약
