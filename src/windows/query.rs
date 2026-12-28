@@ -262,16 +262,17 @@ impl ime_trial::Guide for ImeGuide {
     }
 }
 
-pub fn ime_trial() -> Result<ime_trial::Summary, ProbeError> {
+pub fn ime_trial() -> Result<(ime_trial::Summary, ime_trial::Trace), ProbeError> {
     trial(confirm::confirm_ime(), |io, _| {
         let guide = ImeGuide::start().map_err(ProbeError::Guide)?;
         if guide.cancelled() {
             return Err(ProbeError::Cancelled);
         }
-        ime_trial::run(io, &guide).map_err(|error| match error {
+        let summary = ime_trial::run(io, &guide).map_err(|error| match error {
             ime_trial::Error::Mode(reason) => ProbeError::Mode(reason),
             reason => ProbeError::Ime(reason),
-        })
+        })?;
+        Ok((summary, guide.trace()))
     })
 }
 

@@ -270,10 +270,10 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
 
 #[cfg(windows)]
 fn ime_test() -> ExitCode {
-    println!("P3 IME | 1B1C:1B7C | 18s | Glance test field only");
+    println!("P3 IME | 1B1C:1B7C | 18s | Glance test field only | open + conversion");
     let result = glance::windows::ime_trial();
     let attempts = glance::windows::report_write_attempts();
-    let summary = match result {
+    let (summary, trace) = match result {
         Ok(summary) => summary,
         Err(error) => {
             println!("Glance HID write attempts={attempts}");
@@ -290,6 +290,7 @@ fn ime_test() -> ExitCode {
         summary.states().len(),
         summary.stopped
     );
+    println!("{trace}");
     if summary.already_hardware {
         println!("Mode before cleanup: Hardware | no new mode request");
     } else {

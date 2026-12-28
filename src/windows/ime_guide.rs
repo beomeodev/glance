@@ -1,10 +1,13 @@
-//! Focused, same-thread IMM diagnostic. Only a language observation crosses
-//! threads. The edit's contents and key events are never read by Glance.
+//! Focused, same-thread IMM diagnostic. The edit's contents and key events
+//! are never read by Glance.
 use super::event_guide::Guide;
-use crate::{ime_trial::Sample, lights::Language};
+use crate::{
+    ime_trial::{Refresh, Sample, Trace},
+    lights::Language,
+};
 use std::ptr::{null, null_mut};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU8, AtomicU64, Ordering},
 };
 use std::thread::{self, Thread};
@@ -31,7 +34,9 @@ use windows_sys::{
     w,
 };
 
-const REFRESH: u32 = WM_APP + 1;
+const LAYOUT_CHANGED: u32 = WM_APP + 1;
+const OPEN_CHANGED: u32 = WM_APP + 2;
+const CONVERSION_CHANGED: u32 = WM_APP + 3;
 const FALLBACK_MS: u32 = 250;
 const STALE_MS: u64 = 1_500;
 
@@ -47,6 +52,7 @@ impl ImeGuide {
             epoch: Instant::now(),
             last_ms: AtomicU64::new(0),
             value: AtomicU8::new(Language::Unknown as u8),
+            trace: Mutex::new(Trace::default()),
         });
         let guide = Guide::start_ime(observer.clone())?;
         Ok(Self { guide, observer })
@@ -65,6 +71,15 @@ impl ImeGuide {
         self.observer.language()
     }
 
+    pub(super) fn trace(&self) -> Trace {
+        // The HID owner only takes this lock after mode cleanup.
+        *self
+            .observer
+            .trace
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(super) fn wait_ms(&self, ms: u64) {
         // The single HID owner always rechecks state and its absolute deadline.
         // A change just before this call leaves a permit for the next park.
@@ -77,6 +92,7 @@ pub(super) struct Observer {
     epoch: Instant,
     last_ms: AtomicU64,
     value: AtomicU8,
+    trace: Mutex<Trace>,
 }
 
 impl Observer {
@@ -126,10 +142,13 @@ unsafe extern "system" fn edit_proc(
     unsafe {
         match msg {
             WM_INPUTLANGCHANGE => {
-                PostMessageW(parent as HWND, REFRESH, 0, 0);
+                PostMessageW(parent as HWND, LAYOUT_CHANGED, 0, 0);
             }
-            WM_IME_NOTIFY if matches!(wp as u32, IMN_SETCONVERSIONMODE | IMN_SETOPENSTATUS) => {
-                PostMessageW(parent as HWND, REFRESH, 0, 0);
+            WM_IME_NOTIFY if wp as u32 == IMN_SETOPENSTATUS => {
+                PostMessageW(parent as HWND, OPEN_CHANGED, 0, 0);
+            }
+            WM_IME_NOTIFY if wp as u32 == IMN_SETCONVERSIONMODE => {
+                PostMessageW(parent as HWND, CONVERSION_CHANGED, 0, 0);
             }
             WM_KILLFOCUS => PostQuitMessage(0),
             WM_NCDESTROY => {
@@ -230,9 +249,13 @@ impl Edit {
         if !self.focused() {
             return None;
         }
-        if !matches!(msg, REFRESH | WM_TIMER | WM_NULL) {
-            return Some(self.observer.language());
-        }
+        let cause = match msg {
+            LAYOUT_CHANGED | WM_NULL => Refresh::InitialOrLayout,
+            OPEN_CHANGED => Refresh::Open,
+            CONVERSION_CHANGED => Refresh::Conversion,
+            WM_TIMER => Refresh::Timer,
+            _ => return Some(self.observer.language()),
+        };
         // SAFETY: thread 0 is the calling UI thread, owner of this edit.
         let layout = unsafe { GetKeyboardLayout(0) };
         let lang_id = layout as usize as u16;
@@ -244,6 +267,7 @@ impl Edit {
         if !self.focused() || unsafe { GetKeyboardLayout(0) } != layout {
             return None;
         }
+        self.observer.trace.lock().ok()?.record(sample, cause);
         let language = sample.language();
         let previous = self.observer.value.swap(language as u8, Ordering::AcqRel);
         self.observer

@@ -68,6 +68,63 @@ impl Sample {
     }
 }
 
+/// These are completed observations, not key counts. Keep the evidence for
+/// the initial state and for changes even when two states share one color.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trace {
+    changes: [Sample; 12],
+    used: usize,
+    truncated: bool,
+    open_notices: u32,
+    conversion_notices: u32,
+    timers: u32,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) enum Refresh {
+    InitialOrLayout,
+    Open,
+    Conversion,
+    Timer,
+}
+
+#[cfg(any(windows, test))]
+impl Trace {
+    pub(crate) fn record(&mut self, sample: Sample, cause: Refresh) {
+        match cause {
+            Refresh::Open => self.open_notices = self.open_notices.saturating_add(1),
+            Refresh::Conversion => {
+                self.conversion_notices = self.conversion_notices.saturating_add(1)
+            }
+            Refresh::Timer => self.timers = self.timers.saturating_add(1),
+            Refresh::InitialOrLayout => {}
+        }
+        if self.changes[..self.used].last() == Some(&sample) {
+            return;
+        }
+        if self.used == self.changes.len() {
+            self.truncated = true;
+            return;
+        }
+        self.changes[self.used] = sample;
+        self.used += 1;
+    }
+}
+
+impl std::fmt::Display for Trace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "IMM samples={:?}{} | open notices={} conversion notices={} timer={}",
+            &self.changes[..self.used],
+            if self.truncated { " (truncated)" } else { "" },
+            self.open_notices,
+            self.conversion_notices,
+            self.timers
+        )
+    }
+}
+
 pub trait Guide {
     fn begin(&self) -> bool;
     fn cancelled(&self) -> bool;
@@ -197,6 +254,32 @@ pub fn run<T: Transport>(io: &mut T, guide: &impl Guide) -> Result<Summary, Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_keeps_flag_changes_even_when_the_color_is_unchanged() {
+        let mut trace = Trace::default();
+        trace.record(Sample::ClosedAlpha, Refresh::InitialOrLayout);
+        trace.record(Sample::OpenNative, Refresh::Conversion);
+        trace.record(Sample::OpenNative, Refresh::Timer);
+        trace.record(Sample::ClosedNative, Refresh::Open);
+        trace.record(Sample::ClosedAlpha, Refresh::Timer);
+        assert_eq!(
+            trace.to_string(),
+            "IMM samples=[ClosedAlpha, OpenNative, ClosedNative, ClosedAlpha] | open notices=1 conversion notices=1 timer=2"
+        );
+    }
+
+    #[test]
+    fn trace_remains_bounded_and_marks_overflow() {
+        let mut trace = Trace::default();
+        for _ in 0..100 {
+            trace.record(Sample::OpenAlpha, Refresh::Timer);
+            trace.record(Sample::OpenNative, Refresh::Timer);
+        }
+        assert_eq!(trace.used, 12);
+        assert!(trace.to_string().contains("(truncated)"));
+        assert_eq!(trace.timers, 200);
+    }
 
     #[test]
     fn a_change_during_the_read_gets_only_one_fresh_pair() {
