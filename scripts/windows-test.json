@@ -1,0 +1,8 @@
+{
+  "build": "a34ec26",
+  "archive": "Glance-P2Check-win-x64-a34ec26.zip",
+  "sha256": "fef042734bbe582f28416c5b0d7c3d86914fe3144c7a5282a68707f4296ea336",
+  "exe": "cebba5f5bbf610908ee656794ef09c408f8bc5636a4971b1450f1721d3be2afe",
+  "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
+  "test": "check-mode"
+}

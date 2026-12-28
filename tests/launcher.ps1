@@ -1,0 +1,127 @@
+# Offline PowerShell smoke test for the CMD launcher body. No CMD, network,
+# Explorer, real executable, or hardware is involved.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$source = Join-Path $PSScriptRoot '../scripts/Glance-Test.cmd'
+$parts = foreach ($line in Get-Content -LiteralPath $source) {
+    if ($line -match '^\s*"([^"]*)"(?: \^)?\s*$') { $Matches[1] }
+}
+$body = $parts -join ' '
+if ([regex]::Matches($body, '&\s*\$exe\b').Count -ne 2) { throw 'Check Glance call sites.' }
+$body = $body -replace '&\s*\$exe\b', 'Invoke-FixtureGlance $exe'
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($body, [ref]$null, [ref]$errors)
+if ($errors) { throw $errors }
+# Fail closed if the production program gains an extra unmocked command.
+$allowed = @(
+    'Get-FileHash','Assert-GlanceFile','ConvertFrom-Json','Invoke-RestMethod','Invoke-WebRequest',
+    'Join-Path','Write-Host','Test-Path','Expand-Archive','Remove-Item','Invoke-Item','Invoke-FixtureGlance'
+)
+foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    if ($command.GetCommandName() -notin $allowed) {
+        throw "Unexpected external command in launcher fixture: $command"
+    }
+}
+
+function Invoke-RestMethod($Uri, [switch]$UseBasicParsing) {
+    if ($Uri -notlike 'https://raw.githubusercontent.com/beomeodev/glance/master/scripts/windows-test.json*') { throw 'Unexpected manifest URL.' }
+    $fixture.calls.Add('manifest')
+    if ($fixture.offline) { throw 'Offline' }
+    if ($fixture.json) { return ($fixture.manifest | ConvertTo-Json -Compress) }
+    return [pscustomobject]$fixture.manifest
+}
+
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+    if ($Uri -cne 'https://github.com/beomeodev/glance/releases/download/win-test-a34ec26/Glance-P2Check-win-x64-a34ec26.zip') { throw 'Unexpected release URL.' }
+    $fixture.calls.Add('download')
+    if ($fixture.corrupt) { Set-Content -LiteralPath $OutFile 'invalid zip' }
+    else { Copy-Item -LiteralPath $fixture.zip -Destination $OutFile }
+}
+
+function Invoke-Item($LiteralPath) {
+    $fixture.calls.Add('explore')
+    if (!(Test-Path -LiteralPath (Join-Path $LiteralPath 'Glance-Recover.cmd'))) { throw 'No recovery file.' }
+    $fixture.cache = $LiteralPath
+}
+
+function Invoke-FixtureGlance($Path) {
+    if ((Get-FileHash -LiteralPath $Path).Hash -ne $fixture.good.exe) { throw 'Unverified executable.' }
+    $fixture.calls.Add(($args -join ' '))
+    if ($args[0] -eq 'preflight') { $global:LASTEXITCODE = $fixture.blocked }
+    else { $global:LASTEXITCODE = $fixture.result }
+}
+
+function Assert-Run($Code, $Calls) {
+    $fixture.calls.Clear()
+    $global:LASTEXITCODE = 99
+    $output = & $fixture.script *>&1
+    if ($LASTEXITCODE -ne $Code -or ($fixture.calls -join ',') -cne $Calls) {
+        throw "Expected $Code $Calls, got $LASTEXITCODE $($fixture.calls -join ','). $output"
+    }
+}
+
+$root = Join-Path ([IO.Path]::GetTempPath()) "Glance fixture $([guid]::NewGuid())"
+$original = $env:LOCALAPPDATA
+try {
+    $env:LOCALAPPDATA = Join-Path $root 'Local App Data'
+    $payload = Join-Path $root 'payload'
+    $null = New-Item -ItemType Directory -Path $payload, $env:LOCALAPPDATA
+    $fixture = @{
+        script = Join-Path $root 'launcher.ps1'
+        zip = Join-Path $root 'fixture.zip'
+        calls = [Collections.Generic.List[string]]::new()
+        json = $false
+        offline = $false
+        corrupt = $false
+        blocked = 0
+        result = 0
+    }
+    [IO.File]::WriteAllText($fixture.script, $body)
+    Set-Content -LiteralPath (Join-Path $payload 'glance.exe') 'dummy binary'
+    Set-Content -LiteralPath (Join-Path $payload 'Glance-Recover.cmd') 'dummy recovery'
+    [IO.Compression.ZipFile]::CreateFromDirectory($payload, $fixture.zip)
+    $fixture.good = @{
+        build = 'a34ec26'
+        archive = 'Glance-P2Check-win-x64-a34ec26.zip'
+        test = 'check-mode'
+        sha256 = (Get-FileHash -LiteralPath $fixture.zip).Hash.ToLowerInvariant()
+        exe = (Get-FileHash -LiteralPath (Join-Path $payload 'glance.exe')).Hash.ToLowerInvariant()
+        recover = (Get-FileHash -LiteralPath (Join-Path $payload 'Glance-Recover.cmd')).Hash.ToLowerInvariant()
+    }
+    foreach ($bad in @(@{ archive = '../escape.zip' }, @{ test = 'check-mode; exit 42' }, @{ sha256 = 'invalid' })) {
+        $fixture.manifest = $fixture.good.Clone()
+        foreach ($name in $bad.Keys) { $fixture.manifest[$name] = $bad[$name] }
+        Assert-Run 1 'manifest'
+    }
+    $fixture.manifest = $fixture.good
+    $fixture.corrupt = $true
+    Assert-Run 1 'manifest,download'
+    $fixture.corrupt = $false
+    $trial = 'preflight,explore,hold-test --confirm-1b7c --check-mode'
+    Assert-Run 0 "manifest,download,$trial"
+    $fixture.result = 3
+    Assert-Run 3 "manifest,$trial"
+    $fixture.manifest = $fixture.good.Clone()
+    $fixture.manifest.test = 'light-test'
+    $fixture.json = $true
+    $fixture.result = 0
+    Assert-Run 0 'manifest,preflight,explore,light-test --confirm-1b7c'
+    $fixture.manifest = $fixture.good
+    $fixture.json = $false
+    $fixture.blocked = 1
+    Assert-Run 1 'manifest,preflight'
+    $fixture.offline = $true
+    Assert-Run 1 'manifest'
+    $fixture.offline = $false
+    $fixture.blocked = 0
+    $binary = Join-Path $fixture.cache 'glance.exe'
+    Set-Content -LiteralPath $binary 'tampered'
+    Assert-Run 1 'manifest'
+    Copy-Item -LiteralPath (Join-Path $payload 'glance.exe') -Destination $binary -Force
+    Remove-Item -LiteralPath (Join-Path $fixture.cache 'Glance-Recover.cmd')
+    Assert-Run 1 'manifest'
+    'PASS - 11 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
+} finally {
+    $env:LOCALAPPDATA = $original
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+}
