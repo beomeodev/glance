@@ -1,6 +1,6 @@
-//! Focused, same-thread IMM diagnostic. The edit's contents and key events
+//! Focused, same-thread TSF/IMM comparison. The edit's contents and key events
 //! are never read by Glance.
-use super::event_guide::Guide;
+use super::{event_guide::Guide, tsf};
 use crate::{
     ime_trial::{Refresh, Sample, Trace},
     lights::Language,
@@ -15,10 +15,16 @@ use std::time::{Duration, Instant};
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_GEN_FAILURE, ERROR_NOT_READY, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
-            WPARAM,
+            ERROR_GEN_FAILURE, ERROR_NOT_READY, ERROR_NOT_SUPPORTED, FreeLibrary, GetLastError,
+            HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM,
         },
         Graphics::Gdi::HFONT,
+        System::{
+            Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            },
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        },
         UI::{
             Input::{
                 Ime::{
@@ -39,6 +45,47 @@ const OPEN_CHANGED: u32 = WM_APP + 2;
 const CONVERSION_CHANGED: u32 = WM_APP + 3;
 const FALLBACK_MS: u32 = 250;
 const STALE_MS: u64 = 1_500;
+
+// Richedit.h. The windows-sys bindings omit these control messages.
+const EM_SETTEXTMODE: u32 = WM_USER + 89;
+const TM_PLAINTEXT: usize = 1;
+const EM_SETEDITSTYLE: u32 = WM_USER + 204;
+const SES_USECTF: usize = 0x0001_0000;
+
+/// Scoped to the IME guide thread, including window creation and destruction.
+pub(super) struct Host(HMODULE);
+
+impl Host {
+    pub(super) fn load() -> Result<Self, u32> {
+        // SAFETY: dedicated UI thread. Both successful HRESULTs (including
+        // S_FALSE) require exactly one CoUninitialize on this same thread.
+        unsafe {
+            let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
+            let hr = CoInitializeEx(null(), flags);
+            if hr < 0 {
+                return Err(hr as u32);
+            }
+            let library =
+                LoadLibraryExW(w!("msftedit.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if library.is_null() {
+                let code = GetLastError();
+                CoUninitialize();
+                return Err(code);
+            }
+            Ok(Self(library))
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // SAFETY: Window destroys its children and drops Edit before Host.
+        unsafe {
+            CoUninitialize();
+            FreeLibrary(self.0);
+        }
+    }
+}
 
 pub(super) struct ImeGuide {
     guide: Guide,
@@ -122,12 +169,12 @@ pub(super) fn instructions(remaining: u64, language: Language) -> String {
     format!(
         "{status}      ·      {remaining}초 남음\r\n\r\n\
          한/영 키를 2초 간격으로 두 번 누르세요.\r\n\
-         작업 표시줄의 가/A와 키보드 색을 비교하세요.\r\n\
-         아래 입력칸은 비워 두세요. 창을 바꾸면 중단됩니다."
+         입력기의 한·가 또는 A 표시와 키보드 색을 비교하세요.\r\n\
+         입력칸은 비워 두고 종료까지 이 창을 유지하세요."
     )
 }
 
-// Subclass only our standard EDIT. Defer the query until the IME and the
+// Subclass only our Rich Edit. Defer the query until the IME and the
 // default procedure have finished processing the notification.
 unsafe extern "system" fn edit_proc(
     hwnd: HWND,
@@ -164,6 +211,7 @@ pub(super) struct Edit {
     parent: HWND,
     hwnd: HWND,
     observer: Arc<Observer>,
+    tsf: Option<tsf::Reader>,
 }
 
 impl Edit {
@@ -178,7 +226,7 @@ impl Edit {
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_CLIENTEDGE,
-                w!("EDIT"),
+                w!("RICHEDIT50W"),
                 w!(""),
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
                 26,
@@ -192,6 +240,15 @@ impl Edit {
             );
             if hwnd.is_null() {
                 return Err(GetLastError());
+            }
+            // Configure only our empty control. No input mode, profile or
+            // keyboard setting is changed. These messages precede SetFocus.
+            if SendMessageW(hwnd, EM_SETTEXTMODE, TM_PLAINTEXT, 0) != 0
+                || SendMessageW(hwnd, EM_SETEDITSTYLE, SES_USECTF, SES_USECTF as isize) as usize
+                    & SES_USECTF
+                    == 0
+            {
+                return Err(ERROR_NOT_SUPPORTED);
             }
             SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
             if SetWindowSubclass(hwnd, Some(edit_proc), 1, parent as usize) == 0
@@ -207,6 +264,7 @@ impl Edit {
                 parent,
                 hwnd,
                 observer,
+                tsf: tsf::Reader::new(),
             };
             // Publish a real observation before the ready rendezvous. Never
             // prime the lighting with a synthetic Unknown or English frame.
@@ -259,16 +317,17 @@ impl Edit {
         // SAFETY: thread 0 is the calling UI thread, owner of this edit.
         let layout = unsafe { GetKeyboardLayout(0) };
         let lang_id = layout as usize as u16;
-        let sample = if lang_id == 0x0412 {
-            self.korean()
+        let (imm, tsf) = if lang_id == 0x0412 {
+            let imm = self.korean();
+            let (open, conversion) = self.tsf.as_ref().map(tsf::Reader::read).unwrap_or_default();
+            (imm, Sample::tsf(open, conversion))
         } else {
-            Sample::read(lang_id, None, None)
+            (Sample::read(lang_id, None, None), Sample::Unavailable)
         };
         if !self.focused() || unsafe { GetKeyboardLayout(0) } != layout {
             return None;
         }
-        self.observer.trace.lock().ok()?.record(sample, cause);
-        let language = sample.language();
+        let language = self.observer.trace.lock().ok()?.record(imm, tsf, cause);
         let previous = self.observer.value.swap(language as u8, Ordering::AcqRel);
         self.observer
             .last_ms

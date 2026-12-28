@@ -167,6 +167,8 @@ struct Window {
     label: HWND,
     font: HFONT,
     edit: Option<ime_guide::Edit>,
+    // Last field so the control's DLL and COM apartment outlive Edit.
+    _ime_host: Option<ime_guide::Host>,
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -189,6 +191,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 impl Window {
     fn open(trial: &Trial) -> Result<Self, u32> {
+        let host = if matches!(trial, Trial::Ime(_)) {
+            Some(ime_guide::Host::load()?)
+        } else {
+            None
+        };
         // SAFETY: class, procedure and UTF-16 literals live for the process.
         // Windows and font are created and freed only on this thread.
         unsafe {
@@ -209,6 +216,7 @@ impl Window {
                 label: null_mut(),
                 font: null_mut(),
                 edit: None,
+                _ime_host: host,
             };
             let instance = view.class.hInstance;
             view.hwnd = CreateWindowExW(
@@ -217,7 +225,7 @@ impl Window {
                 match trial {
                     Trial::Events => w!("Glance  ·  K100 입력 시험"),
                     Trial::Hold => w!("Glance  ·  K100 조명 유지 시험"),
-                    Trial::Ime(_) => w!("Glance  ·  K100 한영 조명 시험"),
+                    Trial::Ime(_) => w!("Glance  ·  K100 한영 조명 시험 (TSF 비교)"),
                 },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,

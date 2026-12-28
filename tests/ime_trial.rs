@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use glance::{
     bragi::REPORT_LEN,
-    ime_trial::{Error, Guide, Sample, Summary, WINDOW_MS, run},
+    ime_trial::{Error, Guide, Refresh, Sample, Summary, Trace, WINDOW_MS, run},
     lights::Language::{self, English, Korean, Unknown},
     mode::{self, Transport},
     properties::Clearance,
@@ -145,6 +145,59 @@ fn both_directions_deduplicate_and_observe_the_entire_window() {
         assert!(result.passed());
         assert_eq!(window.now.get(), BEGIN + 18_000 + 4); // Four cleanup requests.
     }
+}
+
+#[test]
+fn stale_imm_only_returns_to_english_if_the_new_source_observes_it() {
+    // The last trial saw only ClosedAlpha -> OpenNative in IMM. Compare
+    // three possible TSF observations without inferring toggles from notices.
+    for (last, expected) in [
+        (Sample::tsf(Some(false), Some(1)), Some(English)),
+        (Sample::tsf(Some(true), Some(0)), Some(English)),
+        (Sample::tsf(Some(true), Some(1)), None),
+        (Sample::tsf(None, Some(0)), Some(Unknown)),
+    ] {
+        let mut trace = Trace::default();
+        let states = [
+            trace.record(
+                Sample::ClosedAlpha,
+                Sample::ClosedAlpha,
+                Refresh::InitialOrLayout,
+            ),
+            trace.record(Sample::OpenNative, Sample::OpenNative, Refresh::Open),
+            trace.record(Sample::OpenNative, Sample::OpenNative, Refresh::Conversion),
+            trace.record(Sample::OpenNative, last, Refresh::Timer),
+            trace.record(Sample::OpenNative, last, Refresh::Conversion),
+        ];
+        let mut frames = vec![English, Korean];
+        frames.extend(expected);
+        let result = Window::new(&states).check(script(&frames)).unwrap();
+        assert_eq!(result.passed(), expected == Some(English));
+        assert_eq!(result.states(), frames);
+        assert!(
+            trace
+                .to_string()
+                .contains("IMM samples=[ClosedAlpha, OpenNative]")
+        );
+        assert!(trace.to_string().contains("engaged=true"));
+    }
+}
+
+#[test]
+fn absent_tsf_uses_imm_without_faking_the_missing_english_frame() {
+    let mut trace = Trace::default();
+    let states = [Sample::ClosedAlpha, Sample::OpenNative, Sample::OpenNative]
+        .map(|imm| trace.record(imm, Sample::Unavailable, Refresh::Timer));
+    let result = Window::new(&states)
+        .check(script(&[English, Korean]))
+        .unwrap();
+    assert!(!result.passed());
+    assert_eq!(result.expected_attempts(), 14);
+    assert!(
+        trace
+            .to_string()
+            .contains("TSF samples=[Unavailable] | engaged=false")
+    );
 }
 
 #[test]

@@ -9,6 +9,7 @@ mod events;
 mod ime_guide;
 mod io;
 mod query;
+mod tsf;
 pub use io::report_write_attempts;
 pub use query::{
     ProbeError, event_trial, hold_trial, ime_trial, light_trial, mode_trial, preflight, properties,

@@ -11,7 +11,7 @@ pub const WINDOW_MS: u64 = 18_000;
 const MAX_FRAMES: usize = 6;
 const SCAN_MS: u64 = 5_000;
 
-/// Only the two IMM flags and a layout category leave the guide.
+/// Only mode flags and a layout category leave the guide.
 /// Treat a retained native conversion setting on close as a separate case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sample {
@@ -20,6 +20,10 @@ pub enum Sample {
     OpenNative,
     ClosedAlpha,
     ClosedNative,
+    OpenOnly,
+    ClosedOnly,
+    NativeOnly,
+    AlphaOnly,
     UnsupportedLayout,
     #[default]
     Unavailable,
@@ -57,13 +61,30 @@ impl Sample {
         }
     }
 
+    /// TSF compartments can be empty independently. Preserve partial
+    /// evidence for diagnosis without manufacturing the other flag.
+    pub fn tsf(open: Option<bool>, conversion: Option<u32>) -> Self {
+        match (open, conversion) {
+            (Some(true), None) => Self::OpenOnly,
+            (Some(false), None) => Self::ClosedOnly,
+            (None, Some(flags)) if flags & 1 != 0 => Self::NativeOnly,
+            (None, Some(_)) => Self::AlphaOnly,
+            _ => Self::read(0x0412, open, conversion),
+        }
+    }
+
     pub fn language(self) -> Language {
         match self {
             Self::OpenNative => Language::Korean,
             Self::EnglishLayout | Self::ClosedAlpha | Self::ClosedNative | Self::OpenAlpha => {
                 Language::English
             }
-            Self::Unavailable | Self::UnsupportedLayout => Language::Unknown,
+            Self::Unavailable
+            | Self::UnsupportedLayout
+            | Self::OpenOnly
+            | Self::ClosedOnly
+            | Self::NativeOnly
+            | Self::AlphaOnly => Language::Unknown,
         }
     }
 }
@@ -71,34 +92,14 @@ impl Sample {
 /// These are completed observations, not key counts. Keep the evidence for
 /// the initial state and for changes even when two states share one color.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Trace {
+struct History {
     changes: [Sample; 12],
     used: usize,
     truncated: bool,
-    open_notices: u32,
-    conversion_notices: u32,
-    timers: u32,
 }
 
-#[cfg(any(windows, test))]
-pub(crate) enum Refresh {
-    InitialOrLayout,
-    Open,
-    Conversion,
-    Timer,
-}
-
-#[cfg(any(windows, test))]
-impl Trace {
-    pub(crate) fn record(&mut self, sample: Sample, cause: Refresh) {
-        match cause {
-            Refresh::Open => self.open_notices = self.open_notices.saturating_add(1),
-            Refresh::Conversion => {
-                self.conversion_notices = self.conversion_notices.saturating_add(1)
-            }
-            Refresh::Timer => self.timers = self.timers.saturating_add(1),
-            Refresh::InitialOrLayout => {}
-        }
+impl History {
+    fn push(&mut self, sample: Sample) {
         if self.changes[..self.used].last() == Some(&sample) {
             return;
         }
@@ -111,16 +112,72 @@ impl Trace {
     }
 }
 
+impl std::fmt::Display for History {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?}{}",
+            &self.changes[..self.used],
+            if self.truncated { " (truncated)" } else { "" }
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trace {
+    imm: History,
+    tsf: History,
+    tsf_engaged: bool,
+    open_notices: u32,
+    conversion_notices: u32,
+    timers: u32,
+}
+
+#[derive(Clone, Copy)]
+pub enum Refresh {
+    InitialOrLayout,
+    Open,
+    Conversion,
+    Timer,
+}
+
+impl Trace {
+    /// Prefer complete observations from the TSF-aware control. Keep that
+    /// source once available so a missing value cannot revive stale IMM.
+    pub fn record(&mut self, imm: Sample, tsf: Sample, cause: Refresh) -> Language {
+        match cause {
+            Refresh::Open => self.open_notices = self.open_notices.saturating_add(1),
+            Refresh::Conversion => {
+                self.conversion_notices = self.conversion_notices.saturating_add(1)
+            }
+            Refresh::Timer => self.timers = self.timers.saturating_add(1),
+            Refresh::InitialOrLayout => {}
+        }
+        self.imm.push(imm);
+        self.tsf.push(tsf);
+        if matches!(imm, Sample::EnglishLayout | Sample::UnsupportedLayout) {
+            return imm.language();
+        }
+        self.tsf_engaged |= tsf.language() != Language::Unknown;
+        if self.tsf_engaged {
+            tsf.language()
+        } else {
+            imm.language()
+        }
+    }
+}
+
 impl std::fmt::Display for Trace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "IMM samples={:?}{} | open notices={} conversion notices={} timer={}",
-            &self.changes[..self.used],
-            if self.truncated { " (truncated)" } else { "" },
+            "IMM samples={} | open notices={} conversion notices={} timer={}\nTSF samples={} | engaged={}",
+            self.imm,
             self.open_notices,
             self.conversion_notices,
-            self.timers
+            self.timers,
+            self.tsf,
+            self.tsf_engaged
         )
     }
 }
@@ -256,16 +313,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_incomplete_sources_do_not_form_one_complete_observation() {
+        for (open, flags, expected) in [
+            (Some(true), None, Sample::OpenOnly),
+            (Some(false), None, Sample::ClosedOnly),
+            (None, Some(9), Sample::NativeOnly),
+            (None, Some(0), Sample::AlphaOnly),
+            (None, None, Sample::Unavailable),
+        ] {
+            let tsf = Sample::tsf(open, flags);
+            assert_eq!(tsf, expected);
+            assert_eq!(tsf.language(), Language::Unknown);
+            let mut trace = Trace::default();
+            assert_eq!(
+                trace.record(Sample::Unavailable, tsf, Refresh::Timer),
+                Language::Unknown
+            );
+            assert!(!trace.tsf_engaged);
+        }
+    }
+
+    #[test]
+    fn missing_tsf_after_a_valid_read_does_not_resurrect_stale_imm() {
+        let mut trace = Trace::default();
+        for (imm, tsf, expected) in [
+            (Sample::ClosedAlpha, Sample::Unavailable, Language::English),
+            (Sample::OpenNative, Sample::OpenNative, Language::Korean),
+            (Sample::OpenNative, Sample::ClosedNative, Language::English),
+            (Sample::OpenNative, Sample::ClosedOnly, Language::Unknown),
+            (Sample::OpenNative, Sample::Unavailable, Language::Unknown),
+            (Sample::EnglishLayout, Sample::OpenNative, Language::English),
+            (
+                Sample::UnsupportedLayout,
+                Sample::OpenNative,
+                Language::Unknown,
+            ),
+            (Sample::Unavailable, Sample::OpenNative, Language::Korean),
+        ] {
+            assert_eq!(trace.record(imm, tsf, Refresh::Timer), expected);
+        }
+    }
+
+    #[test]
     fn trace_keeps_flag_changes_even_when_the_color_is_unchanged() {
         let mut trace = Trace::default();
-        trace.record(Sample::ClosedAlpha, Refresh::InitialOrLayout);
-        trace.record(Sample::OpenNative, Refresh::Conversion);
-        trace.record(Sample::OpenNative, Refresh::Timer);
-        trace.record(Sample::ClosedNative, Refresh::Open);
-        trace.record(Sample::ClosedAlpha, Refresh::Timer);
+        trace.record(
+            Sample::ClosedAlpha,
+            Sample::Unavailable,
+            Refresh::InitialOrLayout,
+        );
+        trace.record(Sample::OpenNative, Sample::Unavailable, Refresh::Conversion);
+        trace.record(Sample::OpenNative, Sample::Unavailable, Refresh::Timer);
+        trace.record(Sample::ClosedNative, Sample::Unavailable, Refresh::Open);
+        trace.record(Sample::ClosedAlpha, Sample::Unavailable, Refresh::Timer);
         assert_eq!(
             trace.to_string(),
-            "IMM samples=[ClosedAlpha, OpenNative, ClosedNative, ClosedAlpha] | open notices=1 conversion notices=1 timer=2"
+            "IMM samples=[ClosedAlpha, OpenNative, ClosedNative, ClosedAlpha] | open notices=1 conversion notices=1 timer=2\nTSF samples=[Unavailable] | engaged=false"
         );
     }
 
@@ -273,10 +376,10 @@ mod tests {
     fn trace_remains_bounded_and_marks_overflow() {
         let mut trace = Trace::default();
         for _ in 0..100 {
-            trace.record(Sample::OpenAlpha, Refresh::Timer);
-            trace.record(Sample::OpenNative, Refresh::Timer);
+            trace.record(Sample::OpenAlpha, Sample::Unavailable, Refresh::Timer);
+            trace.record(Sample::OpenNative, Sample::Unavailable, Refresh::Timer);
         }
-        assert_eq!(trace.used, 12);
+        assert_eq!(trace.imm.used, 12);
         assert!(trace.to_string().contains("(truncated)"));
         assert_eq!(trace.timers, 200);
     }
