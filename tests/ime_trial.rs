@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use glance::{
     bragi::REPORT_LEN,
-    ime_trial::{Error, Guide, Summary, WINDOW_MS, run},
+    ime_trial::{Error, Guide, Sample, Summary, WINDOW_MS, run},
     lights::Language::{self, English, Korean, Unknown},
     mode::{self, Transport},
     properties::Clearance,
@@ -145,6 +145,32 @@ fn both_directions_deduplicate_and_observe_the_entire_window() {
         assert!(result.passed());
         assert_eq!(window.now.get(), BEGIN + 18_000 + 4); // Four cleanup requests.
     }
+}
+
+#[test]
+fn closing_with_a_retained_native_bit_restores_english_once() {
+    let closed = |mode| Sample::read(0x0412, Some(false), Some(mode)).language();
+    let open = |mode| Sample::read(0x0412, Some(true), Some(mode)).language();
+    for states in [
+        [closed(0), open(1), closed(1), closed(0), closed(1)],
+        [closed(0), open(0), open(1), open(0), closed(0)],
+    ] {
+        let frames = [English, Korean, English];
+        let result = Window::new(&states).check(script(&frames)).unwrap();
+        assert!(result.passed());
+        assert_eq!(result.states(), &frames);
+        assert_eq!(result.expected_attempts(), 15);
+    }
+}
+
+#[test]
+fn missing_conversion_on_close_cannot_complete_the_round_trip() {
+    let unreadable = Sample::read(0x0412, Some(false), None);
+    let states = [English, Korean, unreadable.language()];
+    let result = Window::new(&states)
+        .check(script(&[English, Korean, Unknown]))
+        .unwrap();
+    assert!(!result.passed());
 }
 
 #[test]

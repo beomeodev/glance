@@ -11,15 +11,60 @@ pub const WINDOW_MS: u64 = 18_000;
 const MAX_FRAMES: usize = 6;
 const SCAN_MS: u64 = 5_000;
 
-/// Low word of HKL and, only on success, the IMM conversion flags.
-/// A zero mode is a valid result. An unavailable mode is not.
-pub fn classify(lang_id: u16, conversion: Option<u32>) -> Language {
-    const IME_CMODE_NATIVE: u32 = 0x0001;
-    match (lang_id, conversion) {
-        (0x0412, Some(mode)) if mode & IME_CMODE_NATIVE != 0 => Language::Korean,
-        (0x0412, Some(_)) => Language::English,
-        (id, _) if id & 0x03ff == 0x09 => Language::English,
-        _ => Language::Unknown,
+/// Only the two IMM flags and a layout category leave the guide.
+/// Treat a retained native conversion setting on close as a separate case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sample {
+    EnglishLayout,
+    OpenAlpha,
+    OpenNative,
+    ClosedAlpha,
+    ClosedNative,
+    UnsupportedLayout,
+    #[default]
+    Unavailable,
+}
+
+impl Sample {
+    /// Read both properties on one context. If open status changed in
+    /// between, give the transition one fresh, bounded observation.
+    pub fn korean(mut open: impl FnMut() -> bool, mut mode: impl FnMut() -> Option<u32>) -> Self {
+        for _ in 0..2 {
+            let before = open();
+            let conversion = mode();
+            if before == open() {
+                return Self::read(0x0412, Some(before), conversion);
+            }
+        }
+        Self::Unavailable
+    }
+
+    /// lang_id is the low word of HKL. None means a failed or missing
+    /// observation. In particular, conversion zero is a valid reading.
+    pub fn read(lang_id: u16, open: Option<bool>, conversion: Option<u32>) -> Self {
+        const IME_CMODE_NATIVE: u32 = 1;
+        match lang_id {
+            0x0412 => match (open, conversion.map(|mode| mode & IME_CMODE_NATIVE != 0)) {
+                (Some(true), Some(true)) => Self::OpenNative,
+                (Some(true), Some(false)) => Self::OpenAlpha,
+                (Some(false), Some(true)) => Self::ClosedNative,
+                (Some(false), Some(false)) => Self::ClosedAlpha,
+                _ => Self::Unavailable,
+            },
+            id if id & 0x03ff == 0x09 => Self::EnglishLayout,
+            0 => Self::Unavailable,
+            _ => Self::UnsupportedLayout,
+        }
+    }
+
+    pub fn language(self) -> Language {
+        match self {
+            Self::OpenNative => Language::Korean,
+            Self::EnglishLayout | Self::ClosedAlpha | Self::ClosedNative | Self::OpenAlpha => {
+                Language::English
+            }
+            Self::Unavailable | Self::UnsupportedLayout => Language::Unknown,
+        }
     }
 }
 
@@ -154,22 +199,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn korean_requires_a_successful_conversion_query() {
-        assert_eq!(classify(0x0412, None), Language::Unknown);
+    fn a_change_during_the_read_gets_only_one_fresh_pair() {
+        let mut open = [false, true, true, true].into_iter();
+        let mut flags = [0, 1].into_iter();
+        assert_eq!(
+            Sample::korean(|| open.next().unwrap(), || flags.next()),
+            Sample::OpenNative
+        );
+        let mut unstable = [true, false, false, true].into_iter();
+        assert_eq!(
+            Sample::korean(|| unstable.next().unwrap(), || Some(1)),
+            Sample::Unavailable
+        );
+    }
+
+    #[test]
+    fn closed_ime_cannot_retain_a_blue_frame_even_with_native_set() {
         for extra in [0, 8, 0x0100] {
-            assert_eq!(classify(0x0412, Some(extra)), Language::English);
-            assert_eq!(classify(0x0412, Some(1 | extra)), Language::Korean);
+            for (open, native, sample, language) in [
+                (true, 1, Sample::OpenNative, Language::Korean),
+                (true, 0, Sample::OpenAlpha, Language::English),
+                (false, 1, Sample::ClosedNative, Language::English),
+                (false, 0, Sample::ClosedAlpha, Language::English),
+            ] {
+                let actual = Sample::read(0x0412, Some(open), Some(native | extra));
+                assert_eq!(actual, sample);
+                assert_eq!(actual.language(), language);
+            }
+        }
+    }
+
+    #[test]
+    fn korean_requires_valid_open_and_conversion_observations() {
+        for open in [None, Some(true), Some(false)] {
+            for mode in [None, Some(0), Some(1)] {
+                if open.is_none() || mode.is_none() {
+                    let state = Sample::read(0x0412, open, mode);
+                    assert_eq!(state, Sample::Unavailable);
+                    assert_eq!(state.language(), Language::Unknown);
+                }
+            }
         }
     }
 
     #[test]
     fn only_english_layouts_can_be_classified_without_conversion_flags() {
         for lang_id in [0x0409, 0x0809, 0x0c09] {
-            assert_eq!(classify(lang_id, None), Language::English);
+            assert_eq!(
+                Sample::read(lang_id, None, None).language(),
+                Language::English
+            );
         }
         for lang_id in [0, 0x0404, 0x0411, 0xffff] {
             for mode in [None, Some(0), Some(1)] {
-                assert_eq!(classify(lang_id, mode), Language::Unknown);
+                assert_eq!(
+                    Sample::read(lang_id, Some(true), mode).language(),
+                    Language::Unknown
+                );
             }
         }
     }

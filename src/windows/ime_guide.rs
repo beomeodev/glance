@@ -1,7 +1,7 @@
 //! Focused, same-thread IMM diagnostic. Only a language observation crosses
 //! threads. The edit's contents and key events are never read by Glance.
 use super::event_guide::Guide;
-use crate::{ime_trial::classify, lights::Language};
+use crate::{ime_trial::Sample, lights::Language};
 use std::ptr::{null, null_mut};
 use std::sync::{
     Arc,
@@ -20,7 +20,7 @@ use windows_sys::{
             Input::{
                 Ime::{
                     IMN_SETCONVERSIONMODE, IMN_SETOPENSTATUS, ImmGetContext,
-                    ImmGetConversionStatus, ImmReleaseContext,
+                    ImmGetConversionStatus, ImmGetOpenStatus, ImmReleaseContext,
                 },
                 KeyboardAndMouse::{GetFocus, GetKeyboardLayout, SetFocus},
             },
@@ -201,20 +201,28 @@ impl Edit {
         unsafe { GetForegroundWindow() == self.parent && GetFocus() == self.hwnd }
     }
 
-    fn conversion(&self) -> Option<u32> {
+    fn korean(&self) -> Sample {
         // SAFETY: borrow the focused edit's current context and release the
         // same pair immediately, even if the conversion query fails.
         unsafe {
             let context = ImmGetContext(self.hwnd);
             if context.is_null() {
-                return None;
+                return Sample::Unavailable;
             }
             // An IME may not support conversion modes. Unwritten output
             // must not be mistaken for a valid zero (alphanumeric) reply.
-            let mut conversion = u32::MAX;
-            let ok = ImmGetConversionStatus(context, &mut conversion, null_mut()) != 0;
-            let released = ImmReleaseContext(self.hwnd, context) != 0;
-            (ok && released && conversion != u32::MAX).then_some(conversion)
+            let sample = Sample::korean(
+                || ImmGetOpenStatus(context) != 0,
+                || {
+                    let mut conversion = u32::MAX;
+                    let ok = ImmGetConversionStatus(context, &mut conversion, null_mut()) != 0;
+                    (ok && conversion != u32::MAX).then_some(conversion)
+                },
+            );
+            if ImmReleaseContext(self.hwnd, context) == 0 {
+                return Sample::Unavailable;
+            }
+            sample
         }
     }
 
@@ -228,15 +236,15 @@ impl Edit {
         // SAFETY: thread 0 is the calling UI thread, owner of this edit.
         let layout = unsafe { GetKeyboardLayout(0) };
         let lang_id = layout as usize as u16;
-        let conversion = if lang_id == 0x0412 {
-            self.conversion()
+        let sample = if lang_id == 0x0412 {
+            self.korean()
         } else {
-            None
+            Sample::read(lang_id, None, None)
         };
         if !self.focused() || unsafe { GetKeyboardLayout(0) } != layout {
             return None;
         }
-        let language = classify(lang_id, conversion);
+        let language = sample.language();
         let previous = self.observer.value.swap(language as u8, Ordering::AcqRel);
         self.observer
             .last_ms
