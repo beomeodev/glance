@@ -57,8 +57,10 @@ pub fn frame(step: Step) -> [u8; REPORT_LEN] {
 /// Diagnostic palette only. Among these candidate positions, P2 D
 /// confirmed just the top-row 3 (32) on the target 1B7C.
 pub fn language_frame(language: Language) -> [u8; REPORT_LEN] {
+    // The first trial looked red. Use the configured orange's green/red
+    // ratio (152/255) at the same capped red level for this comparison.
     let [letters_space, numbers_symbols] =
-        language.zone_colors([0, 0, 48], [48, 16, 0], [32, 0, 48]);
+        language.zone_colors([0, 0, 48], [48, 29, 0], [32, 0, 48]);
     let mut report = packet(&WRITE);
     paint(&mut report, (4..=29).chain([44]), letters_space);
     // Use the backslash candidate (49), leaving non-US hash (50) dark.
@@ -131,7 +133,7 @@ mod tests {
     fn language_probe_lights_only_the_two_candidate_zones() {
         for (language, letters, symbols) in [
             (Language::Korean, [0, 0, 48], [0, 0, 48]),
-            (Language::English, [48, 16, 0], [0; 3]),
+            (Language::English, [48, 29, 0], [0; 3]),
             (Language::Unknown, [32, 0, 48], [32, 0, 48]),
         ] {
             let report = language_frame(language);
