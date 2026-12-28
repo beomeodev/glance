@@ -2,7 +2,9 @@ use std::cell::Cell;
 
 use glance::{
     bragi::REPORT_LEN,
-    ime_trial::{Error, Guide, Refresh, Sample, Summary, Trace, WINDOW_MS, run},
+    ime_trial::{
+        Comparison, Error, Guide, Indicator, Refresh, Sample, Summary, Trace, WINDOW_MS, run,
+    },
     lights::Language::{self, English, Korean, Unknown},
     mode::{self, Transport},
     properties::Clearance,
@@ -145,6 +147,35 @@ fn both_directions_deduplicate_and_observe_the_entire_window() {
         assert!(result.passed());
         assert_eq!(window.now.get(), BEGIN + 18_000 + 4); // Four cleanup requests.
     }
+}
+
+#[test]
+fn only_a_confirmed_marker_return_recovers_the_stuck_native_trial() {
+    let mut trace = Trace::default();
+    let mut probe = Comparison::default();
+    let mut states = Vec::new();
+    // As on the device, both API paths report native on the return.
+    // The input indicator is simulated independently of notifications.
+    for (ms, imm, tsf, id) in [
+        (0, Sample::ClosedAlpha, Sample::Unavailable, 123456),
+        (2000, Sample::OpenNative, Sample::OpenNative, 654321),
+        (7000, Sample::OpenNative, Sample::OpenNative, 123456),
+    ] {
+        for at in [ms, ms + 250] {
+            let raw = trace.record(imm, tsf, Refresh::Timer);
+            let indicator = Indicator::button(&[], Some(id));
+            states.push(trace.compare(&mut probe, raw, Some(indicator), at));
+        }
+    }
+    let frames = [English, Korean, English];
+    let result = Window::new(&states).check(script(&frames)).unwrap();
+    assert_eq!(result.states(), frames);
+    assert_eq!(result.expected_attempts(), 15);
+    assert!(result.passed());
+    let output = trace.to_string();
+    assert!(output.contains("Indicator samples=[First, Second, First]"));
+    assert!(output.contains("paired=true"));
+    assert!(!output.contains("123456") && !output.contains("654321"));
 }
 
 #[test]

@@ -1,11 +1,14 @@
 //! One focused Windows edit control, a bounded set of lighting changes and
 //! a final mode read. The adapter never supplies text or individual key events.
+mod indicator;
 use crate::{
     light_trial::{Failure, REQUEST_MS, check, send},
     lights::Language,
     mode::{self, Transport},
     rgb,
 };
+use indicator::Mark;
+pub use indicator::{Comparison, Indicator};
 
 pub const WINDOW_MS: u64 = 18_000;
 const MAX_FRAMES: usize = 6;
@@ -92,14 +95,14 @@ impl Sample {
 /// These are completed observations, not key counts. Keep the evidence for
 /// the initial state and for changes even when two states share one color.
 #[derive(Clone, Copy, Debug, Default)]
-struct History {
-    changes: [Sample; 12],
+struct History<T> {
+    changes: [T; 12],
     used: usize,
     truncated: bool,
 }
 
-impl History {
-    fn push(&mut self, sample: Sample) {
+impl<T: PartialEq> History<T> {
+    fn push(&mut self, sample: T) {
         if self.changes[..self.used].last() == Some(&sample) {
             return;
         }
@@ -112,7 +115,7 @@ impl History {
     }
 }
 
-impl std::fmt::Display for History {
+impl<T: std::fmt::Debug> std::fmt::Display for History<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -125,8 +128,11 @@ impl std::fmt::Display for History {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Trace {
-    imm: History,
-    tsf: History,
+    imm: History<Sample>,
+    tsf: History<Sample>,
+    markers: History<Mark>,
+    labels: History<Language>,
+    paired: bool,
     tsf_engaged: bool,
     open_notices: u32,
     conversion_notices: u32,
@@ -142,6 +148,24 @@ pub enum Refresh {
 }
 
 impl Trace {
+    /// The marker comparison stays on the UI thread. Only categorical
+    /// observations enter the trace shared with the command thread.
+    pub fn compare(
+        &mut self,
+        comparison: &mut Comparison,
+        language: Language,
+        input: Option<Indicator>,
+        ms: u64,
+    ) -> Language {
+        if let Some(input) = input {
+            let (mark, label) = comparison.sample(input, language, ms);
+            self.markers.push(mark);
+            self.labels.push(label);
+            self.paired = comparison.engaged();
+        }
+        comparison.language(language)
+    }
+
     /// Prefer complete observations from the TSF-aware control. Keep that
     /// source once available so a missing value cannot revive stale IMM.
     pub fn record(&mut self, imm: Sample, tsf: Sample, cause: Refresh) -> Language {
@@ -178,7 +202,15 @@ impl std::fmt::Display for Trace {
             self.timers,
             self.tsf,
             self.tsf_engaged
-        )
+        )?;
+        if self.markers.used != 0 {
+            write!(
+                f,
+                "\nIndicator samples={} | labels={} | paired={}",
+                self.markers, self.labels, self.paired
+            )?;
+        }
+        Ok(())
     }
 }
 
