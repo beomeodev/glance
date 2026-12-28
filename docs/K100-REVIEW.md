@@ -125,6 +125,8 @@ Garulf의 [패킷 형식](https://github.com/Garulf/corsair-keyboard/blob/fcc89b
 
 [실기 관찰](P2-HOLD.md)에서 75초간 G1 점등이 유지됐으나 대기 직후 응답은 Hardware였다. 이에 따라 [비교 시험](P2-CHECK-MODE.md)에서는 동일한 한 프레임과 관찰 시간을 두고 24·48·72초에만 GET OPERATING_MODE를 추가한다. 같은 기기에서 응답을 확인한 읽기 요청으로 제어 상태를 확인하는 실험이다. 조회 자체가 모드 유지에 영향을 줄 수 있으므로 첫 시험의 전환 시각을 역산할 수 없다.
 
+같은 1B7C의 비교 시험에서 사용자는 중간 Software 응답 3/3, 정리 전 Software, 종료 코드 0과 G1 점등·복귀 정상을 확인했다. 75초 관찰 구간에 한정한 결과다.
+
 참조 구현은 [24초 간격](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/k100/src/session.rs#L10-L15)으로 [Ping](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/daemon/src/controller.rs#L368-L371)을 보낸다. [별도 명령 0x12](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/bragi/src/command.rs#L13)는 이번 시험에서 전송하지 않는다. 간격만 실험값으로 채택했다. 제조사 모드 조회가 같은 효과를 내는지, 1B7C에 필요한 최소 통신 빈도는 미검증이다.
 
 ### 회귀 시험

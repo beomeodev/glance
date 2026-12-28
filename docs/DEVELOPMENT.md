@@ -13,7 +13,7 @@
 | P2 C 왕복 통과 | `fbb6da3` 비동기 통신 직렬화, `1739d13` 모드 왕복, `f2ef068` Windows 확인창·복구 | [시험 C](P2-C.md)는 `ef67690`에서 쓰기 시도 9건, 하드웨어→소프트웨어→하드웨어, 종료 코드 0을 확인했다. 사용자가 입력·프로필 복귀를 확인했다. |
 | P2 D 점등 확인 | `1bc0fbc` RGB 패킷·순서·복구, `cd0a210` 확인창과 CLI | [시험 D](P2-D.md)에서 사용자가 실제 여섯 위치와 색상·순서를 확인했다. 이번 시험 직후의 일반 입력과 프로필 복귀 여부는 별도 확인 대상이다. |
 | P2 E 부분 확인 | `ed13fe0` 이벤트 판정, `085822f` Windows 입력·안내창·복귀, `dca7344` 구간별 음량 집계 | [시험 E](P2-E.md)에서 G키·왼쪽 다이얼 수신과 하드웨어 모드 복귀 확인. 조작 횟수 차이로 종료 코드 3. 기존 오른쪽 롤러의 급등락도 재현됐다. |
-| P2 조명 유지 부분 확인 | `d6ed797` 정적 점등과 종료 전 모드 확인, `370c869` Windows 안내·중단과 CLI | [G1 유지 시험](P2-HOLD.md)에서 75초 점등과 기본 입력 복귀를 확인했다. 종료 직전 모드는 Hardware였다. `ef69106` [모드 조회 비교](P2-CHECK-MODE.md)는 실기 미검증이다. |
+| P2 조명 유지 부분 확인 | `d6ed797` 정적 점등과 종료 전 모드 확인, `370c869` Windows 안내·중단과 CLI | [G1 유지 시험](P2-HOLD.md)에서 75초 점등과 기본 입력 복귀를 확인했다. 종료 직전 모드는 Hardware였다. `ef69106` [모드 조회 비교](P2-CHECK-MODE.md)는 중간 3회와 종료 직전 모두 Software였다. |
 | P3 일부 | `1edccb2` CPU·RAM·GPU 계산 | tests/metrics.rs에서 첫 샘플·역행·결측·엔진 집계 검사. 실제 Win32·PDH 호출과 부하 측정은 남았다. |
 | P4·P5 일부 | `7752a7b` 버튼·다이얼 순수 정책, `c261878` [기존 셸 조사와 격리 시험](SHELL.md) | BLE HID++·Core Audio·Windows 입력·실제 원격 복사 및 반환은 미구현이다. |
 | P6·P7 | 대기 | 트레이·설정 창·자동 시작·장시간 복구·리소스 비교는 아직 수행할 수 없다. |
@@ -29,8 +29,8 @@ cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D war
 
 ## Windows 시험 실행기 · 2026-12-28
 
-- `30a953d`의 [Windows 시험 실행기](WINDOWS-TEST.md)는 지정된 공개 사전 릴리스만 내려받아 검증한다. 대상은 앞서 만든 `a34ec26`이다. ZIP과 실행 파일을 변경하지 않았다.
-- macOS PowerShell 모의 시험 11건으로 다운로드, 재사용, 손상·누락·오프라인 차단, 사전 검사와 종료 코드 전달을 확인했다. Rust 110건, fmt, Clippy, Node 데모와 격리 ZLE 시험도 통과했다. Windows에서 CMD를 더블클릭하는 과정과 실제 키보드 시험은 미검증이다.
+- `30a953d`의 [Windows 시험 실행기](WINDOWS-TEST.md)는 지정된 공개 사전 릴리스만 내려받아 검증한다. 첫 대상은 `a34ec26`이었다. ZIP과 실행 파일을 변경하지 않았다.
+- macOS PowerShell 모의 시험 11건으로 다운로드, 재사용, 손상·누락·오프라인 차단, 사전 검사와 종료 코드 전달을 확인했다. Rust 110건, fmt, Clippy, Node 데모와 격리 ZLE 시험도 통과했다. 이후 사용자가 Windows에서 실행기를 사용해 아래 비교 시험을 마쳤다.
 
 ## P2 조명 유지 진단 빌드 · 2026-12-28
 
@@ -38,7 +38,8 @@ cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D war
 - 맥미니에서 Rust **104건**, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, MSVC 대상 check·Clippy와 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. tests/hold.rs에서 1회 점등, 대기 중 전송 없음, 시각 오차, 중단·경합, 자동 복귀, 핸들 해제와 복귀 실패를 모의 시험했다.
 - `4e8f6f1`의 Windows 실기에서 사용자는 75초간 G1 점등과 종료 후 기존 프로필·조명, 문자 입력과 한영 전환 복귀를 확인했다. 대기 직후 조회 결과는 Hardware였다. 쓰기 시도 10건과 종료 코드 3을 기록했다. 중간 모드나 복귀 원인은 미확인이다.
 - `ef69106`은 기존 시험을 유지하고 명시적인 `--check-mode` 옵션에만 24·48·72초 모드 조회를 추가한다. 75초 관찰 시간은 조명 응답부터 누적한다. 조회 예정 시각을 1초 이상 넘기면 지연된 요청을 몰아서 보내지 않고 정리한다. 모드 응답이 불명확하면 기존 조명 핸들을 사용하지 않고 같은 장치의 하드웨어 모드 복귀를 시도한다.
-- 맥미니에서 Rust **110건**, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. tests/hold.rs는 첫 Hardware 응답 위치별 중단, 조회 시각, 취소, 지연, 통신과 복귀 실패를 검사한다. 비교 시험과 중단·장시간·절전·재연결·수동 복구는 Windows 실기 확인이 남아 있다.
+- 맥미니에서 Rust **110건**, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. tests/hold.rs는 첫 Hardware 응답 위치별 중단, 조회 시각, 취소, 지연, 통신과 복귀 실패를 검사한다. 중단·장시간·절전·재연결·수동 복구는 Windows 실기 확인이 남아 있다.
+- `a34ec26`의 Windows 실기 한 대에서 중간 Software 응답 3/3, 75초 정리 전 Software, 종료 코드 0을 확인했다. 사용자가 G1과 복귀도 정상이라고 확인했다. 두 시험만으로 원인이나 최소 유지 주기를 단정하지 않는다.
 
 ## P2 E 진단 빌드
 
