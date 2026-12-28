@@ -1,6 +1,10 @@
 //! Volatile general lighting on handle 0. Six positions observed on one
 //! 1B7C during P2 D. The static test reuses its G1 frame unchanged.
-use crate::bragi::{DecodeError, REPORT_LEN, response_word};
+use crate::{
+    bragi::{DecodeError, REPORT_LEN, response_word},
+    config::Rgb,
+    lights::Language,
+};
 
 // Windows report ID, wired target, opcode and operands. Resource 0x22
 // takes a 581-byte payload: 0x0012 followed by 193 interleaved RGB triples.
@@ -29,6 +33,13 @@ pub fn open() -> [u8; REPORT_LEN] {
     packet(&OPEN)
 }
 
+fn paint(report: &mut [u8; REPORT_LEN], indices: impl Iterator<Item = usize>, color: Rgb) {
+    for index in indices {
+        let offset = WRITE.len() + 3 * index;
+        report[offset..offset + 3].copy_from_slice(&color);
+    }
+}
+
 pub fn frame(step: Step) -> [u8; REPORT_LEN] {
     let (indices, color) = match step {
         Step::Top3 => (32..=32, [48, 0, 0]),
@@ -39,10 +50,23 @@ pub fn frame(step: Step) -> [u8; REPORT_LEN] {
         Step::Dial => (182..=189, [0, 0, 48]),
     };
     let mut report = packet(&WRITE);
-    for index in indices {
-        let offset = WRITE.len() + 3 * index;
-        report[offset..offset + 3].copy_from_slice(&color);
-    }
+    paint(&mut report, indices, color);
+    report
+}
+
+/// Diagnostic palette only. Among these candidate positions, P2 D
+/// confirmed just the top-row 3 (32) on the target 1B7C.
+pub fn language_frame(language: Language) -> [u8; REPORT_LEN] {
+    let [letters_space, numbers_symbols] =
+        language.zone_colors([0, 0, 48], [48, 16, 0], [32, 0, 48]);
+    let mut report = packet(&WRITE);
+    paint(&mut report, (4..=29).chain([44]), letters_space);
+    // Use the backslash candidate (49), leaving non-US hash (50) dark.
+    paint(
+        &mut report,
+        (30..=39).chain(45..=49).chain(51..=56),
+        numbers_symbols,
+    );
     report
 }
 
@@ -100,6 +124,27 @@ mod tests {
                 let lit = i % 3 == channel && indices.contains(&(i / 3));
                 assert_eq!(value, if lit { 48 } else { 0 }, "{step:?} byte {i}");
             }
+        }
+    }
+
+    #[test]
+    fn language_probe_lights_only_the_two_candidate_zones() {
+        for (language, letters, symbols) in [
+            (Language::Korean, [0, 0, 48], [0, 0, 48]),
+            (Language::English, [48, 16, 0], [0; 3]),
+            (Language::Unknown, [32, 0, 48], [32, 0, 48]),
+        ] {
+            let report = language_frame(language);
+            assert_eq!(&report[..10], &[0, 8, 6, 0, 0x45, 2, 0, 0, 0x12, 0]);
+            for (index, rgb) in report[10..589].chunks_exact(3).enumerate() {
+                let expected = match index {
+                    4..=29 | 44 => letters,
+                    30..=39 | 45..=49 | 51..=56 => symbols,
+                    _ => [0; 3],
+                };
+                assert_eq!(rgb, expected, "{language:?} LED {index}");
+            }
+            assert!(report[589..].iter().all(|&b| b == 0));
         }
     }
 

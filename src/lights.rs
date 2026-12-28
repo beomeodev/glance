@@ -6,12 +6,23 @@ use crate::{
 
 pub const OFF: Rgb = [0; 3];
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Korean,
     English,
     #[default]
     Unknown,
+}
+
+impl Language {
+    /// Letters and space, then top-row digits and punctuation.
+    pub(crate) fn zone_colors(self, blue: Rgb, orange: Rgb, unknown: Rgb) -> [Rgb; 2] {
+        match self {
+            Self::Korean => [blue; 2],
+            Self::English => [orange, OFF],
+            Self::Unknown => [unknown; 2],
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -295,18 +306,13 @@ impl Dashboard {
         let lit = |rgb| scale(rgb, 100);
         let c = l.colors;
         let focus = self.focus.value;
-        let language = lit(match focus.language {
-            Language::Korean => c.blue,
-            Language::English => c.orange,
-            Language::Unknown => c.unknown,
-        });
+        let [letters_space, numbers_symbols] = focus
+            .language
+            .zone_colors(c.blue, c.orange, c.unknown)
+            .map(lit);
         Frame {
-            letters_space: language,
-            numbers_symbols: if focus.language == Language::English {
-                OFF
-            } else {
-                language
-            },
+            letters_space,
+            numbers_symbols,
             locks: [
                 self.locks.caps,
                 self.locks.num,
