@@ -50,6 +50,10 @@ fn no_implicit_mode_or_arbitrary_arguments() {
         vec!["event-test"],
         vec!["event-test", "--confirm-1bc5"],
         vec!["event-test", "--confirm-1b7c", "private"],
+        vec!["ime-test"],
+        vec!["ime-test", "--confirm-1bc5"],
+        vec!["ime-test", "--confirm-1b7c", "private"],
+        vec!["ime-test", "--confirm-1b7c", "--check-mode"],
         vec!["recover"],
         vec!["recover", "--confirm-1bc5"],
         vec!["recover", "--confirm-1b7c", "private"],
@@ -76,6 +80,7 @@ fn windows_diagnostics_do_not_substitute_fixtures() {
         vec!["hold-test", "--confirm-1b7c"],
         vec!["hold-test", "--confirm-1b7c", "--check-mode"],
         vec!["event-test", "--confirm-1b7c"],
+        vec!["ime-test", "--confirm-1b7c"],
         vec!["recover", "--confirm-1b7c"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_glance"))

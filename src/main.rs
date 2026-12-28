@@ -37,6 +37,9 @@ fn main() -> ExitCode {
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
+        (Some("ime-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            ime_test()
+        }
         (Some("recover"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             recover()
         }
@@ -46,7 +49,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -63,6 +66,8 @@ use windows_only as mode_test;
 use windows_only as light_test;
 #[cfg(not(windows))]
 use windows_only as event_test;
+#[cfg(not(windows))]
+use windows_only as ime_test;
 #[cfg(not(windows))]
 use windows_only as recover;
 
@@ -260,6 +265,41 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
     assert_eq!(result(2, false, 15), ExitCode::from(3));
     for replies in 0..=3 {
         assert_eq!(result(replies, true, 10 + replies), ExitCode::from(3));
+    }
+}
+
+#[cfg(windows)]
+fn ime_test() -> ExitCode {
+    println!("P3 IME | 1B1C:1B7C | 18s | Glance test field only");
+    let result = glance::windows::ime_trial();
+    let attempts = glance::windows::report_write_attempts();
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            eprintln!("Stopped: {error:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !check_attempts(attempts, summary.expected_attempts()) {
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "IME states={:?} | frame acknowledgements={} | stopped={}",
+        summary.states(),
+        summary.states().len(),
+        summary.stopped
+    );
+    if summary.already_hardware {
+        println!("Mode before cleanup: Hardware | no new mode request");
+    } else {
+        println!("Mode before cleanup: Software | Hardware return verified");
+    }
+    println!("Compare with the Windows IME indicator, actual lights and original profile.");
+    if summary.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
     }
 }
 

@@ -1,12 +1,12 @@
-//! Shared exclusive access checks for P2. Only confirmed device
+//! Shared exclusive access checks. Only confirmed device
 //! trials can attempt a software mode transition.
 use super::{
     Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, event_guide::Guide,
-    events, io, snapshot,
+    events, ime_guide::ImeGuide, io, snapshot,
 };
 use crate::{
     bragi::REPORT_LEN,
-    light_trial, mode,
+    ime_trial, light_trial, mode,
     probe::{self, BUDGET_MS, Transport},
     properties::{Clearance, candidate},
 };
@@ -38,6 +38,7 @@ pub enum ProbeError {
     ConsoleGuard(u32),
     Mode(mode::Error<io::Error>),
     Lighting(light_trial::Error<io::Error>),
+    Ime(ime_trial::Error<io::Error>),
 }
 
 fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
@@ -240,6 +241,37 @@ pub fn hold_trial(check_mode: bool) -> Result<light_trial::Hold, ProbeError> {
             light_trial::hold(io, &guide)
         }
         .map_err(lighting_error)
+    })
+}
+
+impl ime_trial::Guide for ImeGuide {
+    fn begin(&self) -> bool {
+        ImeGuide::begin(self)
+    }
+
+    fn cancelled(&self) -> bool {
+        console::interrupted() || ImeGuide::cancelled(self)
+    }
+
+    fn language(&self) -> crate::lights::Language {
+        ImeGuide::language(self)
+    }
+
+    fn wait_ms(&self, ms: u64) {
+        ImeGuide::wait_ms(self, ms)
+    }
+}
+
+pub fn ime_trial() -> Result<ime_trial::Summary, ProbeError> {
+    trial(confirm::confirm_ime(), |io, _| {
+        let guide = ImeGuide::start().map_err(ProbeError::Guide)?;
+        if guide.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        ime_trial::run(io, &guide).map_err(|error| match error {
+            ime_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+            reason => ProbeError::Ime(reason),
+        })
     })
 }
 

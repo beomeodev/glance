@@ -1,6 +1,8 @@
-//! A temporary foreground window, with no text input or keyboard hooks.
+//! Temporary foreground guides. Only the IME trial has a local edit control.
+use super::ime_guide;
 use crate::events::{LEFT_MS, WINDOW_MS};
 use crate::light_trial::STATIC_MS;
+use crate::lights::Language;
 use std::ptr::{null, null_mut};
 use std::sync::{
     Arc, OnceLock,
@@ -25,17 +27,18 @@ const LEFT_SECONDS: u64 = LEFT_MS / 1000;
 const EVENT_SECONDS: u64 = WINDOW_MS / 1000;
 const HOLD_SECONDS: u64 = STATIC_MS / 1000;
 
-#[derive(Clone, Copy)]
 enum Trial {
     Events,
     Hold,
+    Ime(Arc<ime_guide::Observer>),
 }
 
 impl Trial {
-    fn duration_secs(self) -> u64 {
+    fn duration_secs(&self) -> u64 {
         match self {
             Self::Events => EVENT_SECONDS,
             Self::Hold => HOLD_SECONDS,
+            Self::Ime(_) => crate::ime_trial::WINDOW_MS / 1_000,
         }
     }
 }
@@ -60,6 +63,10 @@ impl Guide {
         Self::launch(Trial::Hold)
     }
 
+    pub(super) fn start_ime(observer: Arc<ime_guide::Observer>) -> Result<Self, u32> {
+        Self::launch(Trial::Ime(observer))
+    }
+
     fn launch(trial: Trial) -> Result<Self, u32> {
         let signals = Arc::new(Signals::default());
         let ui = signals.clone();
@@ -67,12 +74,15 @@ impl Guide {
         // window creation outlives the caller's startup timeout.
         let (ready, receive) = sync_channel(0);
         std::thread::Builder::new()
-            .spawn(move || match Window::open(trial) {
+            .spawn(move || match Window::open(&trial) {
                 Ok(window) => {
                     if ready.send(Ok(window.hwnd as usize)).is_ok() {
-                        window.run(&ui, trial);
+                        window.run(&ui, &trial);
                     }
                     ui.closed.store(true, Ordering::Release);
+                    if let Trial::Ime(observer) = trial {
+                        observer.wake();
+                    }
                 }
                 Err(code) => {
                     let _ = ready.send(Err(code));
@@ -118,7 +128,7 @@ impl Drop for Guide {
     }
 }
 
-fn instructions(trial: Trial, seconds: u64) -> String {
+fn instructions(trial: &Trial, seconds: u64, language: Language) -> String {
     match (trial, seconds) {
         (Trial::Events, 0..LEFT_SECONDS) => format!(
             "1 / 2     G키와 왼쪽 다이얼     ·     이 단계 {}초 남음\r\n\r\n\
@@ -143,6 +153,9 @@ fn instructions(trial: Trial, seconds: u64) -> String {
              그때의 경과 시간을 기억해 주세요.",
             HOLD_SECONDS - seconds
         ),
+        (Trial::Ime(_), elapsed) if elapsed < trial.duration_secs() => {
+            ime_guide::instructions(trial.duration_secs() - elapsed, language)
+        }
         _ => "복귀 중 · 키보드가 원래 모드로 돌아갈 때까지 기다려 주세요.".into(),
     }
 }
@@ -153,6 +166,7 @@ struct Window {
     hwnd: HWND,
     label: HWND,
     font: HFONT,
+    edit: Option<ime_guide::Edit>,
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -163,6 +177,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_CLOSE | WM_DESTROY => PostQuitMessage(0),
             WM_COMMAND if wp == 1 => PostQuitMessage(0),
             WM_ACTIVATE if wp as u16 == 0 => PostQuitMessage(0),
+            WM_POWERBROADCAST if wp == PBT_APMSUSPEND as usize => {
+                PostQuitMessage(0);
+                return 1;
+            }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -170,7 +188,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 impl Window {
-    fn open(trial: Trial) -> Result<Self, u32> {
+    fn open(trial: &Trial) -> Result<Self, u32> {
         // SAFETY: class, procedure and UTF-16 literals live for the process.
         // Windows and font are created and freed only on this thread.
         unsafe {
@@ -190,6 +208,7 @@ impl Window {
                 hwnd: null_mut(),
                 label: null_mut(),
                 font: null_mut(),
+                edit: None,
             };
             let instance = view.class.hInstance;
             view.hwnd = CreateWindowExW(
@@ -198,6 +217,7 @@ impl Window {
                 match trial {
                     Trial::Events => w!("Glance  ·  K100 입력 시험"),
                     Trial::Hold => w!("Glance  ·  K100 조명 유지 시험"),
+                    Trial::Ime(_) => w!("Glance  ·  K100 한영 조명 시험"),
                 },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,
@@ -220,7 +240,11 @@ impl Window {
                 26,
                 22,
                 530,
-                194,
+                if matches!(trial, Trial::Ime(_)) {
+                    145
+                } else {
+                    194
+                },
                 view.hwnd,
                 null_mut(),
                 instance,
@@ -274,11 +298,19 @@ impl Window {
             if GetForegroundWindow() != view.hwnd {
                 return Err(ERROR_NOT_READY);
             }
+            if let Trial::Ime(observer) = trial {
+                view.edit = Some(ime_guide::Edit::open(
+                    view.hwnd,
+                    instance,
+                    view.font,
+                    observer.clone(),
+                )?);
+            }
             Ok(view)
         }
     }
 
-    fn run(&self, signals: &Signals, trial: Trial) {
+    fn run(&self, signals: &Signals, trial: &Trial) {
         let duration = trial.duration_secs();
         let mut msg = MSG::default();
         let mut shown = None;
@@ -289,7 +321,18 @@ impl Window {
                 if signals.closed.load(Ordering::Acquire) || GetForegroundWindow() != self.hwnd {
                     break;
                 }
+                if self.edit.is_some() {
+                    TranslateMessage(&msg);
+                }
                 DispatchMessageW(&msg);
+                let language = if let Some(edit) = &self.edit {
+                    let Some(language) = edit.refresh(msg.message) else {
+                        break;
+                    };
+                    language
+                } else {
+                    Language::Unknown
+                };
                 let Some(start) = signals.start.get() else {
                     continue;
                 };
@@ -297,9 +340,9 @@ impl Window {
                 // observation window if a timer was delayed.
                 let elapsed = start.elapsed();
                 let second = elapsed.as_secs().min(duration);
-                if shown != Some(second) {
-                    shown = Some(second);
-                    let text: Vec<u16> = instructions(trial, second)
+                if shown != Some((second, language)) {
+                    shown = Some((second, language));
+                    let text: Vec<u16> = instructions(trial, second, language)
                         .encode_utf16()
                         .chain([0])
                         .collect();
@@ -311,7 +354,9 @@ impl Window {
                 }
                 if second == duration {
                     KillTimer(self.hwnd, 1);
-                } else if SetTimer(self.hwnd, 1, 1000 - elapsed.subsec_millis(), None) == 0 {
+                } else if self.edit.is_none()
+                    && SetTimer(self.hwnd, 1, 1000 - elapsed.subsec_millis(), None) == 0
+                {
                     break;
                 }
             }
