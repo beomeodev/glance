@@ -18,6 +18,7 @@ const HOLD_MS: u64 = 1_500;
 const TOTAL_MS: u64 = 12_000;
 const REQUEST_MS: u64 = 1_000;
 pub const STATIC_MS: u64 = 75_000;
+pub const CHECKPOINTS_MS: [u64; 3] = [24_000, 48_000, 72_000];
 
 pub trait Display: mode::Transport {
     fn wait_ms(&mut self, ms: u64);
@@ -128,13 +129,15 @@ pub struct Hold {
     pub elapsed_ms: u64,
     pub stopped: bool,
     pub already_hardware: bool,
+    /// Successful intermediate Software replies, excluding the terminal read.
+    pub software_checks: usize,
 }
 
 impl Hold {
     pub fn expected_attempts(&self) -> usize {
         // Properties, entry, OPEN + frame, post-hold mode read. Only a
         // still-active session needs CLOSE + hardware SET and GET.
-        let through_readback = 3 + 4 + 2 + 1;
+        let through_readback = 3 + 4 + 2 + self.software_checks + 1;
         through_readback + if self.already_hardware { 0 } else { 3 }
     }
 }
@@ -158,43 +161,87 @@ fn single_frame<T: Display>(io: &mut T, guide: &impl HoldGuide) -> Result<(), Er
     Ok(())
 }
 
-/// No HID calls while the frame is held. The 200ms bound is for local
-/// cancellation only. A monotonic deadline prevents scheduler drift.
-fn observe<T: Display>(io: &mut T, guide: &impl HoldGuide) -> Result<Hold, Failure<T::Error>> {
-    let start = io.now_ms();
-    let started = guide.begin();
-    let mut next_check = 5_000;
+struct Observation {
+    start: u64,
+    started: bool,
+    next_scan: u64,
+}
+
+/// Deadlines are relative to the single frame ACK. A late wake must never
+/// replay several missed reads or stretch the 75-second observation.
+fn observe<T: Display>(
+    io: &mut T,
+    guide: &impl HoldGuide,
+    state: &mut Observation,
+    software_checks: usize,
+    due: u64,
+) -> mode::IdleRead<Result<Hold, Failure<T::Error>>> {
+    use mode::IdleRead::{Checkpoint, Terminal};
     loop {
-        let elapsed_ms = io.now_ms().saturating_sub(start);
-        let stopped = !started || guide.cancelled();
-        if elapsed_ms >= STATIC_MS + REQUEST_MS {
-            return Err(Failure::Timeout);
+        let mut elapsed_ms = io.now_ms().saturating_sub(state.start);
+        let mut stopped = !state.started || guide.cancelled();
+        // Check for another controller before a scheduled request. Include
+        // the scan in the time budget and honor cancellation during the scan.
+        if !stopped && (elapsed_ms >= state.next_scan || elapsed_ms >= due) {
+            if let Err(reason) = check(io) {
+                return Terminal(Err(reason));
+            }
+            elapsed_ms = io.now_ms().saturating_sub(state.start);
+            stopped = guide.cancelled();
+            state.next_scan = elapsed_ms.saturating_add(5_000);
         }
-        if !stopped && elapsed_ms >= next_check {
-            check(io)?;
-            next_check = elapsed_ms + 5_000;
-            continue;
+        if elapsed_ms >= due + REQUEST_MS {
+            return Terminal(Err(Failure::Timeout));
         }
-        if stopped || elapsed_ms >= STATIC_MS {
-            return Ok(Hold {
+        if stopped || elapsed_ms >= due {
+            let sample = Ok(Hold {
                 elapsed_ms,
                 stopped,
                 already_hardware: false,
+                software_checks,
             });
+            return if stopped || due == STATIC_MS {
+                Terminal(sample)
+            } else {
+                Checkpoint(sample)
+            };
         }
-        io.wait_ms((STATIC_MS - elapsed_ms).min(200));
+        io.wait_ms((due - elapsed_ms).min(200));
     }
 }
 
+/// Baseline with no HID requests between the frame and final mode read.
 pub fn hold<T: Display>(io: &mut T, guide: &impl HoldGuide) -> Result<Hold, Error<T::Error>> {
-    // Preserve cancellation, oversleep or conflict until the independent
-    // mode check and all applicable cleanup have run on the same session.
+    observe_frame(io, guide, &[])
+}
+
+/// Compare the same frame and duration, adding only known GET_MODE requests.
+pub fn hold_with_checks<T: Display>(
+    io: &mut T,
+    guide: &impl HoldGuide,
+) -> Result<Hold, Error<T::Error>> {
+    observe_frame(io, guide, &CHECKPOINTS_MS)
+}
+
+fn observe_frame<T: Display>(
+    io: &mut T,
+    guide: &impl HoldGuide,
+    schedule: &[u64],
+) -> Result<Hold, Error<T::Error>> {
     let (observed, already_hardware) = mode::with_idle_readback(
         io,
         || guide.cancelled(),
         |io| {
             single_frame(io, guide)?;
-            Ok(observe(io, guide))
+            Ok(Observation {
+                start: io.now_ms(),
+                started: guide.begin(),
+                next_scan: 5_000,
+            })
+        },
+        |io, state, checks| {
+            let due = schedule.get(checks).copied().unwrap_or(STATIC_MS);
+            observe(io, guide, state, checks, due)
         },
         |io| close(io, Ok(())),
     )?;

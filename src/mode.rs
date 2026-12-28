@@ -199,16 +199,24 @@ fn enter<T: Transport>(
     }
 }
 
-/// An idle firmware timeout can invalidate a lighting handle. Query once
-/// before using it again. Never re-enter software mode or acquire a new handle.
-pub(crate) fn with_idle_readback<T: Transport, R, E: From<Error<T::Error>>>(
+/// Both cases require a fresh mode read. Only an intermediate Software
+/// reply authorizes continuing the observation.
+pub(crate) enum IdleRead<R> {
+    Checkpoint(R),
+    Terminal(R),
+}
+
+/// An idle firmware timeout can invalidate a lighting handle. Never re-enter
+/// software mode or acquire a new handle. Stop at the first Hardware reply.
+pub(crate) fn with_idle_readback<T: Transport, S, R, E: From<Error<T::Error>>>(
     io: &mut T,
     cancelled: impl FnOnce() -> bool,
-    trial: impl FnOnce(&mut T) -> Result<R, E>,
+    prepare: impl FnOnce(&mut T) -> Result<S, E>,
+    wait: impl Fn(&mut T, &mut S, usize) -> IdleRead<R>,
     release: impl FnOnce(&mut T) -> Result<(), E>,
 ) -> Result<(R, bool), E> {
     enter(io, cancelled)?;
-    let observation = match trial(io) {
+    let mut state = match prepare(io) {
         Ok(value) => value,
         Err(error) => {
             // The trial failed before entering the quiet interval.
@@ -216,19 +224,26 @@ pub(crate) fn with_idle_readback<T: Transport, R, E: From<Error<T::Error>>>(
             return Err(error);
         }
     };
-    let deadline = io.now_ms().saturating_add(STEP_MS);
-    match read_mode(io, deadline) {
-        Ok(Mode::Hardware) => Ok((observation, true)),
-        Ok(Mode::Software) => {
-            let released = release(io);
-            restore(io, Ok(()))?;
-            released?;
-            Ok((observation, false))
-        }
-        Err(reason) => {
-            // Never CLOSE a handle whose ownership is now uncertain.
-            restore(io, Ok(()))?;
-            Err(Error::IdleReadback(reason).into())
+    let mut software_checks = 0;
+    loop {
+        let next = wait(io, &mut state, software_checks);
+        let deadline = io.now_ms().saturating_add(STEP_MS);
+        match (read_mode(io, deadline), next) {
+            (Ok(Mode::Hardware), IdleRead::Checkpoint(value) | IdleRead::Terminal(value)) => {
+                return Ok((value, true));
+            }
+            (Ok(Mode::Software), IdleRead::Checkpoint(_)) => software_checks += 1,
+            (Ok(Mode::Software), IdleRead::Terminal(value)) => {
+                let released = release(io);
+                restore(io, Ok(()))?;
+                released?;
+                return Ok((value, false));
+            }
+            (Err(reason), _) => {
+                // Never CLOSE a handle whose ownership is now uncertain.
+                restore(io, Ok(()))?;
+                return Err(Error::IdleReadback(reason).into());
+            }
         }
     }
 }

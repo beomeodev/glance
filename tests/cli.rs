@@ -43,6 +43,10 @@ fn no_implicit_mode_or_arbitrary_arguments() {
         vec!["hold-test"],
         vec!["hold-test", "--confirm-1bc5"],
         vec!["hold-test", "--confirm-1b7c", "private"],
+        vec!["hold-test", "--check-mode"],
+        vec!["hold-test", "--confirm-1bc5", "--check-mode"],
+        vec!["hold-test", "--confirm-1b7c", "--check-mode", "private"],
+        vec!["light-test", "--confirm-1b7c", "--check-mode"],
         vec!["event-test"],
         vec!["event-test", "--confirm-1bc5"],
         vec!["event-test", "--confirm-1b7c", "private"],
@@ -70,6 +74,7 @@ fn windows_diagnostics_do_not_substitute_fixtures() {
         vec!["mode-test", "--confirm-1b7c"],
         vec!["light-test", "--confirm-1b7c"],
         vec!["hold-test", "--confirm-1b7c"],
+        vec!["hold-test", "--confirm-1b7c", "--check-mode"],
         vec!["event-test", "--confirm-1b7c"],
         vec!["recover", "--confirm-1b7c"],
     ] {

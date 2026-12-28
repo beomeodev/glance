@@ -228,13 +228,18 @@ impl light_trial::HoldGuide for Guide {
     }
 }
 
-pub fn hold_trial() -> Result<light_trial::Hold, ProbeError> {
-    trial(confirm::confirm_hold(), |io, _| {
+pub fn hold_trial(check_mode: bool) -> Result<light_trial::Hold, ProbeError> {
+    trial(confirm::confirm_hold(check_mode), |io, _| {
         let guide = Guide::start_hold().map_err(ProbeError::Guide)?;
         if guide.cancelled() {
             return Err(ProbeError::Cancelled);
         }
-        light_trial::hold(io, &guide).map_err(lighting_error)
+        if check_mode {
+            light_trial::hold_with_checks(io, &guide)
+        } else {
+            light_trial::hold(io, &guide)
+        }
+        .map_err(lighting_error)
     })
 }
 
@@ -261,7 +266,7 @@ pub fn event_trial() -> Result<crate::events::Summary, ProbeError> {
 
 fn trial<R>(
     approved: bool,
-    exercise: fn(&mut Command, &Snapshot) -> Result<R, ProbeError>,
+    exercise: impl FnOnce(&mut Command, &Snapshot) -> Result<R, ProbeError>,
 ) -> Result<R, ProbeError> {
     if !approved {
         return Err(ProbeError::Cancelled);

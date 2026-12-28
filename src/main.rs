@@ -29,22 +29,26 @@ fn main() -> ExitCode {
         (Some("light-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             light_test()
         }
-        (Some("hold-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
-            hold_test()
-        }
+        (Some("hold-test"), Some(flag)) if flag == "--confirm-1b7c" => match args.next() {
+            None => hold_test(false),
+            Some(arg) if arg == "--check-mode" && args.next().is_none() => hold_test(true),
+            _ => usage(),
+        },
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
         (Some("recover"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             recover()
         }
-        _ => {
-            eprintln!(
-                "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | hold-test | recover) --confirm-1b7c"
-            );
-            ExitCode::from(2)
-        }
+        _ => usage(),
     }
+}
+
+fn usage() -> ExitCode {
+    eprintln!(
+        "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+    );
+    ExitCode::from(2)
 }
 
 #[cfg(not(windows))]
@@ -58,11 +62,14 @@ use windows_only as mode_test;
 #[cfg(not(windows))]
 use windows_only as light_test;
 #[cfg(not(windows))]
-use windows_only as hold_test;
-#[cfg(not(windows))]
 use windows_only as event_test;
 #[cfg(not(windows))]
 use windows_only as recover;
+
+#[cfg(not(windows))]
+fn hold_test(_: bool) -> ExitCode {
+    windows_only()
+}
 
 #[cfg(not(windows))]
 fn windows_only() -> ExitCode {
@@ -153,12 +160,15 @@ fn light_test() -> ExitCode {
 }
 
 #[cfg(windows)]
-fn hold_test() -> ExitCode {
+fn hold_test(check_mode: bool) -> ExitCode {
     println!("P2 hold | 1B1C:1B7C | G1 blue once | keep this window open");
-    let result = glance::windows::hold_trial();
+    if check_mode {
+        println!("Mode checks at 24s, 48s, 72s | no RGB refresh");
+    }
+    let result = glance::windows::hold_trial(check_mode);
     let attempts = glance::windows::report_write_attempts();
     match result {
-        Ok(hold) => show_hold(hold, attempts),
+        Ok(hold) => show_hold(hold, attempts, check_mode),
         Err(error) => {
             println!("Glance HID write attempts={attempts}");
             if matches!(
@@ -175,7 +185,7 @@ fn hold_test() -> ExitCode {
 }
 
 #[cfg(any(windows, test))]
-fn show_hold(hold: glance::light_trial::Hold, attempts: usize) -> ExitCode {
+fn show_hold(hold: glance::light_trial::Hold, attempts: usize, check_mode: bool) -> ExitCode {
     if !check_attempts(attempts, hold.expected_attempts()) {
         return ExitCode::FAILURE;
     }
@@ -183,13 +193,25 @@ fn show_hold(hold: glance::light_trial::Hold, attempts: usize) -> ExitCode {
         "G1 frame acknowledgements=1 | hold={}ms | stopped={}",
         hold.elapsed_ms, hold.stopped
     );
+    if check_mode {
+        println!("Intermediate Software replies={}/3", hold.software_checks);
+    }
     if hold.already_hardware {
         println!("Mode before cleanup: Hardware | no new mode request");
     } else {
         println!("Mode before cleanup: Software | Hardware return verified");
     }
     println!("Check visible G1 duration, original profile and normal input.");
-    if hold.stopped || hold.already_hardware || hold.elapsed_ms < glance::light_trial::STATIC_MS {
+    let expected_checks = if check_mode {
+        glance::light_trial::CHECKPOINTS_MS.len()
+    } else {
+        0
+    };
+    if hold.stopped
+        || hold.already_hardware
+        || hold.elapsed_ms < glance::light_trial::STATIC_MS
+        || hold.software_checks != expected_checks
+    {
         return ExitCode::from(3);
     }
     ExitCode::SUCCESS
@@ -204,8 +226,10 @@ fn static_observation_requires_full_duration_and_software_before_cleanup() {
                 elapsed_ms,
                 stopped,
                 already_hardware,
+                software_checks: 0,
             },
             attempts,
+            false,
         )
     };
     assert_eq!(result(STATIC_MS, false, false, 13), ExitCode::SUCCESS);
@@ -215,6 +239,28 @@ fn static_observation_requires_full_duration_and_software_before_cleanup() {
     assert_eq!(result(STATIC_MS, false, true, 13), ExitCode::FAILURE);
     assert_eq!(result(STATIC_MS, true, false, 13), ExitCode::from(3));
     assert_eq!(result(STATIC_MS - 1, false, false, 13), ExitCode::from(3));
+}
+
+#[test]
+fn checked_hold_requires_three_intermediate_software_replies_and_final_software() {
+    let result = |software_checks, already_hardware, attempts| {
+        show_hold(
+            glance::light_trial::Hold {
+                elapsed_ms: 75_000,
+                stopped: false,
+                already_hardware,
+                software_checks,
+            },
+            attempts,
+            true,
+        )
+    };
+    assert_eq!(result(3, false, 16), ExitCode::SUCCESS);
+    assert_eq!(result(3, false, 15), ExitCode::FAILURE);
+    assert_eq!(result(2, false, 15), ExitCode::from(3));
+    for replies in 0..=3 {
+        assert_eq!(result(replies, true, 10 + replies), ExitCode::from(3));
+    }
 }
 
 #[cfg(windows)]
