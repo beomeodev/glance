@@ -33,7 +33,10 @@ cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D war
 - macOS에서 Rust 123건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험을 통과했다. MSVC 대상 check·Clippy, Windows x64 GNU LLVM Release·테스트 교차 링크도 통과했다. tests/ime_trial.rs에서 양방향 두 번 전환, 중복 억제, 미확인, 마감 시각, 중단·경합과 복구 실패를 검사한다.
 - `f699d4e` 실기에서 작업 표시줄은 A → 가 → A로 바뀌었지만 Glance는 English → Korean 두 상태만 전송했다. 조명 응답 2건, 쓰기 시도 14건, 정리 전 Software, Hardware 복귀 확인, 종료 코드 3이었다. 사용자는 영문색이 빨강으로 보였고 영문 복귀 시 파랑이 유지됐다고 확인했다. 이 기록으로 당시 열림 플래그나 물리 키별 위치는 알 수 없다.
 - `cad8f59`는 동일 컨텍스트에서 변환 조회 전후의 열림 값을 대조한다. `87aa636`은 시험용 영문색만 [48, 16, 0]에서 [48, 29, 0]으로 변경했다. `bb979dc`는 최대 12개 관측 상태와 알림별 조회 횟수를 실제 조명 응답과 분리해 출력한다. 원시 입력이나 창 제목을 기록하지 않는다.
-- macOS Rust 129건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. 닫힘과 동시에 한글 플래그가 남는 경우는 모의 시험이다. Windows 재시험에서 실제 색과 복귀, 입력기 열림·변환 상태를 함께 확인한다. 다른 앱과의 포커스 전환, 장시간 유지와 상주 리소스 검사는 별도로 남는다.
+- macOS Rust 129건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. 닫힘과 동시에 한글 플래그가 남는 경우는 모의 시험이다. 다른 앱과의 포커스 전환, 장시간 유지와 상주 리소스 검사는 별도로 남는다.
+- `254b360`의 날개셋 세벌식 실기에서 입력기 표시는 영문으로 복귀했으나 IMM은 ClosedAlpha → OpenNative만 관측했다. 조명 응답 2건과 하드웨어 모드 복귀를 확인했다. 사용자가 변화가 없어 중단하거나 창을 바꾸었고 종료 코드 3이었다. 한글에서 켜진 숫자는 알파벳 위의 숫자열이었다. 이 시험만으로 날개셋의 결함이나 모든 기호 위치를 확정하지 않는다.
+- `8f78c7f`는 [TSF 지원 Rich Edit](WINDOWS-INTEGRATION.md#p3-날개셋-세벌식-비교)으로 바꾼 시험 입력칸에서 IMM과 TSF를 함께 읽는다. 한 경로의 열림 값과 다른 경로의 변환 값을 결합하지 않는다. 별도 패키지 의존성은 추가하지 않았다.
+- macOS Rust 133건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. 전체 또는 일부 TSF 값 누락, IMM이 고정된 채 TSF만 영문으로 복귀하는 경우와 두 경로 모두 고정된 경우는 모의 시험이다. 실제 TSF 값과 물리 점등, 시간 지연은 Windows에서 확인해야 한다.
 
 ## Windows 시험 실행기 · 2026-12-28
 

@@ -27,9 +27,17 @@
 
 ### P3 첫 실험
 
-[한영 조명 시험](P3-IME.md)에서는 Glance 안내 창의 표준 EDIT만 대상으로 한정했다. 이 입력칸을 만든 스레드에서 포커스와 전경 창을 확인한 뒤 입력 언어와 한국어 변환 플래그를 조회한다. [변환 모드 알림](https://learn.microsoft.com/en-us/windows/win32/intl/imn-setconversionmode) 등을 받으면 기본 처리가 끝난 뒤 다시 확인한다. 시험 창에서만 250ms마다 누락을 보완한다. 조회가 1.5초 넘게 갱신되지 않거나 창·입력 포커스가 바뀌면 중단한다. 전역 훅과 외부 프로세스 조회는 사용하지 않는다. 실제 입력기와 표시 지연은 미검증이다.
+[한영 조명 시험](P3-IME.md)에서는 Glance 안내 창의 표준 EDIT만 대상으로 한정했다. 이 입력칸을 만든 스레드에서 포커스와 전경 창을 확인한 뒤 입력 언어와 한국어 변환 플래그를 조회한다. [변환 모드 알림](https://learn.microsoft.com/en-us/windows/win32/intl/imn-setconversionmode) 등을 받으면 기본 처리가 끝난 뒤 다시 확인한다. 시험 창에서만 250ms마다 누락을 보완한다. 조회가 1.5초 넘게 갱신되지 않거나 창·입력 포커스가 바뀌면 중단한다. 전역 훅과 외부 프로세스 조회는 사용하지 않는다. 표시 지연은 미측정이다.
 
-첫 실기 시험에서는 [열림 알림](https://learn.microsoft.com/en-us/windows/win32/intl/imn-setopenstatus)과 변환 모드 알림을 받아도 변환 플래그만 확인했다. Windows 표시가 영문으로 돌아왔을 때 Glance는 세 번째 색을 보내지 않았다. 당시 입력기의 실제 열림 값은 수집하지 않아 원인이 확정되지 않았다. 재시험에서는 변환 모드 조회 전후에 열림 값을 읽고 다르면 한 번만 새로 조회한다. 두 번째에도 다르거나 컨텍스트·변환 조회·해제에 실패하면 미확인으로 처리한다. 닫힌 입력기에 한글 플래그가 남는다는 가설은 `IMM samples`와 작업 표시줄을 함께 확인해 검증한다.
+첫 실기 시험에서는 [열림 알림](https://learn.microsoft.com/en-us/windows/win32/intl/imn-setopenstatus)과 변환 모드 알림을 받아도 변환 플래그만 확인했다. Windows 표시가 영문으로 돌아왔을 때 Glance는 세 번째 색을 보내지 않았다. 당시 입력기의 실제 열림 값은 수집하지 않아 원인이 확정되지 않았다. 재시험에서는 변환 모드 조회 전후에 열림 값을 읽고 다르면 한 번만 새로 조회한다. 두 번째에도 다르거나 컨텍스트·변환 조회·해제에 실패하면 미확인으로 처리한다. 두 번째 실기에서 입력기 표시는 영문으로 돌아왔지만 IMM 기록은 OpenNative에서 끝났다. 한글 플래그만 남고 열림 값은 닫힘으로 바뀌었다는 가설을 이 결과로 뒷받침할 수 없다.
+
+### P3 날개셋 세벌식 비교
+
+[날개셋 구현체 설명](https://smlooking4u.mycafe24.com/ngs_imple.htm)과 [개발자의 Rich Edit 설명](https://smlooking4u.mycafe24.com/blog/?p=1855)에 따라 Glance 시험창에만 Windows [Rich Edit 4.1](https://learn.microsoft.com/en-us/windows/win32/controls/about-rich-edit-controls)의 일반 텍스트 입력칸을 사용한다. 창을 만드는 스레드에서 COM을 초기화하고 포커스를 주기 전에 [SES_USECTF](https://learn.microsoft.com/en-us/windows/win32/controls/em-geteditstyle)를 적용해 확인한다. 입력기를 교체하거나 사용자 옵션을 바꾸지 않는다.
+
+- [TF_GetThreadMgr](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-tf_getthreadmgr)로 해당 스레드의 기존 관리자를 조회한다. 성공해도 포인터가 비어 있을 수 있다. 직접 관리자 생성이나 활성화를 하지 않는다.
+- [스레드별 열림과 변환 상태](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-compartments)를 조회한다. [GetValue](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcompartment-getvalue)의 S_OK와 VT_I4를 함께 확인하고 메모리를 해제한다. 최대 세 차례 안에 연속 두 쌍이 같아야 채택한다. 값이 비었거나 실패한 조회를 숫자 0으로 대체하지 않는다.
+- IMM과 TSF를 같은 포커스와 배열에서 관측해 각각 압축한다. 한국어 배열에서 TSF의 완전한 첫 쌍을 얻기 전까지는 기존 IMM 판정을 사용한다. 그 뒤에는 TSF를 우선하고 일부 값이 빠지면 미확인으로 처리한다. 알림 횟수로 한영 전환을 추측하지 않는다. 입력기 자체의 표시와 대조하는 실기 시험까지 이 규칙을 다른 앱에 적용하지 않는다.
 
 ### Lock 3종과 Insert
 
