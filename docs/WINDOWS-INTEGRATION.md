@@ -39,6 +39,14 @@
 - [스레드별 열림과 변환 상태](https://learn.microsoft.com/en-us/windows/win32/tsf/predefined-compartments)를 조회한다. [GetValue](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcompartment-getvalue)의 S_OK와 VT_I4를 함께 확인하고 메모리를 해제한다. 최대 세 차례 안에 연속 두 쌍이 같아야 채택한다. 값이 비었거나 실패한 조회를 숫자 0으로 대체하지 않는다.
 - IMM과 TSF를 같은 포커스와 배열에서 관측해 각각 압축한다. 한국어 배열에서 TSF의 완전한 첫 쌍을 얻기 전까지는 기존 IMM 판정을 사용한다. 그 뒤에는 TSF를 우선하고 일부 값이 빠지면 미확인으로 처리한다. 알림 횟수로 한영 전환을 추측하지 않는다. 입력기 자체의 표시와 대조하는 실기 시험까지 이 규칙을 다른 앱에 적용하지 않는다.
 
+### 입력기 모드 표시 비교
+
+날개셋 외부 모듈을 선택한 `888ebee` 실기에서는 A 표시로 복귀한 뒤에도 IMM과 TSF 모두 OpenNative가 마지막 관측값이었다. [Windows 입력기 표시](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editor-requirements)의 모드 아이콘이 별도 신호가 되는지 시험한다. [현재 스레드의 관리자](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nn-ctfutb-itflangbaritemmgr)에서 [GUID_LBI_INPUTMODE 항목](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbaritemmgr-additem)만 조회한다.
+
+- [GetIcon](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbaritembutton-geticon)으로 받은 아이콘은 메모리 안의 24×24 비트맵에 검정과 흰색 배경으로 그린 뒤 RGB를 비교한다. 아이콘 핸들은 매번 해제한다. 화면·창·작업 표시줄을 캡처하지 않는다. [GetText](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbaritembutton-gettext)의 응답은 정확히 A, 한, 가 한 글자인 경우만 분류하고 문자열을 폐기한다.
+- 18초 시험창의 기존 알림과 타이머를 재사용한다. 표시 조회는 최소 200ms 간격이다. 처음 두 표시를 각각 두 차례 이상 같은 언어와 함께 확인한 경우에만 대응을 적용한다. 두 관측 사이에는 120ms 이상이 필요하다. 표시가 바뀔 때도 두 번 확인한다. 표시와 한 글자 분류가 일치하지 않으면 해당 대응을 만들지 않는다. 키 조작 횟수나 안내 시각으로 언어를 바꾸지 않는다.
+- 기존 API가 고정돼도 표시가 돌아오는 경우를 별도로 확인한다. 두 표시를 구별하지 못하면 기존 읽기 결과를 유지한다. 표시는 시험 단위로만 비교하며 다른 입력기나 앱으로 결과를 옮기지 않는다. 실제 지원 여부는 실기 결과에 따라 판단한다.
+
 ### Lock 3종과 Insert
 
 Caps·Num·Scroll은 Windows의 토글 상태와 하드웨어 표시를 대조한다. `GetKeyState`의 하위 비트는 호출 스레드의 입력 큐와 관련되므로 백그라운드에서 읽은 값의 동기화 여부를 확인한다. 키를 누른 횟수를 누적해 상태를 추측하지 않는다. 다른 키보드로 토글해도 일치해야 한다.

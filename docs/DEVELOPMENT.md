@@ -38,6 +38,12 @@ cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D war
 - `8f78c7f`는 [TSF 지원 Rich Edit](WINDOWS-INTEGRATION.md#p3-날개셋-세벌식-비교)으로 바꾼 시험 입력칸에서 IMM과 TSF를 함께 읽는다. 한 경로의 열림 값과 다른 경로의 변환 값을 결합하지 않는다. 별도 패키지 의존성은 추가하지 않았다.
 - macOS Rust 133건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. 전체 또는 일부 TSF 값 누락, IMM이 고정된 채 TSF만 영문으로 복귀하는 경우와 두 경로 모두 고정된 경우는 모의 시험이다. 실제 TSF 값과 물리 점등, 시간 지연은 Windows에서 확인해야 한다.
 
+## P3 입력기 모드 표시 비교 · 2026-12-28
+
+- `888ebee`에서 날개셋 외부 모듈의 표시가 A로 돌아온 뒤에도 파랑이 유지됐다. 18초가 끝났고 중단 신호는 없었다. IMM은 ClosedAlpha → OpenNative, TSF는 Unavailable → OpenNative였다. 두 조명 응답과 쓰기 시도 14건, 정리 전 Software, Hardware 복귀 및 종료 코드 3을 확인했다. 입력기 결함으로 단정하지 않는다.
+- `89bc1b9`에서 한 시험 안에서만 두 표시를 구별하는 규칙을 추가했다. `b11638e`는 [모드 표시 비교](WINDOWS-INTEGRATION.md#입력기-모드-표시-비교)와 두 번의 안내를 연결한다. 새 패키지 의존성이나 별도 프로세스는 추가하지 않았다.
+- macOS Rust 138건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험, MSVC 대상 check·Clippy 및 Windows x64 GNU LLVM Release·테스트 교차 링크를 통과했다. 두 API가 고정된 상태에서 모드 표시만 돌아오는 경우와 순간 변화·누락·제3의 표시를 모의 시험했다. 실제 날개셋의 표시 제공 여부, 조명 복귀 및 지연은 미검증이다.
+
 ## Windows 시험 실행기 · 2026-12-28
 
 - `30a953d`의 [Windows 시험 실행기](WINDOWS-TEST.md)는 지정된 공개 사전 릴리스만 내려받아 검증한다. 첫 대상은 `a34ec26`이었다. ZIP과 실행 파일을 변경하지 않았다.
