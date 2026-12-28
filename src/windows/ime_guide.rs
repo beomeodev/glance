@@ -1,10 +1,12 @@
 //! Focused, same-thread TSF/IMM comparison. The edit's contents and key events
 //! are never read by Glance.
 use super::{event_guide::Guide, tsf};
+pub(super) use crate::ime_trial::Indicator;
 use crate::{
-    ime_trial::{Refresh, Sample, Trace},
+    ime_trial::{Comparison, Refresh, Sample, Trace},
     lights::Language,
 };
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::{
     Arc, Mutex,
@@ -166,9 +168,15 @@ pub(super) fn instructions(remaining: u64, language: Language) -> String {
         Language::English => "영문   ·   주황 (A~Z와 스페이스만)",
         Language::Unknown => "미확인   ·   보라",
     };
+    let action = match remaining {
+        17.. => "처음 표시를 확인 중입니다. 키를 누르지 마세요.",
+        12..=16 => "지금 한/영 키를 한 번 누르세요. (첫 번째)",
+        7..=11 => "지금 한/영 키를 한 번 더 누르세요. (두 번째)",
+        _ => "이제 키를 누르지 말고 종료까지 기다리세요.",
+    };
     format!(
         "{status}      ·      {remaining}초 남음\r\n\r\n\
-         한/영 키를 2초 간격으로 두 번 누르세요.\r\n\
+         {action}\r\n\
          입력기의 한·가 또는 A 표시와 키보드 색을 비교하세요.\r\n\
          입력칸은 비워 두고 종료까지 이 창을 유지하세요."
     )
@@ -212,6 +220,8 @@ pub(super) struct Edit {
     hwnd: HWND,
     observer: Arc<Observer>,
     tsf: Option<tsf::Reader>,
+    comparison: RefCell<Comparison>,
+    next_indicator_ms: Cell<u64>,
 }
 
 impl Edit {
@@ -265,6 +275,8 @@ impl Edit {
                 hwnd,
                 observer,
                 tsf: tsf::Reader::new(),
+                comparison: RefCell::default(),
+                next_indicator_ms: Cell::new(0),
             };
             // Publish a real observation before the ready rendezvous. Never
             // prime the lighting with a synthetic Unknown or English frame.
@@ -324,10 +336,33 @@ impl Edit {
         } else {
             (Sample::read(lang_id, None, None), Sample::Unavailable)
         };
+        // Reuse existing wakeups. In particular, a burst of conversion
+        // notifications must not trigger an icon draw for every message.
+        let now = self.observer.now_ms();
+        let indicator = if lang_id == 0x0412 && now >= self.next_indicator_ms.get() {
+            self.next_indicator_ms.set(now.saturating_add(200));
+            Some(
+                self.tsf
+                    .as_ref()
+                    .map_or_else(Indicator::missing, tsf::Reader::indicator),
+            )
+        } else {
+            None
+        };
         if !self.focused() || unsafe { GetKeyboardLayout(0) } != layout {
             return None;
         }
-        let language = self.observer.trace.lock().ok()?.record(imm, tsf, cause);
+        let language = {
+            let mut trace = self.observer.trace.lock().ok()?;
+            let mode = trace.record(imm, tsf, cause);
+            if lang_id == 0x0412 {
+                trace.compare(&mut self.comparison.borrow_mut(), mode, indicator, now)
+            } else {
+                self.comparison.replace(Comparison::default());
+                self.next_indicator_ms.set(0);
+                mode
+            }
+        };
         let previous = self.observer.value.swap(language as u8, Ordering::AcqRel);
         self.observer
             .last_ms

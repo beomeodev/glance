@@ -7,6 +7,7 @@ mod console;
 mod event_guide;
 mod events;
 mod ime_guide;
+mod ime_icon;
 mod io;
 mod query;
 mod tsf;
