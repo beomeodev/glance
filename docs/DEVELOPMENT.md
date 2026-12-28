@@ -27,6 +27,12 @@ cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ~~~
 
+## P3 한영 조명 진단 · 2026-12-28
+
+- `ec75f19`에서 논리 색상 규칙을 공유하고 48개 후보에 대한 시험 프레임을 추가했다. `694b3a8`은 입력 언어와 변환 상태를 판정하고 18초 동안 상태가 바뀔 때만 조명을 전송한다. `1a79e5c`는 [Glance 자체 입력칸과 확인창](P3-IME.md)을 기존 장치 검사·복구 경로에 연결한다. windows-sys의 기능만 추가했고 새 패키지 의존성은 없다.
+- macOS에서 Rust 123건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 11건과 기준선 모의 시험을 통과했다. MSVC 대상 check·Clippy, Windows x64 GNU LLVM Release·테스트 교차 링크도 통과했다. tests/ime_trial.rs에서 양방향 두 번 전환, 중복 억제, 미확인, 마감 시각, 중단·경합과 복구 실패를 검사한다.
+- Windows 실행과 실제 조명은 미검증이다. 작업 표시줄 표시·시험 창 판정·실제 점등을 함께 확인한다. 전환이 누락되면 자체 입력칸의 조회부터 점검하고 특정 키 위치만 다르면 물리 위치를 분리 검증한다. 다른 앱과의 포커스 전환, 장시간 유지와 상주 리소스 검사는 별도로 남는다.
+
 ## Windows 시험 실행기 · 2026-12-28
 
 - `30a953d`의 [Windows 시험 실행기](WINDOWS-TEST.md)는 지정된 공개 사전 릴리스만 내려받아 검증한다. 첫 대상은 `a34ec26`이었다. ZIP과 실행 파일을 변경하지 않았다.
