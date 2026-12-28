@@ -1,0 +1,254 @@
+use std::cell::Cell;
+
+use glance::{
+    bragi::REPORT_LEN,
+    ime_trial::{Error, Guide, Summary, WINDOW_MS, run},
+    lights::Language::{self, English, Korean, Unknown},
+    mode::{self, Transport},
+    properties::Clearance,
+    rgb,
+};
+
+type Packet = [u8; REPORT_LEN];
+type Exchange = (Packet, u32);
+const TIMEOUT: u32 = u32::MAX;
+const BEGIN: u64 = 5; // PID, mode, SET, mode, OPEN at 1 ms each.
+
+fn command(op: u8, property: u8, data: u8) -> Packet {
+    let mut packet = [0; REPORT_LEN];
+    packet[..6].copy_from_slice(&[0, 8, op, property, 0, data]);
+    packet
+}
+
+fn script(frames: &[Language]) -> Vec<Exchange> {
+    let mode = command(2, 3, 0);
+    let mut expected = vec![
+        (command(2, 0x12, 0), 0x1b7c),
+        (mode, 1),
+        (command(1, 3, 2), 0),
+        (mode, 2),
+        (rgb::open(), 0),
+    ];
+    expected.extend(frames.iter().map(|&state| (rgb::language_frame(state), 0)));
+    expected.extend([
+        (mode, 2),
+        (rgb::close(), 0),
+        (command(1, 3, 1), 0),
+        (mode, 1),
+    ]);
+    expected
+}
+
+#[derive(Default)]
+struct Window<'a> {
+    now: Cell<u64>,
+    // One snapshot every two seconds. The last stays in effect.
+    states: &'a [Language],
+    cancel_at: Option<u64>,
+    conflict_at: Option<u64>,
+}
+
+impl Guide for Window<'_> {
+    fn begin(&self) -> bool {
+        assert_eq!(self.now.get(), BEGIN);
+        true
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel_at.is_some_and(|at| self.now.get() >= at)
+    }
+
+    fn language(&self) -> Language {
+        let index = ((self.now.get() - BEGIN) / 2_000) as usize;
+        self.states[index.min(self.states.len() - 1)]
+    }
+
+    fn wait_ms(&self, ms: u64) {
+        let elapsed = self.now.get() - BEGIN;
+        assert!((1..=500).contains(&ms));
+        assert!(elapsed + ms <= WINDOW_MS, "observation deadline drifted");
+        let until_change = 2_000 - elapsed % 2_000;
+        self.now.set(self.now.get() + ms.min(until_change));
+    }
+}
+
+struct Device<'a> {
+    window: &'a Window<'a>,
+    expected: std::vec::IntoIter<Exchange>,
+}
+
+impl Transport for Device<'_> {
+    type Error = ();
+
+    fn now_ms(&self) -> u64 {
+        self.window.now.get()
+    }
+
+    fn clearance(&self) -> Clearance {
+        if self
+            .window
+            .conflict_at
+            .is_some_and(|at| self.now_ms() >= at)
+        {
+            Clearance::Conflict
+        } else {
+            Clearance::Clear
+        }
+    }
+
+    fn exchange_until(&mut self, packet: &Packet, deadline: u64) -> Result<Packet, ()> {
+        let (request, reply) = self.expected.next().expect("unexpected exchange");
+        assert_eq!(packet, &request);
+        assert!(deadline > self.now_ms());
+        if reply == TIMEOUT {
+            self.window.now.set(deadline);
+            return Err(());
+        }
+        self.window.now.set(self.now_ms() + 1);
+        let mut response = [0; REPORT_LEN];
+        response[2] = packet[2];
+        response[4..8].copy_from_slice(&reply.to_le_bytes());
+        Ok(response)
+    }
+}
+
+impl<'a> Window<'a> {
+    fn new(states: &'a [Language]) -> Self {
+        Self {
+            states,
+            ..Self::default()
+        }
+    }
+
+    fn check(&self, expected: Vec<Exchange>) -> Result<Summary, Error<()>> {
+        let attempts = expected.len() + 3; // Property queries before run().
+        let mut io = Device {
+            window: self,
+            expected: expected.into_iter(),
+        };
+        let result = run(&mut io, self);
+        assert_eq!(io.expected.len(), 0, "missing exchanges");
+        if let Ok(summary) = &result {
+            assert_eq!(summary.expected_attempts(), attempts);
+        }
+        result
+    }
+}
+
+#[test]
+fn both_directions_deduplicate_and_observe_the_entire_window() {
+    for [a, b] in [[English, Korean], [Korean, English]] {
+        let states = [a, a, b, b, a];
+        let window = Window::new(&states);
+        let result = window.check(script(&[a, b, a])).unwrap();
+        assert_eq!(result.states(), &[a, b, a]);
+        assert!(result.passed());
+        assert_eq!(window.now.get(), BEGIN + 18_000 + 4); // Four cleanup requests.
+    }
+}
+
+#[test]
+fn a_change_at_expiry_cannot_pass_or_trigger_a_late_frame() {
+    let mut states = [English; 10];
+    states[1] = Korean;
+    states[9] = Korean; // Exactly 18 seconds.
+    let result = Window::new(&states).check(script(&states[..3])).unwrap();
+    assert!(result.stopped && !result.passed());
+}
+
+#[test]
+fn missing_extra_and_unknown_transitions_are_inconclusive() {
+    for states in [
+        &[English][..],
+        &[Korean, English],
+        &[Korean, Unknown, Korean],
+        &[Unknown, English, Korean, English],
+        &[English, Korean, English, Korean],
+    ] {
+        let result = Window::new(states).check(script(states)).unwrap();
+        assert_eq!(result.states(), states);
+        assert!(!result.passed());
+    }
+}
+
+#[test]
+fn a_seventh_frame_stops_the_trial_without_writing_it() {
+    let states = [Korean, English, Korean, English, Korean, English, Korean];
+    let window = Window::new(&states);
+    let result = window.check(script(&states[..6])).unwrap();
+    assert_eq!(result.states(), &states[..6]);
+    assert!(result.stopped && !result.passed());
+    assert!(window.now.get() < BEGIN + WINDOW_MS);
+}
+
+#[test]
+fn cancellation_takes_priority_over_a_pending_frame_and_a_complete_sequence() {
+    let states = [English, Korean, English, Korean];
+    let mut window = Window::new(&states);
+    window.cancel_at = Some(BEGIN + 6_000);
+    let result = window.check(script(&states[..3])).unwrap();
+    assert!(result.stopped && !result.passed());
+    assert_eq!(window.now.get(), BEGIN + 6_000 + 4);
+}
+
+#[test]
+fn controller_conflict_stops_static_or_changing_output_and_restores() {
+    for states in [&[English][..], &[English, Korean]] {
+        let mut window = Window::new(states);
+        window.conflict_at = Some(BEGIN + 2_000);
+        assert!(matches!(
+            window.check(script(&[English])),
+            Err(Error::Display(glance::light_trial::Failure::Controller(
+                Clearance::Conflict
+            )))
+        ));
+        assert!(window.now.get() < BEGIN + WINDOW_MS);
+    }
+}
+
+#[test]
+fn wrong_product_or_early_cancel_never_changes_mode() {
+    let mut expected = script(&[]);
+    expected[0].1 = 0x1bc5;
+    assert!(Window::default().check(expected[..1].to_vec()).is_err());
+    let window = Window {
+        cancel_at: Some(2),
+        ..Window::default()
+    };
+    assert!(window.check(script(&[])[..2].to_vec()).is_err());
+}
+
+#[test]
+fn hardware_reply_skips_stale_close_and_mode_writes() {
+    let states = [Korean, English, Korean];
+    let mut expected = script(&states);
+    expected.truncate(expected.len() - 3);
+    expected.last_mut().unwrap().1 = 1;
+    let result = Window::new(&states).check(expected).unwrap();
+    assert!(result.already_hardware && !result.passed());
+}
+
+#[test]
+fn timeouts_never_retry_or_skip_restoration() {
+    // OPEN failure skips readback and CLOSE. Failed readback skips only CLOSE.
+    for (at, omit) in [(4, 5..8), (5, 0..0), (6, 7..8), (7, 0..0)] {
+        let mut expected = script(&[English]);
+        expected[at].1 = TIMEOUT;
+        expected.drain(omit);
+        assert!(Window::new(&[English]).check(expected).is_err());
+    }
+}
+
+#[test]
+fn failed_hardware_verification_overrides_frame_failure() {
+    let mut expected = script(&[Korean]);
+    expected[5].1 = TIMEOUT;
+    expected.last_mut().unwrap().1 = 2;
+    assert!(matches!(
+        Window::new(&[Korean]).check(expected),
+        Err(Error::Mode(mode::Error::Restore {
+            verify: Some(_),
+            ..
+        }))
+    ));
+}

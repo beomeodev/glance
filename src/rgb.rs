@@ -136,7 +136,7 @@ mod tests {
         ] {
             let report = language_frame(language);
             assert_eq!(&report[..10], &[0, 8, 6, 0, 0x45, 2, 0, 0, 0x12, 0]);
-            for (index, rgb) in report[10..589].chunks_exact(3).enumerate() {
+            for (index, &rgb) in report[10..589].as_chunks::<3>().0.iter().enumerate() {
                 let expected = match index {
                     4..=29 | 44 => letters,
                     30..=39 | 45..=49 | 51..=56 => symbols,

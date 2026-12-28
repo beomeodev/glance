@@ -16,7 +16,7 @@ const SEQUENCE: [Step; 6] = [
 ];
 const HOLD_MS: u64 = 1_500;
 const TOTAL_MS: u64 = 12_000;
-const REQUEST_MS: u64 = 1_000;
+pub(crate) const REQUEST_MS: u64 = 1_000;
 pub const STATIC_MS: u64 = 75_000;
 pub const CHECKPOINTS_MS: [u64; 3] = [24_000, 48_000, 72_000];
 
@@ -50,14 +50,14 @@ pub enum Error<E> {
     },
 }
 
-fn check<T: Display>(io: &T) -> Result<(), Failure<T::Error>> {
+pub(crate) fn check<T: mode::Transport>(io: &T) -> Result<(), Failure<T::Error>> {
     match io.clearance() {
         Clearance::Clear => Ok(()),
         status => Err(Failure::Controller(status)),
     }
 }
 
-fn send<T: Display>(
+pub(crate) fn send<T: mode::Transport>(
     io: &mut T,
     request: &[u8; REPORT_LEN],
     end: u64,

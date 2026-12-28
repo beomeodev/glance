@@ -9,6 +9,7 @@ pub mod diagnostics;
 #[cfg(any(windows, test))]
 mod endpoint;
 pub mod events;
+pub mod ime_trial;
 pub mod input;
 pub mod light_trial;
 pub mod lights;
