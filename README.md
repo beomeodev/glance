@@ -8,6 +8,12 @@ Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Lo
 
 [설정 데모 원본](demo/glance.html) · [제품 명세](PRD.md) · [기능별 인수 조건](FEATUREMAP.md) · [구조와 데이터 흐름](ARCHITECTURE.md) · [개발·성능 검증 계획](docs/PLAN.md)
 
+## Windows 시험 실행기
+
+[Glance-Test.cmd 받기](https://github.com/beomeodev/glance/releases/download/win-test-a34ec26/Glance-Test.cmd) · [시험 방법과 복구](docs/WINDOWS-TEST.md)
+
+처음 한 번만 CMD를 받아 둔다. 이후에는 iCUE를 정상 종료하고 같은 파일을 더블클릭한다. 실행기가 지정된 시험 빌드를 받아 검증하고 사전 검사를 실행한다. 키보드 제어 전 확인창을 유지한다. 서명되지 않은 Windows 11 x64 개발용 시험이다.
+
 ## 개발과 검증
 
 저장소 루트에서 Rust stable(2024 에디션, 시험 버전 1.101.0), rustfmt와 Clippy를 사용한다. Node.js는 기존 데모 검사에만 필요하다. macOS에서 rustup 설치 후 현재 셸에 Cargo 경로가 없으면 `. "$HOME/.cargo/env"`를 먼저 실행한다.

@@ -27,6 +27,11 @@ cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ~~~
 
+## Windows 시험 실행기 · 2026-12-28
+
+- `30a953d`의 [Windows 시험 실행기](WINDOWS-TEST.md)는 지정된 공개 사전 릴리스만 내려받아 검증한다. 대상은 앞서 만든 `a34ec26`이다. ZIP과 실행 파일을 변경하지 않았다.
+- macOS PowerShell 모의 시험 11건으로 다운로드, 재사용, 손상·누락·오프라인 차단, 사전 검사와 종료 코드 전달을 확인했다. Rust 110건, fmt, Clippy, Node 데모와 격리 ZLE 시험도 통과했다. Windows에서 CMD를 더블클릭하는 과정과 실제 키보드 시험은 미검증이다.
+
 ## P2 조명 유지 진단 빌드 · 2026-12-28
 
 - [조명 유지 시험](P2-HOLD.md)의 75초 대기 중에는 장치에 추가 요청을 보내지 않는다. 시험이 진행되는 동안에만 200ms 이내 간격으로 중단 신호를 확인하고, 5초 간격으로 제어 앱 경합을 점검한다. 안내 창은 경과 초가 바뀔 때만 갱신한다. 상주 프로세스의 부하를 측정하는 시험은 아니다.

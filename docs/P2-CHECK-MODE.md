@@ -2,7 +2,11 @@
 
 [첫 시험](https://github.com/beomeodev/glance/blob/master/docs/P2-HOLD.md)에서 사용자는 G1 파란색이 75초 끝까지 유지됐다고 확인했다. 마지막 조회에서 키보드는 이미 하드웨어 모드였다. 이번에는 같은 파란색을 한 번만 보내고 24초, 48초, 72초에 모드만 추가 조회한다. 비교 시험의 Windows 실기 결과는 아직 없다.
 
-## 한 번만 실행
+## 실행기 사용
+
+[Glance-Test.cmd](https://github.com/beomeodev/glance/releases/download/win-test-a34ec26/Glance-Test.cmd)를 한 번 받아 둔다. iCUE를 종료하고 더블클릭한다. 화면에 `Glance a34ec26 / check-mode`가 표시되는지 확인한다. [실행기 안내](WINDOWS-TEST.md)를 따랐다면 아래 PowerShell 명령을 다시 실행할 필요가 없다. 실행기의 지정 시험은 이후 달라질 수 있다.
+
+## 해당 버전의 ZIP으로 직접 실행
 
 1. 이전 시험 후 원래 프로필·조명, 문자 입력, 한영 전환이 모두 정상인 같은 키보드 한 대에서 진행한다. 작업을 저장하고 iCUE를 트레이에서 정상 종료한다. 다른 키보드 제어 앱이 있으면 중단한다. 서비스나 시작 설정은 바꾸지 않는다.
 2. 새 ZIP을 풀고 탐색기에 `glance.exe`와 `Glance-Recover.cmd`가 함께 보이게 둔다. 마우스와 USB 재연결 수단을 준비한다. 서명하지 않은 진단 빌드이므로 Windows 보안 정책이 차단하면 설정을 변경하지 않는다.
