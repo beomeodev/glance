@@ -1,8 +1,8 @@
 {
-  "build": "254b360",
-  "archive": "Glance-P3IME2-win-x64-254b360.zip",
-  "sha256": "683b4333ac982d41c52074bd266a06bed0e8cc5f91eff8e08bac0add508e29a0",
-  "exe": "01a46d0df5df8257722ac162896afa3afa858c83b4672ff151f11652da2ce5f3",
+  "build": "888ebee",
+  "archive": "Glance-P3TSF-win-x64-888ebee.zip",
+  "sha256": "5405ed4f9d5c5aa6b43dfbe2583e03c3bb8bc7dd4cf5e27b21ddf1c8c6dd530c",
+  "exe": "5874b1f5712460e6f01442719df6b0beebd90888716a338c9231142279ecaca8",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "ime-test"
 }
