@@ -1,8 +1,8 @@
 {
-  "build": "16db145",
-  "archive": "Glance-P4Bolt-win-x64-16db145.zip",
-  "sha256": "3060e54bea0bf4afd5ff4d2a48751e87e361683f2bee354e2f735bd8fe62e845",
-  "exe": "a7a196c3a3ad8a192d9a4879714c2f2dafac1d0871da373a180c58f088540180",
+  "build": "9d3574d",
+  "archive": "Glance-P4Bolt-win-x64-9d3574d.zip",
+  "sha256": "ea634a2440fe592a4d93945280a8053007a30d44515ec67ee61405feef3b3bb5",
+  "exe": "f03c004955d532e051aad548a567b5c31aa2e4cfbede7962558d7126a1850a50",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "bolt-test"
 }
