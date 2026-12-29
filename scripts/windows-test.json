@@ -1,8 +1,8 @@
 {
-  "build": "b26e4e5",
-  "archive": "Glance-P4A-win-x64-b26e4e5.zip",
-  "sha256": "a14f6bf9b27be40208ddd1efdfea5d9dc3e6453af147cf6ceffeb927a285c12d",
-  "exe": "0ea32c2e684fbb85c7a13234686aeb42ebbbabca0f20ba24c4ffd6e549be742a",
+  "build": "50d56c8",
+  "archive": "Glance-P4Discovery-win-x64-50d56c8.zip",
+  "sha256": "87b1cc96006bb787dd90de4865c7e7829145467291669f4432c4de0640829527",
+  "exe": "e1a0438940dab9f7a299d60c1bd4d5a2e63aedbba0179910eb63d20a8df75079",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "mx-test"
 }
