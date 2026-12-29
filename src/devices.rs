@@ -214,10 +214,19 @@ fn shared_system_and_null_container_ids_are_not_device_ids() {
 /// Optional MI/Col tags describe the topology only.
 #[cfg(any(windows, test))]
 pub(crate) fn k100_tags(ids: &[u16]) -> Option<(Option<u8>, Option<u8>)> {
+    hardware_tags(ids, r"HID\VID_1B1C", "PID_1B7C")
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn hardware_tags(
+    ids: &[u16],
+    vendor: &str,
+    product: &str,
+) -> Option<(Option<u8>, Option<u8>)> {
     for id in ids.split(|c| *c == 0).take_while(|s| !s.is_empty()) {
         let text = String::from_utf16_lossy(id).to_ascii_uppercase();
         let mut parts = text.split('&');
-        if parts.next() != Some(r"HID\VID_1B1C") || parts.next() != Some("PID_1B7C") {
+        if parts.next() != Some(vendor) || parts.next() != Some(product) {
             continue;
         }
         let tag = |name| {

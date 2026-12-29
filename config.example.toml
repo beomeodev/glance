@@ -8,7 +8,8 @@ error_log = true
 [devices]
 keyboard = "1B1C:1B7C"
 mouse = "MX Master 3S"
-transport = "bluetooth_le"
+# Logi Bolt USB 수신기는 logi_bolt, Bluetooth LE 직결은 bluetooth_le.
+transport = "logi_bolt"
 # 수동 시험과 복구 검증을 통과한 기기만 로컬에서 각각 활성화한다.
 enable_keyboard_control = false
 enable_mouse_control = false

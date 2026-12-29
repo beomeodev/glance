@@ -205,7 +205,10 @@ impl Config {
             ("devices.mouse", self.devices.mouse == "MX Master 3S"),
             (
                 "devices.transport",
-                self.devices.transport == "bluetooth_le",
+                matches!(
+                    self.devices.transport.as_str(),
+                    "logi_bolt" | "bluetooth_le"
+                ),
             ),
             ("lights.brightness_pct", lights.brightness_pct <= 100),
             (

@@ -7,6 +7,7 @@ const EXAMPLE: &str = include_str!("../config.example.toml");
 fn example_and_safe_defaults() {
     let config = Config::parse(EXAMPLE).unwrap();
     assert_eq!(config, Config::default());
+    assert_eq!(config.devices.transport, "logi_bolt");
     assert!(!config.devices.enable_keyboard_control && !config.devices.enable_mouse_control);
     assert!(config.ssh.host.is_empty() && !config.ssh.allow_co);
     assert_eq!(config.ssh.port, 22);
@@ -30,6 +31,15 @@ fn example_and_safe_defaults() {
 }
 
 #[test]
+fn existing_bluetooth_settings_keep_their_transport() {
+    let previous = EXAMPLE.replace("\"logi_bolt\"", "\"bluetooth_le\"");
+    let config = Config::parse(&previous).unwrap();
+    assert_eq!(config.devices.transport, "bluetooth_le");
+    let saved = toml::to_string_pretty(&config).unwrap();
+    assert_eq!(Config::parse(&saved), Ok(config));
+}
+
+#[test]
 fn rejects_invalid_settings_and_arbitrary_actions() {
     for bad in ["", "bad", "schema_version = 1", "[ssh]\nhost = 1"] {
         assert!(Config::parse(bad).is_err());
@@ -37,7 +47,7 @@ fn rejects_invalid_settings_and_arbitrary_actions() {
     for (key, value) in [
         ("schema_version = 1", "schema_version = 2"),
         ("1B1C:1B7C", "1B1C:1BC5"),
-        ("bluetooth_le", "receiver"),
+        ("\"logi_bolt\"", "\"receiver\""),
         ("MX Master 3S", "mouse"),
         ("brightness_pct = 80", "brightness_pct = 101"),
         ("unassigned_white_pct = 15", "unassigned_white_pct = -1"),
