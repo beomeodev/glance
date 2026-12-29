@@ -165,6 +165,58 @@ mod tests {
     }
 
     #[test]
+    fn windows_c548_snapshot_identifies_only_the_two_vendor_collections() {
+        // Windows 11, 16db145. Ready refers to metadata only, before any GET.
+        let rows = [
+            // MI, Col, page, usage, in/out bytes including the report ID.
+            (1, Some(1), 1, 2, 9, 0),
+            (1, Some(2), 0x0c, 1, 5, 0),
+            (1, Some(3), 1, 0x80, 2, 0),
+            (1, Some(4), 1, 0x13, 3, 0),
+            (3, None, 0x0d, 5, 29, 0),
+            (0, None, 1, 6, 9, 2),
+            (2, Some(1), 0xff00, 1, 7, 7),
+            (2, Some(2), 0xff00, 2, 20, 20),
+        ]
+        .map(
+            |(mi, col, page, usage, input_bytes, output_bytes)| Collection {
+                vid: 0x046d,
+                pid: 0xc548,
+                container: 1,
+                interface: Interface {
+                    mi: Some(mi),
+                    col,
+                    page,
+                    usage,
+                    input_bytes,
+                    output_bytes,
+                },
+            },
+        );
+        assert_eq!(inspect(&rows).status, Status::Ready);
+        assert!(rows[..6].iter().all(|r| Role::of(r.interface).is_none()));
+        assert_eq!(check(&rows[1..]), Status::MissingMouse);
+        assert_eq!(check(&rows[..7]), Status::MissingRole);
+
+        let mut untagged = rows;
+        untagged.reverse();
+        for row in &mut untagged {
+            row.interface.mi = None;
+            row.interface.col = None;
+        }
+        assert_eq!(check(&untagged), Status::Ready);
+        assert_eq!(Role::of(untagged[0].interface), Some(Role::Long));
+        assert_eq!(Role::of(untagged[1].interface), Some(Role::Short));
+
+        let mut changed = rows;
+        changed[6].interface.usage = 2;
+        assert_eq!(check(&changed), Status::DuplicateRole);
+        changed = rows;
+        changed[7].container = 2;
+        assert_eq!(check(&changed), Status::AmbiguousReceiver);
+    }
+
+    #[test]
     fn only_unique_matching_receiver_with_both_reports_is_ready() {
         let rows = sample();
         let report = inspect(&rows);
