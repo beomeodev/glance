@@ -1,8 +1,8 @@
 {
-  "build": "bc5aeaa",
-  "archive": "Glance-P3Indicator-win-x64-bc5aeaa.zip",
-  "sha256": "47959dee3af9dfeef3ac235d607c79d6b4bb3bd69ddb0cc3f0f8cbcc21612948",
-  "exe": "2d2237062618d62be5ca40444c0e53fa2faa497f967737573900a309798a9a26",
+  "build": "ac47640",
+  "archive": "Glance-P3Return-win-x64-ac47640.zip",
+  "sha256": "018cd141ac87ee8cf2c305f8b65c5de3070921d0d494ccc9b7a5a33b7ea6255e",
+  "exe": "ba89a7e7528f9deb2546dc099cea03e72bec040520337c6feef9ea76e735f7c0",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "ime-test"
 }
