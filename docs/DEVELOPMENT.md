@@ -143,3 +143,9 @@ cargo run --release --locked -- enumerate
 - P3 `69f96ed` 실기에서 사용자가 밝기와 색감을 모두 확인했다. 한영 시험의 최대 채널값 204를 유지한다. 이 실행의 종료 코드와 HID 응답 수는 미보고다.
 - `1986044`에서 [P4 A](P4-A.md)를 구현했다. K100과 SetupAPI의 열거 부분만 공유하고 대상 필터와 결과를 분리했다. BLE 근거, 한 컨테이너, 사용 페이지·ID와 길이를 확인한다. 기존 CMD는 K100 사전 검사를 유지한다. 직접 실행하는 `mx-enumerate`는 키보드 상태와 독립적이다. 두 경로 모두 마우스 제어 핸들을 열지 않는다.
 - macOS Rust 151건, fmt·Clippy, Node 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 12건과 기준선 모의 시험, MSVC 대상 check·Clippy, Windows x64 GNU LLVM Release·테스트 교차 링크 통과. 모의 마우스 6건은 BLE와 수신기 분리, 다중 후보, 보고서 길이, 출력 제한, 잔량 0~255 및 충돌을 검사한다. 실제 Windows에서 기기 식별, 잔량, HID++ 기능·버튼·충전은 미검증이다.
+
+## P4 A · Bluetooth 목록과 HID 대조 · 2026-12-29
+
+- `b26e4e5` 실기는 K100 사전 검사 통과 후 MX 검색에서 NotFound, HID 쓰기 시도 0건, 종료 코드 3이었다. 실제 마우스 PID, 배터리 잔량이나 충전 여부는 확인되지 않았다. 연결 해제 또는 기능 미지원으로 단정하지 않는다.
+- `31274cf`에서 [별도 BLE 목록과 숫자 속성 대조](MX-REVIEW.md#첫-실기-미발견-후-변경)를 구현했다. 이전에 버리던 다른 PID의 Logitech BLE 단서와 일부 조회 오류를 구분한다. 이번 시험도 보고서 송신과 버튼 변경은 없다.
+- macOS Rust 160건, fmt·Clippy, 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 12건 및 기준선 모의 시험, Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 통과. 새 모의 시험 9건은 문자열 형식 차이, BLE만 확인된 경우, 다른 PID, 캐시 분리, 일부 조회 실패 등을 다룬다. 다음은 [P4 A](P4-A.md) 실기에서 검색 단계별 결과를 확인한다.
