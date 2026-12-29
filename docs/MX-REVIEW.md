@@ -1,6 +1,8 @@
-# MX Master 3S 블루투스 호환성 검토
+# MX Master 3S 연결 방식과 호환성 검토
 
-**판정 — Windows 실기 시제품 구현을 권장한다.** 측면 두 버튼과 엄지 받침 버튼을 개별 제어할 선행 구현이 있다. 가로 휠은 기본 기능을 유지한다. 배터리 잔량과 충전 여부는 별도로 검증한다. 이 문서는 소스 검토 결과이며 사용자 마우스에 연결하거나 드라이버를 설치한 기록은 없다.
+**2026-12-29 연결 방식 정정** · 사용자가 Logi Bolt USB 수신기 사용을 확인했다. [Bolt 시험](P4-BOLT.md)에서 수신기와 연결된 마우스를 각각 식별한다. 아래 Bluetooth 직결 선행 사례의 지원 범위를 수신기 경유 연결에 그대로 적용하지 않는다.
+
+**최초 검토** · 측면 두 버튼과 엄지 받침 버튼을 개별 제어할 선행 구현이 있다. 가로 휠은 기본 기능을 유지한다. 배터리 잔량과 충전 여부는 별도로 검증한다.
 
 ## 1. 확인한 근거
 
@@ -44,7 +46,7 @@ ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmo
 
 ## 4. 배터리와 충전 판정
 
-- **측정값** — HID++ 0x1004의 백분율 지원 여부를 먼저 확인하고, 0x1000 또는 Windows의 [Bluetooth BatteryLevel](https://learn.microsoft.com/en-us/uwp/api/windows.devices.bluetooth.genericattributeprofile.gattcharacteristicuuids.batterylevel?view=winrt-28000)도 확인한다. 로지텍의 [Windows 설정 확인 방법](https://hub.sync.logitech.com/mx-master-3s/post/how-do-i-check-the-battery-level-on-my-mice-and-keyboard-WkcnD9dnohFqEyM)으로 교차 검증한다. 출처와 마지막 수신 시각을 내부 상태에 보관한다.
+- **측정값** — 마우스의 HID++ 0x1004 백분율 지원 여부를 먼저 확인하고 0x1000 지원 여부도 확인한다. Windows의 [Bluetooth BatteryLevel](https://learn.microsoft.com/en-us/uwp/api/windows.devices.bluetooth.genericattributeprofile.gattcharacteristicuuids.batterylevel?view=winrt-28000)과 로지텍의 [Windows 설정 확인 방법](https://hub.sync.logitech.com/mx-master-3s/post/how-do-i-check-the-battery-level-on-my-mice-and-keyboard-WkcnD9dnohFqEyM)은 Bluetooth 직결 때만 비교한다. 출처와 마지막 수신 시각을 내부 상태에 보관한다.
 - **0%와 미상** — [quietmouse의 배터리 해석](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/hidpp/src/features/battery.rs#L32-L99)은 일부 0값을 대략적 단계 또는 미상으로 바꾼다. 진짜 0%인지, 미지원 필드인지 구분한다. 전압·단계만 보고한 장치를 임의의 정밀한 백분율로 표시하지 않는다.
 - **충전 여부** — [Mouser의 파서](https://github.com/TomBadash/Mouser/blob/7bd6737d872beeb4d21249edbc8e32960e5b0806/core/hid_gesture.py#L2634-L2647)는 상태 3·4도 충전으로 묶지만 quietmouse는 0x1004의 3을 완충, 4를 오류로 분리한다. 이 차이 때문에 공급 전원 연결만으로 충전을 추정하지 않는다. 기능별 응답과 케이블 탈착·완충 시험으로 확인된 충전 중 상태만 초록 점멸에 쓴다. 충전을 판별하지 못하면 유효한 잔량만 표시한다.
 - **키패드** — 유효한 0~100%에서 십의 자리를 내림하고 상한을 9로 제한한다. 0은 빨강, 1~3은 주황, 4~6은 노랑, 7~9는 파랑이다. 나머지 숫자키는 소등한다. 충전 중에는 0~9 전체가 함께 초록색으로 점멸한다. 완충 시 단일 표시로 복귀한다. 그 외 숫자패드 키와 Num Lock 상태는 보존한다.
@@ -54,7 +56,7 @@ ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmo
 
 | 시험 | 통과 기준 |
 |---|---|
-| Logi Options+ 종료, 블루투스 직접 연결 | 기기 식별과 버튼별 지원 정보 확인. 다른 마우스나 터치패드 입력은 유지 |
+| Logi Options+ 종료, Logi Bolt 수신기 연결 | 수신기와 연결된 MX Master 3S를 각각 식별하고 버튼별 지원 정보를 확인. 다른 마우스나 터치패드 입력은 유지 |
 | 브라우저에서 앞·뒤 클릭, 엄지 두 번 | 브라우저 이동 없이 볼륨만 한 단계씩 변동. 바탕화면 표시 후 창 복귀 |
 | 스프레드시트에서 가로 휠 | 양방향 가로 스크롤이 기존과 동일. 세로 휠, 포인터, 가운데 클릭, 모드 버튼도 기존 동작 유지 |
 | 볼륨 경계·길게 누르기·출력 장치 교체 | 표의 전이대로 동작. 해제·절전·연결 해제·장치 변경 뒤 잔류 반복 0회 |
@@ -77,3 +79,9 @@ ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmo
 - [SetupDiGetClassDevsW](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdigetclassdevsw)와 [SetupDiEnumDeviceInfo](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdienumdeviceinfo)로 현재 BTHLE·BTHLEDEVICE 목록을 각각 읽는다. [ContainerId](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-containerid)가 같은 유효한 노드에서만 제품명과 캐시를 취합한다. 둘 중 한 목록이 실패하면 나머지 단서를 보존하고 판정을 보류한다.
 - 각 HID의 [인터페이스 속성](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdigetdeviceinterfacepropertyw)에서 [Windows SDK에 정의된 숫자 속성](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/hidclass.h#L41-L74) 네 가지를 독립적으로 확인한다. VID·PID·사용 페이지·사용 ID의 형식과 크기를 검사한다. 읽지 못한 값은 미상으로 둔다.
 - 1812 서비스 또는 같은 장치의 BLE 근거가 있는 후보를 대상으로 접근 권한 0인 핸들의 [실제 VID·PID](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_getattributes)와 사용 정보를 대조한다. B034 이외의 Logitech 후보는 제품 번호와 숫자 속성을 진단용으로만 표시한다. 실제 마우스 통신을 허가하는 결과는 없다. 이름·주소·경로·컨테이너 원문은 출력하지 않는다.
+
+## 7. Logi Bolt 수신기 확인
+
+`50d56c8` 실기에서 Logitech HID 9개가 관측됐고 BLE 연결 단서와 B034 식별자는 각각 0건이었다. 이때 나온 `046D:C548`은 수신기 번호다. BLE 미발견으로 마우스가 꺼져 있다거나 배터리 조회를 지원하지 않는다고 판단할 수 없다.
+
+현재 연결을 유지한 채 [Bolt 시험](P4-BOLT.md)으로 진행한다. 메타데이터 열거에는 송신이 없고, 별도로 허용한 GET 요청은 HID 보고서를 보낸다. 이 단계에서는 페어링·버튼·휠 설정을 바꾸지 않는다.

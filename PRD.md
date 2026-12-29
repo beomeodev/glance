@@ -2,6 +2,8 @@
 
 2026-12-27 · 기획 확정본 · 개발 전
 
+2026-12-29 · [마우스 연결 방식 정정](docs/P4-BOLT.md)
+
 ## 목표
 
 Windows PC에서 글자를 입력하기 전에 키보드만 보고 세벌식 한글과 영문 상태를 구분한다. 같은 장치에서 PC 사용률, 맥미니의 SSH 접속 가능 여부와 마우스 잔량을 확인한다. 마우스와 키보드 설정은 하나의 앱에서 관리한다. 새 매크로를 외워야 하는 부담을 줄이기 위해 일반과 Windows Terminal 두 환경만 구분한다.
@@ -12,7 +14,7 @@ Windows PC에서 글자를 입력하기 전에 키보드만 보고 세벌식 한
 | --- | --- |
 | 운영 | Windows 데스크톱, 일반 사용자 세션. 첫 기준은 Windows 11 x64로 제안한다. macOS는 개발·모의 테스트용이다. |
 | 키보드 | Corsair K100 RGB OPX, USB VID 1B1C / PID 1B7C. PnP 열거로 확인했다. 펌웨어, 실제 키별 주소 및 제어 동작은 미검증이다. |
-| 마우스 | Logitech MX Master 3S, 같은 Windows PC에 Bluetooth LE 직접 연결. 실제 PID·충전 보고·버튼별 기능을 확인해야 한다. |
+| 마우스 | Logitech MX Master 3S, 같은 Windows PC에 Logi Bolt USB 수신기로 연결. 최초 기획은 Bluetooth LE 직결을 가정했다. 수신기 `046D:C548`에 연결된 마우스의 모델·충전 보고·버튼별 기능은 별도 확인한다. |
 | 상주 방식 | 트레이에 하나의 프로세스. iCUE와 Logi Options+ 없이 일상 동작한다. 설정 창은 닫으면 해제한다. |
 | 개발 방식 | Rust, 로컬 TOML, 네이티브 Windows UI를 우선 검토한다. 이는 구현 제안이며 HTML은 동작 확인용이다. |
 

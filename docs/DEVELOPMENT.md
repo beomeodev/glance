@@ -149,3 +149,11 @@ cargo run --release --locked -- enumerate
 - `b26e4e5` 실기는 K100 사전 검사 통과 후 MX 검색에서 NotFound, HID 쓰기 시도 0건, 종료 코드 3이었다. 실제 마우스 PID, 배터리 잔량이나 충전 여부는 확인되지 않았다. 연결 해제 또는 기능 미지원으로 단정하지 않는다.
 - `31274cf`에서 [별도 BLE 목록과 숫자 속성 대조](MX-REVIEW.md#첫-실기-미발견-후-변경)를 구현했다. 이전에 버리던 다른 PID의 Logitech BLE 단서와 일부 조회 오류를 구분한다. 이번 시험도 보고서 송신과 버튼 변경은 없다.
 - macOS Rust 160건, fmt·Clippy, 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 12건 및 기준선 모의 시험, Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 통과. 새 모의 시험 9건은 문자열 형식 차이, BLE만 확인된 경우, 다른 PID, 캐시 분리, 일부 조회 실패 등을 다룬다. 다음은 [P4 A](P4-A.md) 실기에서 검색 단계별 결과를 확인한다.
+
+## P4 · Logi Bolt 수신기 연결 확인 · 2026-12-29
+
+- `50d56c8` 실기에서 HID 21개 중 Logitech 9개, BLE·FF43·B034 식별자 각각 0개, Logitech PID C548을 관측했다. BLE 결과는 NotFound, HID 쓰기 시도는 0건, 종료 코드는 3이었다. 사용자가 USB 수신기 사용을 확인했다.
+- 새 설정의 `devices.transport`는 `logi_bolt`다. 기존 `bluetooth_le` 설정도 그대로 읽고 저장한다. 장치 제어는 둘 다 기본으로 꺼져 있다. macOS에서 설정 6건과 제어 앱 충돌 판정 5건을 통과했다.
+- 다음 실기는 [Bolt 수신기 열거와 조회](P4-BOLT.md)다. 수신기 번호만으로 마우스 식별, 잔량·충전 또는 버튼 지원을 확정하지 않는다.
+- `d2b5ff3`에서 수신기별 용도·길이 검사와 등록 기록 판정을, `9719095`에서 두 번의 확인과 Windows 독점 조회를 추가했다. 실제 수신기에서 응답을 받기 전까지 자동 제어는 하지 않는다.
+- macOS Rust 173건, fmt·Clippy, 데모, 격리 ZLE, Release 모의 실행, PowerShell 실행기 13건 및 기준선 모의 12건 통과. Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 통과. Windows에서의 프로세스 검사, 두 HID 응답 경로와 장치 동작은 미검증이다.

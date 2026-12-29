@@ -2,7 +2,7 @@
 
 **키보드를 내려다보면 입력 언어, PC 부하, 마우스 잔량과 원격 접속 상태를 알 수 있다.**
 
-Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Logitech MX Master 3S를 함께 관리하는 경량 도구. 세벌식으로 입력할 때는 숫자열까지 파란색, 영어로 입력할 때는 알파벳과 스페이스바만 주황색으로 표시한다.
+Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Logi Bolt USB 수신기로 연결한 Logitech MX Master 3S를 함께 관리하는 경량 도구. 세벌식으로 입력할 때는 숫자열까지 파란색, 영어로 입력할 때는 알파벳과 스페이스바만 주황색으로 표시한다.
 
 > P0·P1의 Rust 코어와 모의 CLI를 구현했다. 사용자의 [Windows 시험](docs/P2-A.md#1b7c-첫-windows-관측)에서 모의 실행과 K100 1B7C 한 대의 읽기 전용 열거 결과를 확인했다. 제조사 앱 4개 프로세스의 [첫 기준선](docs/PLAN.md#결과-기록-양식)을 기록했다. Glance 상주 앱과 리소스 실측, 실제 장치 제어 검증은 남아 있다. 실제 환경에서 검증을 마칠 때까지 제조사 앱은 제거하지 않는다.
 
@@ -12,7 +12,7 @@ Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Bluetooth로 연결한 Lo
 
 [Glance-Test.cmd 받기](https://github.com/beomeodev/glance/releases/download/win-test-a34ec26/Glance-Test.cmd) · [시험 방법과 복구](docs/WINDOWS-TEST.md)
 
-처음 한 번만 CMD를 받아 둔다. 이후에는 iCUE를 정상 종료하고 같은 파일을 더블클릭한다. 실행기가 지정된 시험 빌드를 받아 검증하고 사전 검사를 실행한다. 키보드 제어 전 확인창을 유지한다. 서명되지 않은 Windows 11 x64 개발용 시험이다.
+처음 한 번만 CMD를 받아 둔다. 이후에는 iCUE를 정상 종료하고 같은 파일을 더블클릭한다. 실행기가 지정된 시험 빌드를 받아 검증하고 키보드 사전 검사를 실행한다. [Bolt 수신기 조회](docs/P4-BOLT.md) 때도 이 검사를 거치며 Logi Options+도 종료해 둔다. 서명되지 않은 Windows 11 x64 개발용 시험이다.
 
 ## 개발과 검증
 
@@ -50,7 +50,9 @@ cargo run --release --locked -- enumerate
 
 [P3 한영 조명 시험](docs/P3-IME.md)에서 날개셋 세벌식의 영문 → 한글 → 영문 조명 전환과 하드웨어 모드 복귀를 확인했다. Glance 시험 입력칸에서 두 상태만 전환하는 경우에 한정한 결과다. RGB 채널 최댓값을 204로 높인 시험에서 밝기와 색감도 확인했다. 다른 앱의 입력 상태 감지는 미검증이다.
 
-[P4 A 마우스 정보 확인](docs/P4-A.md)은 MX Master 3S Bluetooth 직결 후보의 HID 정보와 Windows 배터리 캐시를 한 번 읽는다. 마우스에 보고서를 보내지 않는다. 첫 실기 시험에서 검색 조건을 만족하는 후보가 없었다. 이번 빌드는 Bluetooth 목록과 HID 숫자 속성을 대조한다. 실제 기기 판정과 버튼·충전 지원 검증은 남아 있다.
+[P4 A 마우스 정보 확인](docs/P4-A.md)에서 Bluetooth 직결 후보는 없었고 Logitech `046D:C548`이 관측됐다. 사용자가 USB 수신기 연결을 확인했다. 이 번호로는 수신기에 연결된 마우스 모델까지 알 수 없다.
+
+[P4 Bolt 시험](docs/P4-BOLT.md)은 수신기 메타데이터를 먼저 확인한다. `bolt-enumerate`는 HID 보고서를 보내지 않는다. 실행기의 `bolt-test --confirm-1b7c`는 확인창에서 허용한 경우에만 조회 요청을 보낸다. 페어링과 버튼 설정은 변경하지 않는다. 실기에서 마우스 식별과 잔량·충전·버튼 검증은 남아 있다.
 
 ## 미리보기
 
@@ -70,7 +72,7 @@ cargo run --release --locked -- enumerate
 | 문서 | 확인할 내용 |
 | --- | --- |
 | [K100 코드 검토](docs/K100-REVIEW.md) | 제품별 검증 범위, 키와 LED 주소, 다이얼, 복구 |
-| [MX Master 3S 코드 검토](docs/MX-REVIEW.md) | Bluetooth HID++, 버튼과 충전 신호, 라이선스 |
+| [MX Master 3S 코드 검토](docs/MX-REVIEW.md) | Bolt 수신기와 Bluetooth 직결, HID++ 버튼과 충전 신호, 라이선스 |
 | [Windows 연동 검토](docs/WINDOWS-INTEGRATION.md) | 한영·잠금 상태, 성능 카운터, 볼륨, SSH 오입력 방지 |
 | [설정 예시](config.example.toml) | 초기 기본값과 로컬에서 정할 항목 |
 | [Codex 인수인계](docs/CODEX-START.md) | 맥미니에서 시작하는 첫 구현 작업과 Windows 검증 경계 |
