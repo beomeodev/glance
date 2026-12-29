@@ -63,3 +63,9 @@ ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmo
 
 **보류 기준** — 실물에서 측면 버튼의 개별 제어를 지원하지 않거나 기본 앞뒤 동작까지 발생하면 해당 기능은 미통과로 남긴다. 전역 훅으로 다른 마우스까지 바꾸는 대체는 자동 활성화하지 않는다.
 
+
+## 6. P4 A 읽기 전용 구현
+
+[첫 마우스 시험](P4-A.md)은 BLE 직결 후보만 대상으로 한다. 모델 목록의 두 PID는 연결 방식이 다를 수 있다. [OpenLogi의 모델 ID 비교](https://openlogi.org/hidpp/model-ids)에 따라 B034만 BLE 후보로 두고 수신기 경유로 알려진 B043을 제외했다. [Windows 공개 장치 ID 예](https://treexy.com/products/driver-fusion/database/human-interface-devices/logitech/download-assistant/)에서 확인한 1812 HID 서비스와 VID/PID 조합 또는 일반 VID/PID와 동일 컨테이너의 BLE 상위 노드가 필요하다. [SetupAPI 열거](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/finding-and-opening-a-hid-collection) 후 접근 권한 0인 핸들에서 VID/PID를 다시 검사한다. [quietmouse의 긴 보고서 길이](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/hidpp/src/report.rs#L11-L20)를 [HIDP_CAPS 최대 길이](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)와 비교한다. 실물에서 다른 값이 나와도 그것만으로 미지원 판정을 내리지 않는다.
+
+[Configuration Manager 부모 조회](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_parent)와 [속성 읽기](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_devnode_propertyw)로 HID 노드부터 최대 네 단계 위까지 확인한다. 컨테이너가 다르거나 확인되지 않으면 멈춘다. BTHLE 또는 BTHLEDEVICE 노드에서만 제품명 일치 여부와 1바이트 잔량 후보를 읽는다. [BatteryDeck의 Windows 속성 표](https://github.com/nmkha16/battery-deck/blob/fab0eb02b06f2a10e2bdcee197770c3b8784eb4d/README.md#L286-L296)에서 참고한 잔량 속성은 비공식이며, 값이 충돌하거나 범위를 벗어나면 미확인이다. [BatteryDeck 라이선스](https://github.com/nmkha16/battery-deck/blob/fab0eb02b06f2a10e2bdcee197770c3b8784eb4d/LICENSE)는 GPL-3.0이다. 속성 정보만 참고해 구현했고 외부 코드나 패키지를 추가하지 않았다.
