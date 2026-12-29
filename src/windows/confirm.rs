@@ -170,3 +170,37 @@ pub fn recovery_warning() {
         );
     }
 }
+
+pub fn confirm_bolt() -> bool {
+    // SAFETY: static, terminated strings. No devices are held at either prompt.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "MX Master 3S를 평소 쓰는 Logi Bolt 수신기에 그대로 연결해 두세요.\r\n\r\n\
+                Windows에 보이는 수신기 정보를 한 번 확인합니다.\r\n\
+                수신기에 직접 조회하기 전에는 따로 동의를 받습니다.\r\n\
+                키나 버튼을 시험하거나 복구 파일을 실행할 필요가 없습니다.\r\n\r\n\
+                수신기 정보를 확인할까요?"
+            ),
+            w!("Glance · Logi Bolt 수신기 확인"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
+pub(super) fn confirm_bolt_get() -> bool {
+    // SAFETY: static, NUL-terminated UTF-16. Failure or No means zero requests.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("Logi Bolt 수신기(C548) 한 대를 찾았습니다.\r\n\r\n\
+                수신기에 최대 6회 조회 요청을 보내 등록된 마우스 후보의 제품 번호를 확인합니다.\r\n\
+                일련번호와 응답 원문은 출력하거나 저장하지 않습니다.\r\n\
+                페어링, 버튼 동작, 음량과 키보드 조명은 변경하지 않습니다.\r\n\r\n\
+                Logi Options+를 종료한 상태에서 등록 정보를 조회할까요?"),
+            w!("Glance · Logi Bolt 등록 정보 조회"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

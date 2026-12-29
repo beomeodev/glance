@@ -1,4 +1,7 @@
-use glance::{conflict::classify, properties::Clearance};
+use glance::{
+    conflict::{classify, classify_bolt},
+    properties::Clearance,
+};
 
 fn image(name: &str) -> Vec<u16> {
     name.encode_utf16().chain([0]).collect()
@@ -46,11 +49,52 @@ fn no_substring_or_unrelated_mouse_matches() {
 }
 
 #[test]
+fn mouse_controllers_block_only_bolt() {
+    for name in [
+        "LogiOptionsPlus.exe",
+        "logioptionsplus_agent.exe",
+        "LOGIOPTIONSPLUS_APP",
+        "logioptionsplus_appbroker.EXE",
+        "LogiOptions.exe",
+        "LogiOptionsMgr.exe",
+        "Solaar.exe",
+        "logiops",
+        "logid",
+        "quietmouse.exe",
+        "Mouser.exe",
+    ] {
+        assert_eq!(classify_bolt(&image(name)), Clearance::Conflict, "{name}");
+        assert_eq!(classify(&image(name)), Clearance::Clear, "{name}");
+    }
+}
+
+#[test]
+fn bolt_ignores_updater_keyboard_and_partial_names() {
+    for name in [
+        "logioptionsplus_updater.exe",
+        "iCUE.exe",
+        "OpenRGB.exe",
+        "glance.exe",
+        "notmouser.exe",
+        "logioptionsplus_agent.exe.bak",
+        "메모장.exe",
+        "[System Process]",
+    ] {
+        assert_eq!(classify_bolt(&image(name)), Clearance::Clear, "{name}");
+    }
+    let mut reused = image("logioptionsplus_updater.exe");
+    reused.extend(image("logioptionsplus_agent.exe"));
+    assert_eq!(classify_bolt(&reused), Clearance::Clear);
+}
+
+#[test]
 fn missing_or_unusable_image_is_never_clear() {
-    assert_eq!(classify(&[]), Clearance::Unknown);
-    assert_eq!(classify(&[0xd800, 0]), Clearance::Unknown);
-    assert_eq!(classify(&[65; 260]), Clearance::Unknown);
-    for name in ["", " ", r"C:\test\icue.exe", "dir/agent.exe"] {
-        assert_eq!(classify(&image(name)), Clearance::Unknown);
+    for check in [classify, classify_bolt] {
+        assert_eq!(check(&[]), Clearance::Unknown);
+        assert_eq!(check(&[0xd800, 0]), Clearance::Unknown);
+        assert_eq!(check(&[65; 260]), Clearance::Unknown);
+        for name in ["", " ", r"C:\test\icue.exe", "dir/agent.exe"] {
+            assert_eq!(check(&image(name)), Clearance::Unknown);
+        }
     }
 }

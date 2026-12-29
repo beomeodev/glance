@@ -1,5 +1,8 @@
 //! One read-only process snapshot per check. No process handles or raw results.
-use crate::{conflict::classify, properties::Clearance};
+use crate::{
+    conflict::{classify, classify_bolt},
+    properties::Clearance,
+};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::{
     Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},
@@ -10,6 +13,14 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn scan() -> Clearance {
+    scan_with(classify)
+}
+
+pub(super) fn scan_bolt() -> Clearance {
+    scan_with(classify_bolt)
+}
+
+fn scan_with(check: fn(&[u16]) -> Clearance) -> Clearance {
     // SAFETY: TH32CS_SNAPPROCESS ignores the process ID. Transfer ownership of
     // the successful snapshot to a single CloseHandle guard on all paths.
     let snapshot = unsafe {
@@ -28,7 +39,7 @@ pub(super) fn scan() -> Clearance {
         return Clearance::Unknown;
     }
     loop {
-        let status = classify(&entry.szExeFile);
+        let status = check(&entry.szExeFile);
         if status != Clearance::Clear {
             return status;
         }

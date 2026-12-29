@@ -1,6 +1,7 @@
-//! Windows 11 K100 and BLE mouse diagnostics. Only explicit diagnostic commands can open a
+//! Windows 11 K100, Bolt receiver and BLE mouse diagnostics. Only explicit diagnostic commands can open a
 //! report handle. P2 A, P4 A and preflight read metadata only.
 
+mod bolt_probe;
 mod confirm;
 mod conflict;
 mod console;
@@ -12,7 +13,8 @@ mod io;
 mod mx_cache;
 mod query;
 mod tsf;
-pub use confirm::confirm_mx;
+pub use bolt_probe::{BoltError, BoltSnapshot, enumerate_bolt};
+pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{
     ProbeError, event_trial, hold_trial, ime_trial, light_trial, mode_trial, preflight, properties,
@@ -88,6 +90,15 @@ pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
     Ok(snapshot(None)?.collections)
 }
 
+fn lookup_stage(err: LookupError) -> (Stage, u32) {
+    match err {
+        LookupError::ChangedContainer => (Stage::ChangedContainer, ERROR_INVALID_DATA),
+        LookupError::Open(code) => (Stage::OpenMetadata, code),
+        LookupError::Read(code) => (Stage::Capabilities, code),
+        LookupError::ReadHeld(code) => (Stage::HeldCapabilities, code),
+    }
+}
+
 fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage, u32)> {
     let mut containers = BTreeMap::new();
     let mut snapshot = Snapshot::default();
@@ -105,12 +116,7 @@ fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage,
         };
         let caps = endpoint
             .inspect(held, open_metadata, capabilities)
-            .map_err(|err| match err {
-                LookupError::ChangedContainer => (Stage::ChangedContainer, ERROR_INVALID_DATA),
-                LookupError::Open(code) => (Stage::OpenMetadata, code),
-                LookupError::Read(code) => (Stage::Capabilities, code),
-                LookupError::ReadHeld(code) => (Stage::HeldCapabilities, code),
-            })?;
+            .map_err(lookup_stage)?;
         match (caps.UsagePage, caps.Usage) {
             (0xff42, 1) => snapshot.commands.push(endpoint),
             (0xff42, 2) => snapshot.inputs.push(endpoint),

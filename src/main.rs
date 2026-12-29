@@ -25,6 +25,12 @@ fn main() -> ExitCode {
         (Some("mx-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             mx_scan(true)
         }
+        (Some("bolt-enumerate"), None) => bolt_scan(false),
+        // The K100 flag is only launcher syntax. Reading the pairing table
+        // requires a separate, receiver-specific, default-No Windows dialog.
+        (Some("bolt-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            bolt_scan(true)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -55,7 +61,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -76,6 +82,9 @@ use windows_only as event_test;
 use windows_only as ime_test;
 #[cfg(not(windows))]
 use windows_only as recover;
+
+#[cfg(not(windows))]
+use mx_scan as bolt_scan;
 
 #[cfg(not(windows))]
 fn mx_scan(_: bool) -> ExitCode {
@@ -129,6 +138,64 @@ fn mx_scan(prompt: bool) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(windows)]
+fn bolt_scan(prompt: bool) -> ExitCode {
+    use glance::{bolt_device::Status, windows};
+    println!("P4 Bolt | Logi Bolt USB | receiver metadata | no button changes");
+    if prompt && !windows::confirm_bolt() {
+        return bolt_error(windows::BoltError::Cancelled);
+    }
+    let view = match windows::enumerate_bolt() {
+        Ok(view) => view,
+        Err(error) => return bolt_error(error),
+    };
+    println!("{}", view.report());
+    if !prompt || view.report().status != Status::Ready {
+        if !check_attempts(windows::report_write_attempts(), 0) {
+            return ExitCode::FAILURE;
+        }
+        println!("No receiver requests. Mouse identity unverified.");
+        return if view.report().status == Status::Ready {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(3)
+        };
+    }
+    match view.query() {
+        Ok(summary) => {
+            if !check_attempts(windows::report_write_attempts(), summary.requests()) {
+                return ExitCode::FAILURE;
+            }
+            println!("{summary}");
+            println!("Pairing records only. Live connection, battery and buttons unverified.");
+            if summary.candidate() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => bolt_error(error),
+    }
+}
+
+#[cfg(windows)]
+fn bolt_error(error: glance::windows::BoltError) -> ExitCode {
+    use glance::windows::{BoltError, report_write_attempts};
+    println!("Glance HID write attempts={}", report_write_attempts());
+    let cause = match error {
+        BoltError::Partial(partial, cause) => {
+            println!("{partial}");
+            *cause
+        }
+        error => error,
+    };
+    eprintln!("Bolt stopped: {cause:?}");
+    if matches!(cause, BoltError::Controller(_)) {
+        eprintln!("Check Logi Options+ and other mouse controllers. Do not stop services.");
+    }
+    ExitCode::FAILURE
 }
 
 #[cfg(windows)]

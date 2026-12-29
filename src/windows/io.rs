@@ -1,5 +1,8 @@
 //! Serialized requests on an exclusively opened, overlapped HID command handle.
 
+mod receiver;
+pub(super) use receiver::receiver_get;
+
 use std::fmt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
@@ -169,19 +172,23 @@ fn wait<T>(rx: Receiver<Result<T, Error>>, phase: Phase, deadline: Instant) -> R
     })?
 }
 
-fn transfer(
-    device: &OwnedHandle,
-    phase: Phase,
-    packet: &mut Report,
-    deadline: Instant,
-) -> Result<(), Error> {
+fn event(phase: Phase) -> Result<OwnedHandle, Error> {
     // SAFETY: an unnamed manual-reset event, initially nonsignaled, owned by
     // this one transfer. OwnedHandle closes it only after completion.
     let event = unsafe { CreateEventW(null(), 1, 0, null()) };
     if event.is_null() {
         return Err(Error::System(phase, unsafe { GetLastError() }));
     }
-    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    Ok(unsafe { OwnedHandle::from_raw_handle(event) })
+}
+
+fn transfer(
+    device: &OwnedHandle,
+    phase: Phase,
+    packet: &mut [u8],
+    deadline: Instant,
+) -> Result<(), Error> {
+    let event = event(phase)?;
     let mut state = OVERLAPPED {
         hEvent: event.as_raw_handle(),
         ..Default::default()
