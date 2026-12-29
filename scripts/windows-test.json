@@ -1,8 +1,8 @@
 {
-  "build": "ac47640",
-  "archive": "Glance-P3Return-win-x64-ac47640.zip",
-  "sha256": "018cd141ac87ee8cf2c305f8b65c5de3070921d0d494ccc9b7a5a33b7ea6255e",
-  "exe": "ba89a7e7528f9deb2546dc099cea03e72bec040520337c6feef9ea76e735f7c0",
+  "build": "69f96ed",
+  "archive": "Glance-P3Bright-win-x64-69f96ed.zip",
+  "sha256": "03294d05aee3e282920fcdf441c0f261299aff4ab28006a4599a0257434a4557",
+  "exe": "6cad879fb359ded6f2d3c6d34f4f1baab84fbe3c262305eaa6ac8e1e917411e5",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "ime-test"
 }
