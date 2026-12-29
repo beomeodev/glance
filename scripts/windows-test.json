@@ -1,8 +1,8 @@
 {
-  "build": "50d56c8",
-  "archive": "Glance-P4Discovery-win-x64-50d56c8.zip",
-  "sha256": "87b1cc96006bb787dd90de4865c7e7829145467291669f4432c4de0640829527",
-  "exe": "e1a0438940dab9f7a299d60c1bd4d5a2e63aedbba0179910eb63d20a8df75079",
+  "build": "16db145",
+  "archive": "Glance-P4Bolt-win-x64-16db145.zip",
+  "sha256": "3060e54bea0bf4afd5ff4d2a48751e87e361683f2bee354e2f735bd8fe62e845",
+  "exe": "a7a196c3a3ad8a192d9a4879714c2f2dafac1d0871da373a180c58f088540180",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "mx-test"
+  "test": "bolt-test"
 }
