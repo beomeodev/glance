@@ -16,6 +16,8 @@ pub mod lights;
 pub mod metrics;
 pub mod mocks;
 pub mod mode;
+#[cfg(any(windows, test))]
+pub mod mx;
 pub mod output;
 pub mod probe;
 pub mod properties;

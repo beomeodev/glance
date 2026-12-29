@@ -1,5 +1,5 @@
-//! Windows 11 K100 diagnostics. Only explicit diagnostic commands can open a
-//! report handle. P2 A and preflight read metadata only.
+//! Windows 11 K100 and BLE mouse diagnostics. Only explicit diagnostic commands can open a
+//! report handle. P2 A, P4 A and preflight read metadata only.
 
 mod confirm;
 mod conflict;
@@ -9,8 +9,10 @@ mod events;
 mod ime_guide;
 mod ime_icon;
 mod io;
+mod mx_cache;
 mod query;
 mod tsf;
+pub use confirm::confirm_mx;
 pub use io::report_write_attempts;
 pub use query::{
     ProbeError, event_trial, hold_trial, ime_trial, light_trial, mode_trial, preflight, properties,
@@ -19,6 +21,7 @@ pub use query::{
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};
 use crate::endpoint::{Endpoint, LookupError};
+use crate::mx;
 use std::collections::BTreeMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
@@ -84,61 +87,16 @@ pub fn enumerate() -> Result<Vec<Collection>, (Stage, u32)> {
 }
 
 fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage, u32)> {
-    // SAFETY: local present HID devices only, no enumerator or owner window.
-    let set = unsafe {
-        SetupDiGetClassDevsW(
-            &GUID_DEVINTERFACE_HID,
-            null(),
-            null_mut(),
-            DIGCF_DEVICEINTERFACE | DIGCF_PRESENT,
-        )
-    };
-    if set == INVALID_HANDLE_VALUE as isize {
-        return Err((Stage::DeviceList, unsafe { GetLastError() }));
-    }
-    let set = DeviceSet(set);
     let mut containers = BTreeMap::new();
     let mut snapshot = Snapshot::default();
-    for index in 0.. {
-        let mut item = SP_DEVICE_INTERFACE_DATA {
-            cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-            ..Default::default()
+    visit_hid(|ids, entry| {
+        let Some((mi, col)) = k100_tags(ids) else {
+            return Ok(());
         };
-        // SAFETY: live set, matching class and initialized output structure.
-        if unsafe {
-            SetupDiEnumDeviceInterfaces(set.0, null(), &GUID_DEVINTERFACE_HID, index, &mut item)
-        } == 0
-        {
-            return match unsafe { GetLastError() } {
-                ERROR_NO_MORE_ITEMS => Ok(snapshot),
-                error => Err((Stage::Interface, error)),
-            };
-        }
-        let mut info = SP_DEVINFO_DATA {
-            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
-            ..Default::default()
-        };
-        let mut bytes = 0;
-        // SAFETY: documented sizing call fills the devnode even on
-        // ERROR_INSUFFICIENT_BUFFER. Both outputs remain in this iteration.
-        let ok = unsafe {
-            SetupDiGetDeviceInterfaceDetailW(set.0, &item, null_mut(), 0, &mut bytes, &mut info)
-        };
-        if ok != 0 {
-            return Err((Stage::DetailSize, ERROR_INVALID_DATA));
-        }
-        let error = unsafe { GetLastError() };
-        if error != ERROR_INSUFFICIENT_BUFFER {
-            return Err((Stage::DetailSize, error));
-        }
-        let ids = hardware_ids(&set, &info).map_err(|code| (Stage::HardwareIds, code))?;
-        let Some((mi, col)) = k100_tags(&ids) else {
-            continue;
-        };
-        let guid = container_id(&set, &info).map_err(|code| (Stage::Container, code))?;
+        let guid = entry.container()?;
         let next = containers.len() + 1;
         let container = *containers.entry(guid).or_insert(next);
-        let path = device_path(&set, &item, bytes).map_err(|code| (Stage::DevicePath, code))?;
+        let path = entry.path()?;
         let endpoint = Endpoint {
             path,
             container: guid,
@@ -169,6 +127,118 @@ fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage,
                 output_bytes: caps.OutputReportByteLength,
             },
         });
+        Ok(())
+    })?;
+    Ok(snapshot)
+}
+
+/// The mouse scan has no path to a report reader, writer or control handle.
+/// The keyboard launcher's compatibility flag grants no mouse permissions.
+pub fn enumerate_mx() -> Result<mx::Report, (Stage, u32)> {
+    let mut observations = Vec::new();
+    visit_hid(|ids, entry| {
+        let Some(identity) = mx::identity(ids) else {
+            return Ok(());
+        };
+        let container = entry.container()?;
+        let evidence = mx_cache::observe(entry.info.DevInst, container);
+        if !identity.ble(evidence.ble) {
+            return Ok(());
+        }
+        let handle = open_metadata(&entry.path()?).map_err(|code| (Stage::OpenMetadata, code))?;
+        let caps = capabilities_for(&handle, (mx::LOGITECH, mx::MX_3S_BLE))
+            .map_err(|code| (Stage::Capabilities, code))?;
+        observations.push(mx::Observation {
+            container,
+            descriptor: mx::Descriptor {
+                page: caps.UsagePage,
+                usage: caps.Usage,
+                input: caps.InputReportByteLength,
+                output: caps.OutputReportByteLength,
+                feature: caps.FeatureReportByteLength,
+            },
+            evidence,
+        });
+        Ok(())
+    })?;
+    Ok(mx::inspect(&observations))
+}
+
+struct HidEntry<'a> {
+    set: &'a DeviceSet,
+    item: &'a SP_DEVICE_INTERFACE_DATA,
+    info: &'a SP_DEVINFO_DATA,
+    bytes: u32,
+}
+
+impl HidEntry<'_> {
+    fn container(&self) -> Result<u128, (Stage, u32)> {
+        container_id(self.set, self.info).map_err(|code| (Stage::Container, code))
+    }
+
+    fn path(&self) -> Result<Vec<u16>, (Stage, u32)> {
+        device_path(self.set, self.item, self.bytes).map_err(|code| (Stage::DevicePath, code))
+    }
+}
+
+fn visit_hid(
+    mut visit: impl FnMut(&[u16], HidEntry<'_>) -> Result<(), (Stage, u32)>,
+) -> Result<(), (Stage, u32)> {
+    // SAFETY: local present HID devices only, no enumerator or owner window.
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            &GUID_DEVINTERFACE_HID,
+            null(),
+            null_mut(),
+            DIGCF_DEVICEINTERFACE | DIGCF_PRESENT,
+        )
+    };
+    if set == INVALID_HANDLE_VALUE as isize {
+        return Err((Stage::DeviceList, unsafe { GetLastError() }));
+    }
+    let set = DeviceSet(set);
+    for index in 0.. {
+        let mut item = SP_DEVICE_INTERFACE_DATA {
+            cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: live set, matching class and initialized output structure.
+        if unsafe {
+            SetupDiEnumDeviceInterfaces(set.0, null(), &GUID_DEVINTERFACE_HID, index, &mut item)
+        } == 0
+        {
+            return match unsafe { GetLastError() } {
+                ERROR_NO_MORE_ITEMS => Ok(()),
+                error => Err((Stage::Interface, error)),
+            };
+        }
+        let mut info = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        let mut bytes = 0;
+        // SAFETY: documented sizing call fills the devnode even on
+        // ERROR_INSUFFICIENT_BUFFER. Both outputs remain in this iteration.
+        let ok = unsafe {
+            SetupDiGetDeviceInterfaceDetailW(set.0, &item, null_mut(), 0, &mut bytes, &mut info)
+        };
+        if ok != 0 {
+            return Err((Stage::DetailSize, ERROR_INVALID_DATA));
+        }
+        let error = unsafe { GetLastError() };
+        if error != ERROR_INSUFFICIENT_BUFFER {
+            return Err((Stage::DetailSize, error));
+        }
+        let ids = hardware_ids(&set, &info).map_err(|code| (Stage::HardwareIds, code))?;
+        visit(
+            &ids,
+            HidEntry {
+                set: &set,
+                item: &item,
+                info: &info,
+                bytes,
+            },
+        )?;
     }
     unreachable!()
 }
@@ -286,6 +356,10 @@ fn open_metadata(path: &[u16]) -> Result<OwnedHandle, u32> {
 }
 
 fn capabilities(handle: &OwnedHandle) -> Result<HIDP_CAPS, u32> {
+    capabilities_for(handle, (CORSAIR, K100_OPX))
+}
+
+fn capabilities_for(handle: &OwnedHandle, expected: (u16, u16)) -> Result<HIDP_CAPS, u32> {
     let mut attrs = HIDD_ATTRIBUTES {
         Size: size_of::<HIDD_ATTRIBUTES>() as u32,
         ..Default::default()
@@ -298,7 +372,7 @@ fn capabilities(handle: &OwnedHandle) -> Result<HIDP_CAPS, u32> {
         if !HidD_GetAttributes(handle.as_raw_handle(), &mut attrs) {
             return Err(GetLastError());
         }
-        if (attrs.VendorID, attrs.ProductID) != (CORSAIR, K100_OPX) {
+        if (attrs.VendorID, attrs.ProductID) != expected {
             return Err(ERROR_INVALID_DATA);
         }
         if !HidD_GetPreparsedData(handle.as_raw_handle(), &mut parsed) {

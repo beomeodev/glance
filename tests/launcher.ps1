@@ -106,6 +106,8 @@ try {
     $fixture.json = $true
     $fixture.result = 0
     Assert-Run 0 'manifest,preflight,explore,light-test --confirm-1b7c'
+    $fixture.manifest.test = 'mx-test'
+    Assert-Run 0 'manifest,preflight,explore,mx-test --confirm-1b7c'
     $fixture.manifest = $fixture.good
     $fixture.json = $false
     $fixture.blocked = 1
@@ -120,7 +122,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $payload 'glance.exe') -Destination $binary -Force
     Remove-Item -LiteralPath (Join-Path $fixture.cache 'Glance-Recover.cmd')
     Assert-Run 1 'manifest'
-    'PASS - 11 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
+    'PASS - 12 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
 } finally {
     $env:LOCALAPPDATA = $original
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

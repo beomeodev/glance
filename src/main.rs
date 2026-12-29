@@ -19,6 +19,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         (Some("enumerate"), None) => enumerate(),
+        (Some("mx-enumerate"), None) => mx_scan(false),
+        // The published launcher appends its fixed K100 argument to every
+        // *-test. The MX path still gets its own prompt and no report I/O.
+        (Some("mx-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            mx_scan(true)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -49,7 +55,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -72,6 +78,11 @@ use windows_only as ime_test;
 use windows_only as recover;
 
 #[cfg(not(windows))]
+fn mx_scan(_: bool) -> ExitCode {
+    windows_only()
+}
+
+#[cfg(not(windows))]
 fn hold_test(_: bool) -> ExitCode {
     windows_only()
 }
@@ -90,6 +101,34 @@ fn check_attempts(actual: usize, expected: usize) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(windows)]
+fn mx_scan(prompt: bool) -> ExitCode {
+    println!("P4 A | MX Master 3S | BLE metadata only | no button changes");
+    if prompt && !glance::windows::confirm_mx() {
+        eprintln!("Cancelled before mouse scan.");
+        return ExitCode::FAILURE;
+    }
+    let result = glance::windows::enumerate_mx();
+    if !check_attempts(glance::windows::report_write_attempts(), 0) {
+        return ExitCode::FAILURE;
+    }
+    match result {
+        Ok(report) => {
+            println!("{report}");
+            println!("No HID++ queries. Live connection, battery and button support unverified.");
+            if report.candidate() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            eprintln!("MX scan stopped: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(windows)]

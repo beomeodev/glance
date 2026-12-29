@@ -28,6 +28,10 @@ fn no_implicit_mode_or_arbitrary_arguments() {
     for args in [
         vec![],
         vec!["enumerate", "private"],
+        vec!["mx-enumerate", "private"],
+        vec!["mx-test"],
+        vec!["mx-test", "--confirm-1bc5"],
+        vec!["mx-test", "--confirm-1b7c", "private"],
         vec!["private"],
         vec!["mock", "private"],
         vec!["preflight", "--confirm-1b7c"],
@@ -73,6 +77,8 @@ fn no_implicit_mode_or_arbitrary_arguments() {
 fn windows_diagnostics_do_not_substitute_fixtures() {
     for args in [
         vec!["enumerate"],
+        vec!["mx-enumerate"],
+        vec!["mx-test", "--confirm-1b7c"],
         vec!["preflight"],
         vec!["properties", "--confirm-1b7c"],
         vec!["mode-test", "--confirm-1b7c"],

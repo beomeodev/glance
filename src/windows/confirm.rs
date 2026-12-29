@@ -1,4 +1,4 @@
-//! One-shot, mouse-accessible prompts for the K100 mode test and recovery.
+//! One-shot, mouse-accessible prompts for the diagnostic commands.
 use std::ptr::null_mut;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO,
@@ -8,6 +8,24 @@ use windows_sys::w;
 
 // Default to No. A failed dialog (zero) must never authorize a mode change.
 const CONFIRM: MESSAGEBOX_STYLE = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND;
+
+pub fn confirm_mx() -> bool {
+    // SAFETY: static NUL-terminated UTF-16. No handles are held.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "MX Master 3S가 Bluetooth로 연결된 상태에서 진행하세요.\r\n\r\n\
+                Windows의 장치 정보와 저장된 배터리 잔량을 한 번 확인합니다.\r\n\
+                버튼 동작과 키보드 조명은 바뀌지 않습니다.\r\n\
+                Logi Options+ 종료나 복구 파일 실행은 필요 없습니다.\r\n\r\n\
+                지금 마우스 정보를 확인할까요?"
+            ),
+            w!("Glance · MX Master 3S 읽기 전용 확인"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
 
 pub fn confirm_round_trip() -> bool {
     // SAFETY: no owner window, and w! supplies static NUL-terminated UTF-16.
