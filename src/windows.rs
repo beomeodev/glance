@@ -31,20 +31,22 @@ use windows_sys::Win32::{
             DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
             SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
             SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
-            SetupDiGetDevicePropertyW,
+            SetupDiGetDeviceInterfacePropertyW, SetupDiGetDevicePropertyW,
         },
         HumanInterfaceDevice::{
+            DEVPKEY_DeviceInterface_HID_ProductId, DEVPKEY_DeviceInterface_HID_UsageId,
+            DEVPKEY_DeviceInterface_HID_UsagePage, DEVPKEY_DeviceInterface_HID_VendorId,
             GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS,
             HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidP_GetCaps,
         },
         Properties::{
             DEVPKEY_Device_ContainerId, DEVPKEY_Device_HardwareIds, DEVPROP_TYPE_GUID,
-            DEVPROP_TYPE_STRING_LIST,
+            DEVPROP_TYPE_STRING_LIST, DEVPROP_TYPE_UINT16,
         },
     },
     Foundation::{
-        ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_NO_MORE_ITEMS, GetLastError,
-        INVALID_HANDLE_VALUE,
+        DEVPROPKEY, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_DATA, ERROR_NO_MORE_ITEMS,
+        GetLastError, INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
 };
@@ -135,33 +137,40 @@ fn snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, (Stage,
 /// The mouse scan has no path to a report reader, writer or control handle.
 /// The keyboard launcher's compatibility flag grants no mouse permissions.
 pub fn enumerate_mx() -> Result<mx::Report, (Stage, u32)> {
-    let mut observations = Vec::new();
+    let mut scan = mx_cache::inventory();
     visit_hid(|ids, entry| {
-        let Some(identity) = mx::identity(ids) else {
-            return Ok(());
+        let hints = mx::Hints {
+            vid: entry.number(&DEVPKEY_DeviceInterface_HID_VendorId),
+            pid: entry.number(&DEVPKEY_DeviceInterface_HID_ProductId),
+            page: entry.number(&DEVPKEY_DeviceInterface_HID_UsagePage),
+            usage: entry.number(&DEVPKEY_DeviceInterface_HID_UsageId),
         };
-        let container = entry.container()?;
-        let evidence = mx_cache::observe(entry.info.DevInst, container);
-        if !identity.ble(evidence.ble) {
-            return Ok(());
-        }
-        let handle = open_metadata(&entry.path()?).map_err(|code| (Stage::OpenMetadata, code))?;
-        let caps = capabilities_for(&handle, (mx::LOGITECH, mx::MX_3S_BLE))
-            .map_err(|code| (Stage::Capabilities, code))?;
-        observations.push(mx::Observation {
-            container,
-            descriptor: mx::Descriptor {
-                page: caps.UsagePage,
-                usage: caps.Usage,
-                input: caps.InputReportByteLength,
-                output: caps.OutputReportByteLength,
-                feature: caps.FeatureReportByteLength,
+        scan.visit(
+            ids,
+            hints,
+            entry.container().ok(),
+            |container| mx_cache::observe(entry.info.DevInst, container),
+            || {
+                let path = entry.path().map_err(|(_, code)| code)?;
+                let handle = open_metadata(&path)?;
+                let (vid, pid) = attributes(&handle)?;
+                let caps = read_caps(&handle)?;
+                Ok((
+                    vid,
+                    pid,
+                    mx::Descriptor {
+                        page: caps.UsagePage,
+                        usage: caps.Usage,
+                        input: caps.InputReportByteLength,
+                        output: caps.OutputReportByteLength,
+                        feature: caps.FeatureReportByteLength,
+                    },
+                ))
             },
-            evidence,
-        });
+        );
         Ok(())
     })?;
-    Ok(mx::inspect(&observations))
+    Ok(scan.finish())
 }
 
 struct HidEntry<'a> {
@@ -172,6 +181,28 @@ struct HidEntry<'a> {
 }
 
 impl HidEntry<'_> {
+    // Optional interface metadata. A missing value is never a numeric zero.
+    fn number(&self, key: &DEVPROPKEY) -> Option<u16> {
+        let mut value = 0u16;
+        let mut kind = 0;
+        let mut bytes = 0;
+        // SAFETY: the interface belongs to this live set, and hidclass.h
+        // declares the four queried properties as DEVPROP_TYPE_UINT16.
+        let ok = unsafe {
+            SetupDiGetDeviceInterfacePropertyW(
+                self.set.0,
+                self.item,
+                key,
+                &mut kind,
+                (&raw mut value).cast(),
+                2,
+                &mut bytes,
+                0,
+            )
+        };
+        (ok != 0 && kind == DEVPROP_TYPE_UINT16 && bytes == 2).then_some(value)
+    }
+
     fn container(&self) -> Result<u128, (Stage, u32)> {
         container_id(self.set, self.info).map_err(|code| (Stage::Container, code))
     }
@@ -356,25 +387,30 @@ fn open_metadata(path: &[u16]) -> Result<OwnedHandle, u32> {
 }
 
 fn capabilities(handle: &OwnedHandle) -> Result<HIDP_CAPS, u32> {
-    capabilities_for(handle, (CORSAIR, K100_OPX))
+    if attributes(handle)? != (CORSAIR, K100_OPX) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    read_caps(handle)
 }
 
-fn capabilities_for(handle: &OwnedHandle, expected: (u16, u16)) -> Result<HIDP_CAPS, u32> {
+fn attributes(handle: &OwnedHandle) -> Result<(u16, u16), u32> {
     let mut attrs = HIDD_ATTRIBUTES {
         Size: size_of::<HIDD_ATTRIBUTES>() as u32,
         ..Default::default()
     };
+    // SAFETY: live borrowed handle and correctly sized output.
+    if !unsafe { HidD_GetAttributes(handle.as_raw_handle(), &mut attrs) } {
+        return Err(unsafe { GetLastError() });
+    }
+    Ok((attrs.VendorID, attrs.ProductID))
+}
+
+fn read_caps(handle: &OwnedHandle) -> Result<HIDP_CAPS, u32> {
     let mut caps = HIDP_CAPS::default();
     let mut parsed = 0;
     // SAFETY: the borrowed handle stays live. On success the HID parser's
     // allocation is released exactly once, including when GetCaps fails.
     unsafe {
-        if !HidD_GetAttributes(handle.as_raw_handle(), &mut attrs) {
-            return Err(GetLastError());
-        }
-        if (attrs.VendorID, attrs.ProductID) != expected {
-            return Err(ERROR_INVALID_DATA);
-        }
         if !HidD_GetPreparsedData(handle.as_raw_handle(), &mut parsed) {
             return Err(GetLastError());
         }

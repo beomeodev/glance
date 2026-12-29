@@ -16,9 +16,11 @@ pub fn confirm_mx() -> bool {
             null_mut(),
             w!(
                 "MX Master 3S가 Bluetooth로 연결된 상태에서 진행하세요.\r\n\r\n\
-                Windows의 장치 정보와 저장된 배터리 잔량을 한 번 확인합니다.\r\n\
+                Windows의 Bluetooth 목록과 HID 정보를 한 번 대조합니다.\r\n\
+                제품 번호와 보고서 길이, 확인 가능한 배터리 잔량을 표시합니다.\r\n\
+                장치 이름 원문과 주소는 출력하지 않습니다.\r\n\
                 버튼 동작과 키보드 조명은 바뀌지 않습니다.\r\n\
-                Logi Options+ 종료나 복구 파일 실행은 필요 없습니다.\r\n\r\n\
+                Logi Options+는 그대로 두세요. 복구 파일 실행은 필요 없습니다.\r\n\r\n\
                 지금 마우스 정보를 확인할까요?"
             ),
             w!("Glance · MX Master 3S 읽기 전용 확인"),

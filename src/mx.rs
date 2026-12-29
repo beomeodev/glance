@@ -1,6 +1,10 @@
 //! One read-only MX Master 3S BLE snapshot. No report transport or device
 //! identifiers in the result. A descriptor match never authorizes control.
 use std::fmt;
+mod discovery;
+#[cfg(test)]
+mod discovery_tests;
+pub(crate) use discovery::{Discovery, Hints};
 
 pub(crate) const LOGITECH: u16 = 0x046d;
 pub(crate) const MX_3S_BLE: u16 = 0xb034;
@@ -73,11 +77,21 @@ impl Cache {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Evidence {
     pub ble: bool,
     pub model_match: bool,
     pub battery: Cache,
+}
+
+impl Evidence {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other.ble {
+            self.ble = true;
+            self.model_match |= other.model_match;
+            self.battery = self.battery.merge(other.battery);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +113,9 @@ pub(crate) struct Observation {
 #[derive(Debug, PartialEq, Eq)]
 enum Status {
     NotFound,
+    BleOnly,
+    ReviewPid,
+    Incomplete,
     Ambiguous,
     MissingHidpp,
     DuplicateHidpp,
@@ -111,6 +128,7 @@ pub struct Report {
     descriptors: Vec<Descriptor>,
     model_match: bool,
     cached_percent: Option<u8>,
+    diagnostics: discovery::Diagnostics,
 }
 
 impl Report {
@@ -125,6 +143,7 @@ pub(crate) fn inspect(items: &[Observation]) -> Report {
         descriptors: Vec::new(),
         model_match: false,
         cached_percent: None,
+        diagnostics: discovery::Diagnostics::default(),
     };
     let Some(first) = items.first() else {
         return report;
@@ -165,12 +184,13 @@ pub(crate) fn inspect(items: &[Observation]) -> Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.diagnostics)?;
         write!(
             f,
             "MX BLE target={LOGITECH:04X}:{MX_3S_BLE:04X} | {:?}",
             self.status
         )?;
-        if self.descriptors.is_empty() {
+        if self.descriptors.is_empty() && !self.model_match {
             return Ok(());
         }
         write!(f, " | name-match={}", self.model_match)?;

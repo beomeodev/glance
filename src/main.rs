@@ -105,7 +105,7 @@ fn check_attempts(actual: usize, expected: usize) -> bool {
 
 #[cfg(windows)]
 fn mx_scan(prompt: bool) -> ExitCode {
-    println!("P4 A | MX Master 3S | BLE metadata only | no button changes");
+    println!("P4 A | MX Master 3S | BLE + HID metadata only | no button changes");
     if prompt && !glance::windows::confirm_mx() {
         eprintln!("Cancelled before mouse scan.");
         return ExitCode::FAILURE;
