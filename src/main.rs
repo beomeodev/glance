@@ -270,7 +270,7 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
 
 #[cfg(windows)]
 fn ime_test() -> ExitCode {
-    println!("P3 IME | 1B1C:1B7C | 18s | Glance test field only | Indicator + TSF + IMM");
+    println!("P3 IME | 1B1C:1B7C | 18s | Glance test field only | Nalgaeset A return trial");
     let result = glance::windows::ime_trial();
     let attempts = glance::windows::report_write_attempts();
     let (summary, trace) = match result {
@@ -297,7 +297,7 @@ fn ime_test() -> ExitCode {
         println!("Mode before cleanup: Software | Hardware return verified");
     }
     println!("Compare with the Windows IME indicator, actual lights and original profile.");
-    if summary.passed() {
+    if summary.returned_to_english() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(3)

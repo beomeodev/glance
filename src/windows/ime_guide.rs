@@ -169,16 +169,16 @@ pub(super) fn instructions(remaining: u64, language: Language) -> String {
         Language::Unknown => "미확인   ·   보라",
     };
     let action = match remaining {
-        17.. => "처음 표시를 확인 중입니다. 키를 누르지 마세요.",
-        12..=16 => "지금 한/영 키를 한 번 누르세요. (첫 번째)",
-        7..=11 => "지금 한/영 키를 한 번 더 누르세요. (두 번째)",
+        17.. => "A로 시작하는지 확인하세요. 키는 누르지 마세요.",
+        12..=16 => "첫 번째   ·   한/영을 한 번 눌러 한글로 전환하세요.",
+        7..=11 => "두 번째   ·   한/영을 한 번 눌러 A로 돌아가세요.",
         _ => "이제 키를 누르지 말고 종료까지 기다리세요.",
     };
     format!(
         "{status}      ·      {remaining}초 남음\r\n\r\n\
          {action}\r\n\
-         입력기의 한·가 또는 A 표시와 키보드 색을 비교하세요.\r\n\
-         입력칸은 비워 두고 종료까지 이 창을 유지하세요."
+         A로 돌아오면 A 키는 주황, 상단 3은 꺼지는지 보세요.\r\n\
+         색이 그대로여도 추가로 누르거나 창을 바꾸지 마세요."
     )
 }
 
@@ -275,7 +275,7 @@ impl Edit {
                 hwnd,
                 observer,
                 tsf: tsf::Reader::new(),
-                comparison: RefCell::default(),
+                comparison: RefCell::new(Comparison::nalgaeset_trial()),
                 next_indicator_ms: Cell::new(0),
             };
             // Publish a real observation before the ready rendezvous. Never
@@ -320,7 +320,10 @@ impl Edit {
             return None;
         }
         let cause = match msg {
-            LAYOUT_CHANGED | WM_NULL => Refresh::InitialOrLayout,
+            // Even two Korean layouts can have different mode icons.
+            // Never carry a trial's calibration across an input switch.
+            LAYOUT_CHANGED => return None,
+            WM_NULL => Refresh::InitialOrLayout,
             OPEN_CHANGED => Refresh::Open,
             CONVERSION_CHANGED => Refresh::Conversion,
             WM_TIMER => Refresh::Timer,
@@ -354,13 +357,19 @@ impl Edit {
         }
         let language = {
             let mut trace = self.observer.trace.lock().ok()?;
-            let mode = trace.record(imm, tsf, cause);
             if lang_id == 0x0412 {
-                trace.compare(&mut self.comparison.borrow_mut(), mode, indicator, now)
+                trace.observe(
+                    &mut self.comparison.borrow_mut(),
+                    imm,
+                    tsf,
+                    cause,
+                    indicator,
+                    now,
+                )
             } else {
                 self.comparison.replace(Comparison::default());
                 self.next_indicator_ms.set(0);
-                mode
+                trace.record(imm, tsf, cause)
             }
         };
         let previous = self.observer.value.swap(language as u8, Ordering::AcqRel);

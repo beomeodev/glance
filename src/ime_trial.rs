@@ -7,8 +7,8 @@ use crate::{
     mode::{self, Transport},
     rgb,
 };
-use indicator::Mark;
 pub use indicator::{Comparison, Indicator};
+use indicator::{Mark, ReturnState};
 
 pub const WINDOW_MS: u64 = 18_000;
 const MAX_FRAMES: usize = 6;
@@ -133,6 +133,7 @@ pub struct Trace {
     markers: History<Mark>,
     labels: History<Language>,
     paired: bool,
+    return_state: ReturnState,
     tsf_engaged: bool,
     open_notices: u32,
     conversion_notices: u32,
@@ -150,19 +151,24 @@ pub enum Refresh {
 impl Trace {
     /// The marker comparison stays on the UI thread. Only categorical
     /// observations enter the trace shared with the command thread.
-    pub fn compare(
+    pub fn observe(
         &mut self,
         comparison: &mut Comparison,
-        language: Language,
+        imm: Sample,
+        tsf: Sample,
+        cause: Refresh,
         input: Option<Indicator>,
         ms: u64,
     ) -> Language {
+        let language = self.record(imm, tsf, cause);
+        comparison.flags(imm, tsf);
         if let Some(input) = input {
             let (mark, label) = comparison.sample(input, language, ms);
             self.markers.push(mark);
             self.labels.push(label);
             self.paired = comparison.engaged();
         }
+        self.return_state = comparison.return_state();
         comparison.language(language)
     }
 
@@ -206,8 +212,8 @@ impl std::fmt::Display for Trace {
         if self.markers.used != 0 {
             write!(
                 f,
-                "\nIndicator samples={} | labels={} | paired={}",
-                self.markers, self.labels, self.paired
+                "\nIndicator samples={} | labels={} | paired={} | return={:?}",
+                self.markers, self.labels, self.paired, self.return_state
             )?;
         }
         Ok(())
@@ -257,6 +263,11 @@ impl Summary {
                 self.states(),
                 [English, Korean, English] | [Korean, English, Korean]
             )
+    }
+
+    /// The guided A-return trial specifically starts and ends in English.
+    pub fn returned_to_english(&self) -> bool {
+        self.passed() && self.states().first() == Some(&Language::English)
     }
 
     pub fn expected_attempts(&self) -> usize {

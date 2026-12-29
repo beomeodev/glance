@@ -225,7 +225,7 @@ impl Window {
                 match trial {
                     Trial::Events => w!("Glance  ·  K100 입력 시험"),
                     Trial::Hold => w!("Glance  ·  K100 조명 유지 시험"),
-                    Trial::Ime(_) => w!("Glance  ·  K100 한영 조명 시험 (입력기 표시 비교)"),
+                    Trial::Ime(_) => w!("Glance  ·  K100 날개셋 영문 복귀 시험"),
                 },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,

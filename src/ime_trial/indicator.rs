@@ -1,5 +1,6 @@
 //! A comparison limited to one focused IME trial. No icon or identifier
 //! survives the field, and no elapsed time or key count implies a language.
+use super::Sample;
 use crate::lights::Language;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,10 +54,78 @@ pub(super) enum Mark {
     NoSignal,
     First,
     Second,
+    Third,
     Other,
 }
 
-/// Keep only the first two distinct observations. Require each to coincide
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ReturnState {
+    #[default]
+    Off,
+    Initial,
+    Switching,
+    Native,
+    Checking,
+    Assumed,
+    Rejected,
+}
+
+/// Only for the opted-in two-mode trial. The initial and post-activation
+/// English icons differed on one machine. Never export either fingerprint.
+#[derive(Default)]
+struct ReturnProbe {
+    state: ReturnState,
+    third: Option<Token>,
+    previous_ms: u64,
+    repeats: u8,
+}
+
+impl ReturnProbe {
+    fn reject(&mut self) {
+        if self.state != ReturnState::Off {
+            self.state = ReturnState::Rejected;
+        }
+    }
+
+    fn observe(&mut self, token: Token, ms: u64) -> (Mark, Language) {
+        use ReturnState::*;
+        if !matches!(self.state, Native | Checking)
+            || token.icon.is_none()
+            || token.label != Language::Unknown
+            || self.third.is_some_and(|third| third != token)
+        {
+            self.reject();
+            return (Mark::Other, Language::Unknown);
+        }
+        if self.state == Native {
+            self.third = Some(token);
+            self.previous_ms = ms;
+            self.state = Checking;
+        } else if self.state == Checking {
+            // Require two further readings of this exact icon, separated
+            // by at least 200 ms each. A long sampling gap breaks the run.
+            match ms.saturating_sub(self.previous_ms) {
+                0..200 => {}
+                200..=750 => {
+                    self.previous_ms = ms;
+                    self.repeats += 1;
+                    if self.repeats == 2 {
+                        self.state = Assumed;
+                    }
+                }
+                _ => self.reject(),
+            }
+        }
+        let language = match self.state {
+            Checking => Language::Korean,
+            Assumed => Language::English,
+            _ => Language::Unknown,
+        };
+        (Mark::Third, language)
+    }
+}
+
+/// Pair the first two distinct observations. Require each to coincide
 /// with a different known language twice, at least 120 ms apart, before
 /// allowing a recognisable return to override a stuck conversion flag.
 #[derive(Default)]
@@ -65,9 +134,50 @@ pub struct Comparison {
     meanings: [Language; 2],
     candidate: Option<(usize, Language, u64)>,
     current: Language,
+    probe: ReturnProbe,
 }
 
 impl Comparison {
+    /// Only after confirming the two-mode Nalgaeset test in the guide.
+    pub fn nalgaeset_trial() -> Self {
+        let mut comparison = Self::default();
+        comparison.probe.state = ReturnState::Initial;
+        comparison
+    }
+
+    pub(super) fn return_state(&self) -> ReturnState {
+        self.probe.state
+    }
+
+    /// Check every refresh, including those between icon reads. Do not
+    /// infer a change from the number or timing of mode notifications.
+    pub(super) fn flags(&mut self, imm: Sample, tsf: Sample) {
+        use ReturnState::*;
+        match (self.probe.state, imm, tsf) {
+            (Off | Rejected, ..) | (Initial, Sample::ClosedAlpha, Sample::Unavailable) => {}
+            // IMM and TSF need not update on the same notification. Both
+            // must settle on OpenNative before admitting a third icon.
+            (Initial | Switching, Sample::OpenNative, Sample::OpenNative)
+                if self.meanings[0] == Language::English =>
+            {
+                self.probe.state = Native;
+            }
+            (Initial | Switching, Sample::ClosedAlpha, Sample::OpenNative)
+            | (Initial | Switching, Sample::OpenNative, Sample::Unavailable)
+                if self.meanings[0] == Language::English =>
+            {
+                self.probe.state = Switching;
+            }
+            (Native | Checking | Assumed, Sample::OpenNative, Sample::OpenNative) => {}
+            _ => {
+                if matches!(self.probe.state, Checking | Assumed) {
+                    self.current = Language::Unknown;
+                }
+                self.probe.reject();
+            }
+        }
+    }
+
     pub(super) fn engaged(&self) -> bool {
         !self.meanings.contains(&Language::Unknown)
     }
@@ -82,6 +192,7 @@ impl Comparison {
 
     pub(super) fn sample(&mut self, input: Indicator, mode: Language, ms: u64) -> (Mark, Language) {
         let Some(token) = input.token else {
+            self.probe.reject();
             self.candidate = None;
             self.current = Language::Unknown;
             return (input.marker, Language::Unknown);
@@ -91,19 +202,30 @@ impl Comparison {
             .iter()
             .position(|t| *t == Some(token) || t.is_none())
         else {
+            if self.probe.state == ReturnState::Assumed && self.probe.third == Some(token) {
+                self.recognise(2, Language::English, ms);
+                return (Mark::Third, token.label);
+            }
             self.candidate = None;
-            self.current = Language::Unknown;
-            return (Mark::Other, token.label);
+            if !self.engaged()
+                || (self.probe.state == ReturnState::Native && self.current != Language::Korean)
+            {
+                self.probe.reject();
+            }
+            let (mark, language) = self.probe.observe(token, ms);
+            self.current = language;
+            return (mark, token.label);
         };
+        if self.probe.state == ReturnState::Checking
+            || token.label != Language::Unknown
+            || token.icon.is_none()
+        {
+            self.probe.reject();
+        }
         self.tokens[index] = Some(token);
         let mark = [Mark::First, Mark::Second][index];
         if self.engaged() {
-            let observed = self.meanings[index];
-            if self.current == observed {
-                self.candidate = None;
-            } else if self.stable(index, observed, ms) {
-                self.current = observed;
-            }
+            self.recognise(index, self.meanings[index], ms);
             return (mark, token.label);
         }
         if self.meanings[index] == Language::Unknown
@@ -119,6 +241,14 @@ impl Comparison {
         }
         self.current = self.meanings[index];
         (mark, token.label)
+    }
+
+    fn recognise(&mut self, index: usize, observed: Language, ms: u64) {
+        if self.current == observed {
+            self.candidate = None;
+        } else if self.stable(index, observed, ms) {
+            self.current = observed;
+        }
     }
 
     fn stable(&mut self, index: usize, language: Language, ms: u64) -> bool {
@@ -154,6 +284,130 @@ mod tests {
         }
         assert!(probe.engaged());
         probe
+    }
+
+    fn trial_pair() -> Comparison {
+        let mut probe = Comparison::nalgaeset_trial();
+        for at in [0, 250] {
+            probe.flags(Sample::ClosedAlpha, Sample::Unavailable);
+            probe.sample(icon(1), English, at);
+        }
+        for at in [2000, 2250] {
+            probe.flags(Sample::OpenNative, Sample::OpenNative);
+            probe.sample(icon(2), Korean, at);
+        }
+        assert_eq!(probe.return_state(), ReturnState::Native);
+        assert!(probe.engaged());
+        probe
+    }
+
+    #[test]
+    fn return_requires_two_spaced_repeats_then_recognises_only_the_same_icon() {
+        let mut probe = trial_pair();
+        for ms in [7000, 7010, 7090, 7200, 7399] {
+            probe.sample(icon(3), Korean, ms);
+            assert_eq!(probe.language(Korean), Korean);
+        }
+        for (id, ms, expected) in [
+            (3, 7400, English),
+            (2, 7800, English),
+            (2, 8050, Korean),
+            (3, 8500, Korean),
+            (3, 8750, English),
+            (4, 9000, Unknown),
+            (3, 9250, Unknown),
+            (3, 9500, Unknown),
+        ] {
+            probe.sample(icon(id), Korean, ms);
+            assert_eq!(probe.language(Korean), expected);
+        }
+        assert_eq!(probe.return_state(), ReturnState::Rejected);
+    }
+
+    #[test]
+    fn a_gap_interruption_or_label_cannot_complete_the_third_icon() {
+        for (input, at) in [
+            (icon(3), 7751),
+            (icon(2), 7250),
+            (icon(4), 7250),
+            (Indicator::missing(), 7250),
+            (Indicator::item(), 7250),
+            (Indicator::button(&[], None), 7250),
+            (Indicator::button(&[0xd55c], Some(3)), 7250),
+        ] {
+            let mut probe = trial_pair();
+            probe.sample(icon(3), Korean, 7000);
+            probe.sample(input, Korean, at);
+            assert_eq!(probe.return_state(), ReturnState::Rejected);
+            for ms in [8000, 8250, 8500] {
+                probe.sample(icon(3), Korean, ms);
+                assert_eq!(probe.language(Korean), Unknown);
+            }
+        }
+    }
+
+    #[test]
+    fn loss_of_one_source_between_reads_invalidates_the_return() {
+        for end in [7000, 7500] {
+            let mut probe = trial_pair();
+            for ms in (7000..=end).step_by(250) {
+                probe.sample(icon(3), Korean, ms);
+            }
+            probe.flags(Sample::OpenNative, Sample::Unavailable);
+            assert_eq!(probe.language(Korean), Unknown);
+            probe.flags(Sample::OpenNative, Sample::OpenNative);
+            probe.sample(icon(3), Korean, 7750);
+            assert_eq!(probe.language(Korean), Unknown);
+        }
+    }
+
+    #[test]
+    fn staggered_flags_must_converge_and_a_known_return_needs_no_assumption() {
+        use Sample::{ClosedAlpha, OpenNative, Unavailable};
+        for (imm, tsf) in [(ClosedAlpha, OpenNative), (OpenNative, Unavailable)] {
+            let mut probe = Comparison::nalgaeset_trial();
+            for ms in [0, 250] {
+                probe.flags(ClosedAlpha, Unavailable);
+                probe.sample(icon(1), English, ms);
+            }
+            probe.flags(imm, tsf);
+            assert_eq!(probe.return_state(), ReturnState::Switching);
+            for (ms, id) in [(2000, 2), (2250, 2), (7000, 1), (7250, 1)] {
+                probe.flags(OpenNative, OpenNative);
+                probe.sample(icon(id), Korean, ms);
+            }
+            assert_eq!(probe.language(Korean), English);
+            assert_ne!(probe.return_state(), ReturnState::Assumed);
+        }
+    }
+
+    #[test]
+    fn an_english_start_and_both_native_sources_are_required() {
+        use Sample::{ClosedAlpha, OpenNative, Unavailable};
+        for (imm, tsf, first, second) in [
+            (ClosedAlpha, ClosedAlpha, English, Korean),
+            (OpenNative, OpenNative, Korean, English),
+            (ClosedAlpha, Unavailable, English, Korean),
+        ] {
+            let mut probe = Comparison::nalgaeset_trial();
+            for at in [0, 250] {
+                probe.flags(imm, tsf);
+                probe.sample(icon(1), first, at);
+            }
+            for at in [2000, 2250] {
+                if second == Korean {
+                    probe.flags(OpenNative, Unavailable);
+                } else {
+                    probe.flags(ClosedAlpha, ClosedAlpha);
+                }
+                probe.sample(icon(2), second, at);
+            }
+            assert!(probe.engaged());
+            for at in [7000, 7250, 7500] {
+                probe.sample(icon(3), second, at);
+                assert_eq!(probe.language(second), Unknown);
+            }
+        }
     }
 
     #[test]

@@ -145,6 +145,7 @@ fn both_directions_deduplicate_and_observe_the_entire_window() {
         let result = window.check(script(&[a, b, a])).unwrap();
         assert_eq!(result.states(), &[a, b, a]);
         assert!(result.passed());
+        assert_eq!(result.returned_to_english(), a == English);
         assert_eq!(window.now.get(), BEGIN + 18_000 + 4); // Four cleanup requests.
     }
 }
@@ -162,9 +163,8 @@ fn only_a_confirmed_marker_return_recovers_the_stuck_native_trial() {
         (7000, Sample::OpenNative, Sample::OpenNative, 123456),
     ] {
         for at in [ms, ms + 250] {
-            let raw = trace.record(imm, tsf, Refresh::Timer);
             let indicator = Indicator::button(&[], Some(id));
-            states.push(trace.compare(&mut probe, raw, Some(indicator), at));
+            states.push(trace.observe(&mut probe, imm, tsf, Refresh::Timer, Some(indicator), at));
         }
     }
     let frames = [English, Korean, English];
@@ -176,6 +176,101 @@ fn only_a_confirmed_marker_return_recovers_the_stuck_native_trial() {
     assert!(output.contains("Indicator samples=[First, Second, First]"));
     assert!(output.contains("paired=true"));
     assert!(!output.contains("123456") && !output.contains("654321"));
+}
+
+// Replay both source histories from bc5aeaa using artificial icons and
+// times. The old "Other" category did not prove third-icon stability.
+fn replay_native_pair(trace: &mut Trace, probe: &mut Comparison) -> Vec<Language> {
+    use Sample::{ClosedAlpha, OpenNative, Unavailable};
+    let mut states = Vec::new();
+    for (ms, imm, tsf, id) in [
+        (0, ClosedAlpha, Unavailable, 1),
+        (250, ClosedAlpha, Unavailable, 1),
+        (2000, OpenNative, OpenNative, 2),
+        (2250, OpenNative, OpenNative, 2),
+    ] {
+        let icon = Indicator::button(&[], Some(id));
+        states.push(trace.observe(probe, imm, tsf, Refresh::Timer, Some(icon), ms));
+    }
+    assert_eq!(states, [English, English, Korean, Korean]);
+    states
+}
+
+#[test]
+fn only_the_nalgaeset_trial_can_assume_a_stable_third_icon_is_english() {
+    use Sample::OpenNative;
+    for (mut probe, pending, last, marker, status) in [
+        (Comparison::default(), Unknown, Unknown, "Other", "Off"),
+        (
+            Comparison::nalgaeset_trial(),
+            Korean,
+            English,
+            "Third",
+            "Assumed",
+        ),
+    ] {
+        let mut trace = Trace::default();
+        let mut states = replay_native_pair(&mut trace, &mut probe);
+        let icon = Indicator::button(&[], Some(987654));
+        for (ms, expected) in [(7000, pending), (7250, pending), (7500, last)] {
+            let state = trace.observe(
+                &mut probe,
+                OpenNative,
+                OpenNative,
+                Refresh::Timer,
+                Some(icon),
+                ms,
+            );
+            assert_eq!(state, expected, "observation at {ms} ms");
+            states.push(state);
+        }
+        let frames = [English, Korean, last];
+        let result = Window::new(&states).check(script(&frames)).unwrap();
+        assert_eq!(result.states(), frames);
+        assert_eq!(result.expected_attempts(), 15);
+        assert_eq!(result.passed(), last == English);
+        assert_eq!(result.returned_to_english(), last == English);
+        let output = trace.to_string();
+        assert!(output.contains("IMM samples=[ClosedAlpha, OpenNative]"));
+        assert!(output.contains("TSF samples=[Unavailable, OpenNative]"));
+        assert!(output.contains(&format!("Indicator samples=[First, Second, {marker}]")));
+        assert!(output.contains(&format!("labels=[Unknown] | paired=true | return={status}")));
+        assert!(!output.contains("987654"));
+    }
+}
+
+#[test]
+fn conversion_notices_between_icon_reads_cannot_confirm_a_return() {
+    use Sample::OpenNative;
+    let mut trace = Trace::default();
+    let mut probe = Comparison::nalgaeset_trial();
+    let mut states = replay_native_pair(&mut trace, &mut probe);
+    let icon = Indicator::button(&[], Some(3));
+    for (ms, reading) in [
+        (7000, Some(icon)),
+        (7100, None),
+        (7200, None),
+        (7250, Some(icon)),
+        (7350, None),
+        (7400, None),
+    ] {
+        let state = trace.observe(
+            &mut probe,
+            OpenNative,
+            OpenNative,
+            Refresh::Conversion,
+            reading,
+            ms,
+        );
+        assert_eq!(state, Korean);
+        states.push(state);
+    }
+    assert!(trace.to_string().contains("return=Checking"));
+    let result = Window::new(&states)
+        .check(script(&[English, Korean]))
+        .unwrap();
+    assert!(!result.passed());
+    assert_eq!(result.expected_attempts(), 14);
 }
 
 #[test]
