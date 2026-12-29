@@ -54,13 +54,17 @@ pub fn frame(step: Step) -> [u8; REPORT_LEN] {
     report
 }
 
+/// Peak channel in the IME test's volatile frames, independent of P2.
+pub const IME_RGB_PEAK: u8 = 204;
+
 /// Diagnostic palette only. Among these candidate positions, P2 D
 /// confirmed just the top-row 3 (32) on the target 1B7C.
 pub fn language_frame(language: Language) -> [u8; REPORT_LEN] {
-    // The first trial looked red. Use the configured orange's green/red
-    // ratio (152/255) at the same capped red level for this comparison.
+    // Scale the original trial palette from 48 to 204 (80% of 255),
+    // keeping each hue to the nearest channel step. No device setting.
+    let peak = IME_RGB_PEAK;
     let [letters_space, numbers_symbols] =
-        language.zone_colors([0, 0, 48], [48, 29, 0], [32, 0, 48]);
+        language.zone_colors([0, 0, peak], [peak, 123, 0], [136, 0, peak]);
     let mut report = packet(&WRITE);
     paint(&mut report, (4..=29).chain([44]), letters_space);
     // Use the backslash candidate (49), leaving non-US hash (50) dark.
@@ -131,6 +135,10 @@ mod tests {
 
     #[test]
     fn language_probe_lights_only_the_two_candidate_zones() {
+        let peak = u16::from(crate::config::Config::default().lights.brightness_pct) * 255 / 100;
+        assert_eq!(peak, u16::from(IME_RGB_PEAK));
+        // Independent reference: the previous dim trial's channel ratios.
+        let brighter = |rgb: Rgb| rgb.map(|x| ((u16::from(x) * peak + 24) / 48) as u8);
         for (language, letters, symbols) in [
             (Language::Korean, [0, 0, 48], [0, 0, 48]),
             (Language::English, [48, 29, 0], [0; 3]),
@@ -140,8 +148,8 @@ mod tests {
             assert_eq!(&report[..10], &[0, 8, 6, 0, 0x45, 2, 0, 0, 0x12, 0]);
             for (index, &rgb) in report[10..589].as_chunks::<3>().0.iter().enumerate() {
                 let expected = match index {
-                    4..=29 | 44 => letters,
-                    30..=39 | 45..=49 | 51..=56 => symbols,
+                    4..=29 | 44 => brighter(letters),
+                    30..=39 | 45..=49 | 51..=56 => brighter(symbols),
                     _ => [0; 3],
                 };
                 assert_eq!(rgb, expected, "{language:?} LED {index}");

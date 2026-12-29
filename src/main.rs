@@ -270,7 +270,10 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
 
 #[cfg(windows)]
 fn ime_test() -> ExitCode {
-    println!("P3 IME | 1B1C:1B7C | 18s | Glance test field only | Nalgaeset A return trial");
+    println!(
+        "P3 IME | 1B1C:1B7C | 18s | Glance test field only | Nalgaeset A return | RGB peak={}/255",
+        glance::rgb::IME_RGB_PEAK
+    );
     let result = glance::windows::ime_trial();
     let attempts = glance::windows::report_write_attempts();
     let (summary, trace) = match result {
