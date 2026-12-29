@@ -1,6 +1,6 @@
 //! One read-only process snapshot per check. No process handles or raw results.
 use crate::{
-    conflict::{classify, classify_bolt},
+    conflict::{BoltControllers, classify},
     properties::Clearance,
 };
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -16,11 +16,21 @@ pub(super) fn scan() -> Clearance {
     scan_with(classify)
 }
 
-pub(super) fn scan_bolt() -> Clearance {
-    scan_with(classify_bolt)
+pub(super) fn scan_bolt() -> BoltControllers {
+    let mut controllers = BoltControllers::default();
+    // Keep scanning for simultaneous blockers. Distinguish normal enumeration
+    // completion from an incomplete snapshot even after finding a name.
+    let result = scan_with(|image| {
+        controllers.observe(image);
+        Clearance::Clear
+    });
+    if result != Clearance::Clear {
+        controllers.mark_incomplete();
+    }
+    controllers
 }
 
-fn scan_with(check: fn(&[u16]) -> Clearance) -> Clearance {
+fn scan_with(mut check: impl FnMut(&[u16]) -> Clearance) -> Clearance {
     // SAFETY: TH32CS_SNAPPROCESS ignores the process ID. Transfer ownership of
     // the successful snapshot to a single CloseHandle guard on all paths.
     let snapshot = unsafe {

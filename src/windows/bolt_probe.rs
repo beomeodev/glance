@@ -7,8 +7,8 @@ use super::{
 use crate::{
     bolt::{self, PID, Summary, VID},
     bolt_device::{self, Report, Role, Status},
+    conflict::BoltControllers,
     devices::{Collection, Interface},
-    properties::Clearance,
 };
 use std::collections::BTreeMap;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -29,7 +29,7 @@ use windows_sys::Win32::{
 pub enum BoltError {
     Enumeration(Stage, u32),
     Changed,
-    Controller(Clearance),
+    Controller(BoltControllers),
     Cancelled,
     OpenShort(u32),
     OpenLong(u32),
@@ -147,10 +147,9 @@ fn exclusive(endpoint: &Endpoint, role: Role) -> Result<OwnedHandle, BoltError> 
 }
 
 fn check_controller() -> Result<(), BoltError> {
-    match conflict::scan_bolt() {
-        Clearance::Clear => Ok(()),
-        status => Err(BoltError::Controller(status)),
-    }
+    conflict::scan_bolt()
+        .require_clear()
+        .map_err(BoltError::Controller)
 }
 
 impl BoltSnapshot {
@@ -173,7 +172,8 @@ impl BoltSnapshot {
 
     pub fn query(self) -> Result<Summary, BoltError> {
         self.pair()?;
-        check_controller()?;
+        BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
+            .map_err(BoltError::Controller)?;
         if !confirm::confirm_bolt_get() {
             return Err(BoltError::Cancelled);
         }

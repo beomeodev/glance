@@ -1,8 +1,8 @@
 //! One-shot, mouse-accessible prompts for the diagnostic commands.
 use std::ptr::null_mut;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO,
-    MESSAGEBOX_STYLE, MessageBoxW,
+    IDRETRY, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_RETRYCANCEL,
+    MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE, MessageBoxW,
 };
 use windows_sys::w;
 
@@ -183,9 +183,35 @@ pub fn confirm_bolt() -> bool {
                 키나 버튼을 시험하거나 복구 파일을 실행할 필요가 없습니다.\r\n\r\n\
                 수신기 정보를 확인할까요?"
             ),
-            w!("Glance · Logi Bolt 수신기 확인"),
+            w!("Glance · Logi Bolt 1/2 · 수신기 확인"),
             CONFIRM,
         ) == IDYES
+    }
+}
+
+pub(super) fn retry_bolt(blockers: &crate::conflict::BoltControllers) -> bool {
+    println!("Bolt controller match: {blockers}");
+    let prompt: Vec<u16> = format!(
+        "마우스 제어 앱과 이름이 일치하는 프로세스를 찾았습니다.\r\n\r\n\
+        {blockers}\r\n\r\n\
+        수신기에 요청을 보내지 않았습니다.\r\n\
+        해당 앱을 트레이나 앱 메뉴에서 정상 종료한 뒤 ‘다시 시도’를 누르세요.\r\n\
+        이미 종료했거나 종료 메뉴가 없으면 ‘취소’를 누르고 결과를 확인하세요.\r\n\
+        프로세스나 서비스를 강제 종료하지 마세요.\r\n\r\n\
+        다시 시도하면 실행 중인 앱만 재검사합니다. 등록 정보 조회는 별도로 묻습니다."
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: only fixed diagnostic labels enter this terminated buffer,
+    // live for the synchronous dialog. Cancel is the default; zero also stops.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt · 등록 정보 조회 전 중단"),
+            MB_RETRYCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+        ) == IDRETRY
     }
 }
 
@@ -199,7 +225,7 @@ pub(super) fn confirm_bolt_get() -> bool {
                 일련번호와 응답 원문은 출력하거나 저장하지 않습니다.\r\n\
                 페어링, 버튼 동작, 음량과 키보드 조명은 변경하지 않습니다.\r\n\r\n\
                 Logi Options+를 종료한 상태에서 등록 정보를 조회할까요?"),
-            w!("Glance · Logi Bolt 등록 정보 조회"),
+            w!("Glance · Logi Bolt 2/2 · 등록 정보 조회"),
             CONFIRM,
         ) == IDYES
     }

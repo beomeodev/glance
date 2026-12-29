@@ -191,9 +191,12 @@ fn bolt_error(error: glance::windows::BoltError) -> ExitCode {
         }
         error => error,
     };
-    eprintln!("Bolt stopped: {cause:?}");
-    if matches!(cause, BoltError::Controller(_)) {
-        eprintln!("Check Logi Options+ and other mouse controllers. Do not stop services.");
+    if let BoltError::Controller(blockers) = cause {
+        eprintln!("Bolt stopped: Controller({:?})", blockers.status());
+        eprintln!("Bolt controller check: {blockers}");
+        eprintln!("Do not stop services or force-close background processes.");
+    } else {
+        eprintln!("Bolt stopped: {cause:?}");
     }
     ExitCode::FAILURE
 }
