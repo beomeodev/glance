@@ -1,8 +1,8 @@
 {
-  "build": "995486b",
-  "archive": "Glance-P4MXActions-win-x64-995486b.zip",
-  "sha256": "f3f33f8721bf2e836b79cf56be083e57254444b24a1d1a6a71dbc95d3179bb80",
-  "exe": "dddce1176311ec68e0af22b27a10446acd83b826ee4ea1953796115ea39d269b",
+  "build": "14e9c33",
+  "archive": "Glance-P4MXRepeat-win-x64-14e9c33.zip",
+  "sha256": "f29bf38794671646280534fe4cd847646b687987dc3bb2631cac813e4e1361e7",
+  "exe": "9ede010b30b3c8868546af579b329eb2f27223c2ae5843854b934e310398555c",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "mx-actions-test"
+  "test": "mx-repeat-test"
 }
