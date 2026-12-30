@@ -322,6 +322,7 @@ fn windows_mx_readings_arm_an_observation_without_any_set_request() {
     assert!(report.complete());
     assert_eq!(report.requests(), 17);
     assert_eq!(report.passive_index(), Some(9));
+    assert_eq!(report.action_index(), Some(9));
     let text = report.to_string();
     for line in [
         "Ping OK | HID++ 4.5",
@@ -335,8 +336,34 @@ fn windows_mx_readings_arm_an_observation_without_any_set_request() {
     report.battery = None;
     report.features[2].as_mut().unwrap().index = 14;
     assert_eq!(report.passive_index(), Some(14));
+    assert_eq!(report.action_index(), Some(14));
     report.features[2].as_mut().unwrap().version = 4;
     assert_eq!(report.passive_index(), None);
+    assert_eq!(report.action_index(), None);
+}
+
+#[test]
+fn passive_capability_alone_never_arms_windows_actions() {
+    for n in 0..3 {
+        let mut report = observed_mouse();
+        report.buttons[n].flags = Some(0x21);
+        assert!(report.passive_index().is_some());
+        assert_eq!(report.action_index(), None);
+        let mut report = observed_mouse();
+        report.buttons[n].reporting.as_mut().unwrap().0 ^= 0x10;
+        assert!(report.passive_index().is_some());
+        assert_eq!(report.action_index(), None);
+        let mut report = observed_mouse();
+        report.buttons[n].reporting.as_mut().unwrap().1 = 0;
+        assert!(report.passive_index().is_some());
+        assert_eq!(report.action_index(), None);
+    }
+    let mut report = observed_mouse();
+    report.protocol = Some((4, 4));
+    assert_eq!(report.action_index(), None);
+    report.protocol = Some((4, 5));
+    report.count = Some(7);
+    assert_eq!(report.action_index(), None);
 }
 
 #[test]

@@ -166,6 +166,26 @@ impl Summary {
         Some(controls.index)
     }
 
+    /// Only the exact button configuration that passed the e029ca3 trial.
+    /// Resolve the feature index again each time. Do not pin a battery level.
+    pub(crate) fn action_index(&self) -> Option<u8> {
+        let index = self.passive_index()?;
+        if self.protocol != Some((4, 5)) || self.count != Some(8) {
+            return None;
+        }
+        for ((button, cid), flags) in self
+            .buttons
+            .iter()
+            .zip(TARGETS)
+            .zip([0x0101, 0x0101, 0x0111])
+        {
+            if button.flags != Some(0x0531) || button.reporting != Some((flags, cid)) {
+                return None;
+            }
+        }
+        Some(index)
+    }
+
     pub fn complete(&self) -> bool {
         self.stop.is_none()
             && self.protocol.is_some()

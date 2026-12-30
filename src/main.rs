@@ -40,6 +40,11 @@ fn main() -> ExitCode {
         {
             bolt_scan(BoltTest::Buttons)
         }
+        (Some("mx-actions-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            bolt_scan(BoltTest::Actions)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -70,7 +75,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -154,9 +159,14 @@ fn mx_scan(prompt: bool) -> ExitCode {
 #[cfg(windows)]
 fn bolt_scan(test: BoltTest) -> ExitCode {
     use glance::{bolt_device::Status, windows};
-    let live = matches!(test, BoltTest::Mouse | BoltTest::Buttons);
+    let live = matches!(
+        test,
+        BoltTest::Mouse | BoltTest::Buttons | BoltTest::Actions
+    );
     let prompt = test != BoltTest::Metadata;
-    if test == BoltTest::Buttons {
+    if test == BoltTest::Actions {
+        println!("P4 MX actions | Bolt C548 | 24s | Windows volume and Win+D | no mouse remapping");
+    } else if test == BoltTest::Buttons {
         println!("P4 MX buttons | Bolt C548 | passive 12s | no setting changes");
     } else if live {
         println!("P4 MX live | Bolt C548 | ping + battery + button queries | no changes");
@@ -188,7 +198,22 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            let ok = if test == BoltTest::Buttons {
+            let ok = if test == BoltTest::Actions {
+                match summary.actions_passed() {
+                    Some(passed) => {
+                        println!(
+                            "Check the original volume and windows. No hold repeat in this trial."
+                        );
+                        passed
+                    }
+                    None => {
+                        println!(
+                            "Actions skipped. Expected the previously observed B034 mouse and button settings."
+                        );
+                        false
+                    }
+                }
+            } else if test == BoltTest::Buttons {
                 match summary.buttons_passed() {
                     Some(passed) => {
                         println!(

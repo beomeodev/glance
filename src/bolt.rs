@@ -9,6 +9,7 @@ pub enum Trial {
     Pairing,
     Mouse,
     Buttons,
+    Actions,
 }
 
 pub const VID: u16 = 0x046d;

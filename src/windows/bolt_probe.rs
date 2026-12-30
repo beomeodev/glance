@@ -39,6 +39,8 @@ pub enum BoltError {
     Io(io::Error),
     Worker,
     Guide(u32),
+    Audio(super::volume::Error),
+    Desktop(super::desktop::Error),
     Capture(events::Error),
     Deadline,
     Partial(Box<BoltReport>, Box<BoltError>),
@@ -49,11 +51,16 @@ pub struct BoltReport {
     pub pairing: Summary,
     pub mouse: Option<mx_probe::Summary>,
     signals: Option<Capture>,
+    actions: Option<crate::mx_actions::Trial>,
 }
 
 impl BoltReport {
     pub fn buttons_passed(&self) -> Option<bool> {
         self.signals.as_ref().map(Capture::passed)
+    }
+
+    pub fn actions_passed(&self) -> Option<bool> {
+        self.actions.as_ref().map(crate::mx_actions::Trial::passed)
     }
 
     pub fn requests(&self) -> usize {
@@ -69,6 +76,9 @@ impl std::fmt::Display for BoltReport {
         }
         if let Some(signals) = &self.signals {
             write!(f, "\n{signals}")?;
+        }
+        if let Some(actions) = &self.actions {
+            write!(f, "\n{actions}")?;
         }
         Ok(())
     }
@@ -180,7 +190,7 @@ fn exclusive(endpoint: &Endpoint, role: Role, live: bool) -> Result<OwnedHandle,
     Ok(handle)
 }
 
-fn check_controller() -> Result<(), BoltError> {
+pub(super) fn check_controller() -> Result<(), BoltError> {
     conflict::scan_bolt()
         .require_clear()
         .map_err(BoltError::Controller)
@@ -208,7 +218,7 @@ impl BoltSnapshot {
         if trial == Trial::Metadata {
             return Err(BoltError::Cancelled);
         }
-        let live = matches!(trial, Trial::Mouse | Trial::Buttons);
+        let live = matches!(trial, Trial::Mouse | Trial::Buttons | Trial::Actions);
         self.pair()?;
         BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
             .map_err(BoltError::Controller)?;
@@ -217,6 +227,7 @@ impl BoltSnapshot {
             Trial::Pairing => confirm::confirm_bolt_get(),
             Trial::Mouse => confirm::confirm_mouse_get(),
             Trial::Buttons => confirm::confirm_mouse_buttons(),
+            Trial::Actions => confirm::confirm_mouse_actions(),
             Trial::Metadata => false,
         };
         if !confirmed {
@@ -257,17 +268,22 @@ impl BoltSnapshot {
                 std::sync::mpsc::RecvTimeoutError::Disconnected => BoltError::Worker,
             })??;
         // Use the exact same two exclusive handles as the completed scan.
-        // No GETs or setting changes are allowed during passive observation.
-        if trial == Trial::Buttons
-            && let Some(slot) = report.pairing.observed_slot()
-            && let Some(index) = report
-                .mouse
-                .as_ref()
-                .and_then(mx_probe::Summary::passive_index)
+        // No additional HID sends during either input trial.
+        if let Some(slot) = report.pairing.observed_slot()
+            && let Some(mouse) = report.mouse.as_ref()
         {
-            let mut signals = Capture::new(slot, index);
-            let outcome = observe_buttons(&receiver.long, &mut signals);
-            report.signals = Some(signals);
+            let outcome = match trial {
+                Trial::Buttons if let Some(index) = mouse.passive_index() => {
+                    let mut signals = Capture::new(slot, index);
+                    let outcome = observe_buttons(&receiver.long, &mut signals);
+                    report.signals = Some(signals);
+                    outcome
+                }
+                Trial::Actions if let Some(index) = mouse.action_index() => {
+                    super::mouse_actions::run(&receiver.long, slot, index, &mut report.actions)
+                }
+                _ => Ok(()),
+            };
             if let Err(error) = outcome {
                 return Err(BoltError::Partial(Box::new(report), Box::new(error)));
             }
@@ -281,7 +297,7 @@ fn observe_buttons(handle: &OwnedHandle, signals: &mut Capture) -> Result<(), Bo
     if console::interrupted() {
         return Err(BoltError::Cancelled);
     }
-    let guide = mouse_guide::MouseGuide::open().map_err(BoltError::Guide)?;
+    let guide = mouse_guide::MouseGuide::open(None).map_err(BoltError::Guide)?;
     let start = Instant::now();
     let completed = std::cell::Cell::new(0);
     let result = events::watch::<20>(
@@ -289,7 +305,7 @@ fn observe_buttons(handle: &OwnedHandle, signals: &mut Capture) -> Result<(), Bo
         start,
         Duration::from_secs(mouse_guide::SECONDS),
         Duration::from_millis(50),
-        || !guide.update(start.elapsed().as_millis() as u64, completed.get()),
+        || !guide.update(start.elapsed().as_millis() as u64, completed.get(), None),
         |packet, _| {
             let accepted = signals.feed(packet);
             completed.set(signals.completed());
@@ -315,6 +331,7 @@ impl Receiver {
                     pairing,
                     mouse: None,
                     signals: None,
+                    actions: None,
                 }),
                 Box::new(error),
             )
@@ -323,6 +340,7 @@ impl Receiver {
             pairing,
             mouse: None,
             signals: None,
+            actions: None,
         };
         if live {
             // A per-trial nonzero echo marker to reject stale ping replies.

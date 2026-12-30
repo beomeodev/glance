@@ -1,4 +1,4 @@
-//! Foreground-only guide for the passive MX trial. The caller owns the
+//! MX guide. Only the explicitly armed Win+D phase permits deactivation. The caller owns the
 //! deadline and pumps this window on the same thread as open and drop.
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
@@ -16,6 +16,8 @@ use windows_sys::{
 
 pub(super) const SECONDS: u64 = 12;
 const STOP: usize = 1;
+const STOPPED: isize = 1;
+const SHELL_TRANSITION: isize = 2;
 
 pub(super) struct MouseGuide {
     class: WNDCLASSW,
@@ -27,12 +29,14 @@ pub(super) struct MouseGuide {
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: only our own top-level window uses this class. User data is
-    // zero-initialized and stores only a sticky stop flag, never a pointer.
+    // zero-initialized and stores only a state flag, never a pointer.
     unsafe {
         match msg {
             WM_CLOSE => {}
             WM_COMMAND if wp == STOP => {}
-            WM_ACTIVATE if wp as u16 == WA_INACTIVE as u16 => {}
+            WM_ACTIVATE
+                if wp as u16 == WA_INACTIVE as u16
+                    && GetWindowLongPtrW(hwnd, GWLP_USERDATA) != SHELL_TRANSITION => {}
             WM_POWERBROADCAST if wp == PBT_APMSUSPEND as usize => {}
             // Do not let a side click on this window become browser navigation.
             WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK | WM_NCXBUTTONDOWN
@@ -43,13 +47,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, STOPPED);
     }
     isize::from(msg == WM_POWERBROADCAST)
 }
 
 impl MouseGuide {
-    pub(super) fn open() -> Result<Self, u32> {
+    pub(super) fn open(initial: Option<u8>) -> Result<Self, u32> {
+        let actions = initial.is_some();
         // SAFETY: static UTF-16 literals, a process-lifetime callback and
         // thread-local ownership of all windows and the shared control font.
         unsafe {
@@ -73,10 +78,24 @@ impl MouseGuide {
             };
             let instance = view.class.hInstance;
             view.hwnd = CreateWindowExW(
-                WS_EX_TOPMOST,
+                if actions {
+                    WS_EX_APPWINDOW
+                } else {
+                    WS_EX_TOPMOST
+                },
                 view.class.lpszClassName,
-                w!("Glance  ·  MX Master 3S 버튼 신호 확인"),
-                WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                if actions {
+                    w!("Glance  ·  MX Master 3S 음량과 바탕화면")
+                } else {
+                    w!("Glance  ·  MX Master 3S 버튼 신호 확인")
+                },
+                WS_CAPTION
+                    | WS_SYSMENU
+                    | if actions {
+                        WS_OVERLAPPED | WS_MINIMIZEBOX
+                    } else {
+                        WS_POPUP
+                    },
                 (GetSystemMetrics(SM_CXSCREEN) - 640) / 2,
                 (GetSystemMetrics(SM_CYSCREEN) - 380) / 2,
                 640,
@@ -113,13 +132,23 @@ impl MouseGuide {
             view.countdown = child(w!("STATIC"), w!(""), 26, 18, 570, 30, 0usize)?;
             let label = child(
                 w!("STATIC"),
-                w!("포인터를 이 창 안에 두고 마우스를 움직이지 마세요.\r\n\
+                if actions {
+                    w!("포인터를 창 안에 두고 1초 간격으로 짧게 눌렀다 떼세요.\r\n\
+                        다른 창을 클릭하거나 키를 누르지 마세요.\r\n\r\n\
+                        1.  뒤로  (손목 쪽)    →    음량 내리기\r\n\
+                        2.  앞으로  (손끝 쪽)    →    원래 음량 복원\r\n\
+                        3.  엄지 받침    →    바탕화면 보기\r\n\
+                        4.  바탕화면이 보이면 1초 후 엄지 받침 한 번 더\r\n\r\n\
+                        창이 돌아오지 않으면 시험이 끝난 뒤 Win+D를 누르세요.")
+                } else {
+                    w!("포인터를 이 창 안에 두고 마우스를 움직이지 마세요.\r\n\
                     1초 간격으로 아래 버튼을 한 번씩 가볍게 눌렀다 떼세요.\r\n\r\n\
                     1.  뒤로  (손목 쪽)\r\n\
                     2.  앞으로  (손끝 쪽)\r\n\
                     3.  엄지 받침  (납작한 부분)\r\n\r\n\
                     3/3이 되면 아무것도 누르지 말고 기다리세요.\r\n\
-                    Glance는 버튼 재지정, 음량 조절, Win+D를 실행하지 않습니다."),
+                    Glance는 버튼 재지정, 음량 조절, Win+D를 실행하지 않습니다.")
+                },
                 26,
                 52,
                 580,
@@ -159,7 +188,7 @@ impl MouseGuide {
             }
             ShowWindow(view.hwnd, SW_SHOW);
             SetForegroundWindow(view.hwnd);
-            if !view.update(0, 0) {
+            if GetForegroundWindow() != view.hwnd || !view.update(0, 0, initial) {
                 return Err(ERROR_NOT_READY);
             }
             UpdateWindow(view.hwnd);
@@ -167,7 +196,22 @@ impl MouseGuide {
         }
     }
 
-    pub(super) fn update(&self, elapsed_ms: u64, completed: usize) -> bool {
+    pub(super) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub(super) fn arm_desktop(&self) -> bool {
+        // SAFETY: same thread, never clear a sticky cancellation.
+        unsafe {
+            if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 {
+                return false;
+            }
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, SHELL_TRANSITION);
+            GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) == SHELL_TRANSITION
+        }
+    }
+
+    pub(super) fn pump(&self) -> bool {
         // SAFETY: pump on the creating thread only. A bounded batch ensures
         // the caller can keep checking the absolute trial deadline.
         unsafe {
@@ -186,18 +230,31 @@ impl MouseGuide {
                     }
                 }
             }
-            if GetForegroundWindow() != self.hwnd
-                || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0
-            {
+            GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != STOPPED
+        }
+    }
+
+    pub(super) fn update(&self, elapsed_ms: u64, completed: usize, level: Option<u8>) -> bool {
+        if !self.pump() {
+            return false;
+        }
+        // SAFETY: window and child control live on this thread.
+        unsafe {
+            if level.is_none() && GetForegroundWindow() != self.hwnd {
                 return false;
             }
-            let left = SECONDS.saturating_sub(elapsed_ms / 1000);
+            let duration = if level.is_some() {
+                crate::mx_actions::SECONDS
+            } else {
+                SECONDS
+            };
+            let left = duration.saturating_sub(elapsed_ms / 1000);
             if (left, completed) != self.shown.get() {
-                let text: Vec<u16> =
-                    format!("버튼 신호 확인     {completed}/3     ·     {left}초 남음")
-                        .encode_utf16()
-                        .chain([0])
-                        .collect();
+                let title = match level {
+                    Some(v) => format!("음량 {v}%     ·     {completed}/4     ·     {left}초 남음"),
+                    None => format!("버튼 신호 확인     {completed}/3     ·     {left}초 남음"),
+                };
+                let text: Vec<u16> = title.encode_utf16().chain([0]).collect();
                 if SetWindowTextW(self.countdown, text.as_ptr()) == 0 {
                     return false;
                 }

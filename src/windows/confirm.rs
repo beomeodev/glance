@@ -283,3 +283,33 @@ pub(super) fn confirm_mouse_buttons() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_mouse_actions() -> bool {
+    let prompt: Vec<u16> = format!(
+        "작업을 저장하고 미디어 재생을 멈춘 뒤 Logi Options+를 종료하세요.\r\n\
+        수신기 최대 6회, 마우스 최대 {}회 조회 후 기존 버튼 설정을 확인합니다.\r\n\
+        마우스를 재설정하지 않으므로 기존 버튼 동작도 실행될 수 있습니다.\r\n\r\n\
+        안내창이 뜨면 {}초 안에 한 번씩 짧게 눌렀다 떼세요.\r\n\
+        1. 뒤로 → Windows 전체 음량을 1~2 낮춥니다. 시작 음량은 1 이상이어야 합니다.\r\n\
+        2. 앞으로 → 출력 장치, 음소거와 낮춘 음량이 그대로면 원래 값으로 돌립니다.\r\n\
+        3. 엄지 받침 → Win+D로 바탕화면을 표시합니다.\r\n\
+        4. 바탕화면이 보이면 1초 후 엄지 받침 → Win+D로 창을 복원합니다.\r\n\r\n\
+        중단 시 낮아진 음량은 직접 조절하고 바탕화면이 남으면 Win+D를 누르세요.\r\n\
+        실제로 Windows 음량과 창을 제어하는 시험을 시작할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+        crate::mx_actions::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: prompt lives through the synchronous dialog. Only an explicit
+    // Yes authorizes this one trial, including the Windows actions.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 음량과 바탕화면 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

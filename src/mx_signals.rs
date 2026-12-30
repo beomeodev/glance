@@ -1,4 +1,4 @@
-//! Passive 1B04 trial. Keep only selected button edges. No input dispatch,
+//! 1B04 observations. Keep only selected button edges. No input dispatch,
 //! mapping changes, raw reports, pointer deltas or unrecognized CIDs.
 use std::fmt;
 
@@ -21,6 +21,7 @@ pub(crate) struct Capture {
     index: u8,
     held: Option<usize>,
     edges: [[u8; 2]; 3],
+    clicks: &'static [usize],
     progress: usize,
     stop: Option<Stop>,
 }
@@ -35,9 +36,21 @@ impl Capture {
             index,
             held: None,
             edges: [[0; 2]; 3],
+            clicks: &[0, 1, 2],
             progress: 0,
             stop: (!valid).then_some(Stop::InvalidTarget),
         }
+    }
+
+    pub(crate) fn for_actions(slot: u8, index: u8) -> Self {
+        Self {
+            clicks: &[0, 1, 2, 2],
+            ..Self::new(slot, index)
+        }
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        self.held.is_some()
     }
 
     /// False means stop. A rejected report invalidates the entire trial.
@@ -94,9 +107,9 @@ impl Capture {
             _ => return Err(Stop::Overlap),
         };
         self.held = current;
-        // At most six accepted transitions plus one mismatch before stopping.
+        // At most eight accepted transitions plus one mismatch before stopping.
         self.edges[button][edge] += 1;
-        if self.progress != button * 2 + edge {
+        if self.clicks.get(self.completed()) != Some(&button) || self.progress % 2 != edge {
             return Err(Stop::OutOfOrder);
         }
         self.progress += 1;
@@ -108,7 +121,7 @@ impl Capture {
     }
 
     pub(crate) fn passed(&self) -> bool {
-        self.stop.is_none() && self.progress == BUTTONS.len() * 2 && self.held.is_none()
+        self.stop.is_none() && self.progress == self.clicks.len() * 2 && self.held.is_none()
     }
 }
 
