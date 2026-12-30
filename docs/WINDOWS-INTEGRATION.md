@@ -147,3 +147,11 @@ Windows Terminal은 PowerShell, 여러 SSH 세션, tmux, Codex, 편집기, 암�
 | 명령 입력 중, Codex, Vim, 암호 프롬프트, 다중 pane, 접속 단절 | 문자가 삽입되거나 줄이 제출되지 않는다. 복귀 후 뒤늦은 실행도 없다. |
 | 한 손으로 마우스 볼륨 조절 중 연결 해제 | 반복이 멈추고 기본 장치가 바뀌어도 음량이 계속 변하지 않는다. |
 | GPU 없는 환경, 성능 카운터 실패, 절전 복귀 | 해당 영역만 미확인 처리하고 입력·배터리·마우스는 계속 작동한다. |
+
+## 상태 조명 일괄 시험의 측정 범위
+
+[상태 조명 시험](P3-STATUS.md)은 K100을 제어하기 전에 약 3초간 한 구간만 측정한다. 측정 스레드의 결과 대기 한도는 10초다. CPU는 GetSystemTimes 두 표본, RAM은 GlobalMemoryStatusEx의 마지막 값, GPU는 시작 시 열거한 활성 엔진별 PDH 표본 두 개로 계산한다. 각 소스의 조회 실패는 해당 영역의 미확인 상태로 남긴다. 사용률 확인을 위해 별도 프로세스를 시작하지 않는다.
+
+GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw)와 [와일드카드 경로 확장](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhexpandwildcardpathw)을 따른다. 경로 목록은 최대 1MiB, 수집 대상은 4,096개까지다. [PowerToys의 GPU 인스턴스 표기](https://github.com/microsoft/PowerToys/blob/997649d1a9a3b01f0bad83d4f06e0de38f2cd53b/src/modules/cmdpal/ext/Microsoft.CmdPal.Ext.PerformanceMonitor/DevHome/Helpers/GPUStats.cs#L638-L675)와 [MIT 라이선스](https://github.com/microsoft/PowerToys/blob/997649d1a9a3b01f0bad83d4f06e0de38f2cd53b/LICENSE)를 확인하고 형식만 참고했다. 한국어 Windows의 실제 인스턴스 이름과 드라이버별 지원은 미확인이다. 장치·프로세스 식별값과 원시 경로는 출력하지 않는다.
+
+마우스는 충전 케이블 시험에서 관측한 두 상태를 이용한다. Bolt 조회를 마치고 핸들을 놓은 뒤 K100을 연다. 안내창 스레드가 전경에 있을 때 [GetKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeystate)로 Caps·Num·Scroll의 토글 비트만 한 번 읽는다. Insert는 미확인이다. 조명 변화 시점과 프레임은 소프트웨어 모드 진입 전에 계산한다. 조명 시험 중 별도 성능 조회와 마우스 조회는 없다.

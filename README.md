@@ -71,6 +71,8 @@ cargo run --release --locked -- enumerate
 
 [P4 MX 일괄 시험](docs/P4-MX-BATCH.md)에서 `186a503`으로 95%에서 충전 신호·외부 전원 0 → 1 → 0, 버튼과 가로 휠 설정 유지, 두 차례 통신 재개를 확인했다. 완충과 실제 무선 단절 후 복귀는 미확인이다.
 
+[K100 + MX 상태 조명 일괄 시험](docs/P3-STATUS.md)은 MX 배터리, CPU·RAM·GPU 사용률과 잠금 키 상태를 시작할 때 한 번 측정한다. K100에 15초간 표시하며 충전 점멸·감광·소등·복원 예시를 자동으로 보여 준다. 이 시험의 Windows 실기 결과는 아직 없다.
+
 ## 미리보기
 
 ![Glance 데모에서 생성한 K100 키별 조명 예시](demo/keyboard.svg)
