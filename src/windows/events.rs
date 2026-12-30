@@ -1,5 +1,5 @@
-//! P2 E uses only the verified read-only FF42:0002 collection. The command
-//! session can restore hardware mode independently of a stalled input driver.
+//! Bounded passive HID reads. P2 E uses the keyboard input collection and
+//! P4 uses the already verified long Bolt handle. The worker never writes.
 use super::console;
 use crate::events::{REPORT_LEN, Summary, WINDOW_MS};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -21,8 +21,7 @@ use windows_sys::Win32::{
     },
 };
 
-type Packet = [u8; REPORT_LEN];
-type Update = Result<Option<Packet>, Error>;
+type Update<const N: usize> = Result<Option<[u8; N]>, Error>;
 const REPORT_LIMIT: usize = 4096;
 const CANCEL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -67,11 +66,36 @@ pub(super) fn capture(
     start: Instant,
     cancelled: impl Fn() -> bool,
 ) -> Result<Summary, Error> {
+    let mut summary = Summary::default();
+    watch::<REPORT_LEN>(
+        handle,
+        start,
+        Duration::from_millis(WINDOW_MS),
+        CANCEL_INTERVAL,
+        cancelled,
+        |packet, elapsed| {
+            summary.observe(packet, elapsed);
+            true
+        },
+    )?;
+    Ok(summary)
+}
+
+/// Called on the guide's thread. The callback may end a trial immediately
+/// on a malformed packet. The worker still drains the pending operation.
+pub(super) fn watch<const N: usize>(
+    handle: &OwnedHandle,
+    start: Instant,
+    duration: Duration,
+    interval: Duration,
+    mut cancelled: impl FnMut() -> bool,
+    observe: impl FnMut(&[u8; N], u64) -> bool,
+) -> Result<(), Error> {
     if cancelled() || console::interrupted() {
         return Err(Error::Cancelled);
     }
     let window = Arc::new(Window {
-        deadline: start + Duration::from_millis(WINDOW_MS),
+        deadline: start + duration,
         stop: event()?,
         submitted: AtomicBool::new(false),
     });
@@ -87,23 +111,24 @@ pub(super) fn capture(
             let _ = sender.send(result.map(|()| None));
         })
         .map_err(setup)?;
-    let result = collect(incoming, start, &window, cancelled);
+    let result = collect(incoming, start, &window, interval, cancelled, observe);
     // SAFETY: the shared event remains live even if the worker is stuck in
     // ReadFile or draining cancellation. Never join on the restoration path.
     unsafe { SetEvent(window.stop.as_raw_handle()) };
     result
 }
 
-fn collect(
-    incoming: Receiver<Update>,
+fn collect<const N: usize>(
+    incoming: Receiver<Update<N>>,
     start: Instant,
     window: &Window,
-    cancelled: impl Fn() -> bool,
-) -> Result<Summary, Error> {
-    let mut summary = Summary::default();
+    interval: Duration,
+    mut cancelled: impl FnMut() -> bool,
+    mut observe: impl FnMut(&[u8; N], u64) -> bool,
+) -> Result<(), Error> {
     loop {
         let remaining = window.deadline.saturating_duration_since(Instant::now());
-        let update = incoming.recv_timeout(remaining.min(CANCEL_INTERVAL));
+        let update = incoming.recv_timeout(remaining.min(interval));
         if cancelled() || console::interrupted() {
             return Err(Error::Cancelled);
         }
@@ -112,19 +137,27 @@ fn collect(
             Err(RecvTimeoutError::Disconnected) => return Err(Error::Read(ERROR_GEN_FAILURE)),
             Ok(Ok(None)) => break,
             _ if Instant::now() >= window.deadline => break,
-            Ok(Ok(Some(packet))) => summary.observe(&packet, start.elapsed().as_millis() as u64),
+            Ok(Ok(Some(packet))) => {
+                if !observe(&packet, start.elapsed().as_millis() as u64) {
+                    break;
+                }
+            }
             Err(RecvTimeoutError::Timeout) => continue,
         }
     }
     // A silent collection is valid only after a read was actually submitted.
     if window.submitted.load(Ordering::Acquire) {
-        Ok(summary)
+        Ok(())
     } else {
         Err(Error::NotStarted)
     }
 }
 
-fn listen(device: &OwnedHandle, window: &Window, sender: &SyncSender<Update>) -> Result<(), Error> {
+fn listen<const N: usize>(
+    device: &OwnedHandle,
+    window: &Window,
+    sender: &SyncSender<Update<N>>,
+) -> Result<(), Error> {
     if window.stopped()? {
         return Err(Error::NotStarted);
     }
@@ -144,13 +177,13 @@ fn listen(device: &OwnedHandle, window: &Window, sender: &SyncSender<Update>) ->
     Err(Error::ReportLimit)
 }
 
-fn read(device: &OwnedHandle, window: &Window, ready: &OwnedHandle) -> Update {
+fn read<const N: usize>(device: &OwnedHandle, window: &Window, ready: &OwnedHandle) -> Update<N> {
     if window.stopped()? {
         return Ok(None);
     }
     let handles = [window.stop.as_raw_handle(), ready.as_raw_handle()];
     let raw = device.as_raw_handle();
-    let mut packet = [0; REPORT_LEN];
+    let mut packet = [0; N];
     let len = packet.len() as u32;
     let mut state = OVERLAPPED {
         hEvent: handles[1],
@@ -219,7 +252,14 @@ mod tests {
         };
         let quiet = |cancel| {
             let (_sender, incoming) = sync_channel(0);
-            collect(incoming, start, &window, || cancel)
+            collect::<REPORT_LEN>(
+                incoming,
+                start,
+                &window,
+                CANCEL_INTERVAL,
+                || cancel,
+                |_, _| true,
+            )
         };
         assert!(matches!(quiet(false), Err(Error::NotStarted)));
         window.submitted.store(true, Ordering::Release);
@@ -246,13 +286,22 @@ mod tests {
         let ready = event().unwrap();
         file.set_len(REPORT_LEN as u64 - 1).unwrap();
         assert!(matches!(
-            read(&handle, &window, &ready),
+            read::<REPORT_LEN>(&handle, &window, &ready),
             Err(Error::Read(ERROR_BAD_LENGTH))
         ));
         file.set_len(REPORT_LEN as u64).unwrap();
-        assert!(matches!(read(&handle, &window, &ready), Ok(Some(_))));
+        assert!(matches!(
+            read::<REPORT_LEN>(&handle, &window, &ready),
+            Ok(Some(_))
+        ));
+        // The MX watch uses a different exact packet size.
+        file.set_len(20).unwrap();
+        assert!(matches!(read::<20>(&handle, &window, &ready), Ok(Some(_))));
         // SAFETY: the window owns this event through the following read.
         unsafe { SetEvent(window.stop.as_raw_handle()) };
-        assert!(matches!(read(&handle, &window, &ready), Ok(None)));
+        assert!(matches!(
+            read::<REPORT_LEN>(&handle, &window, &ready),
+            Ok(None)
+        ));
     }
 }
