@@ -188,6 +188,29 @@ impl Transport for Device {
 }
 
 #[test]
+fn observed_status_snapshot_matches_the_windows_summary() {
+    // 1cd92c3 logged the rounded metrics and totals. Transport replies are synthetic.
+    let mut io = Device::default();
+    let summary = run(
+        &mut io,
+        &Window::default(),
+        MX,
+        [Some(6.1), Some(38.0), Some(14.3)],
+        LOCKS,
+    )
+    .unwrap();
+    assert_eq!(summary.expected_attempts(), 32);
+    assert_eq!((summary.sent, summary.planned), (10, 10));
+    assert!(summary.passed());
+    assert!(!summary.already_hardware && !io.software);
+    assert_eq!(
+        summary.to_string(),
+        "Status | MX=95% Discharging | pad=9 | CPU=6.1%(1/4) | RAM=38.0%(2/4) | GPU=14.3%(1/4) | Caps/Num/Scroll=off/on/off\n\
+         Preview charge/dim/off/wake | frame ACKs=10/10 stopped=false | result=MATCH"
+    );
+}
+
+#[test]
 fn mock_device_sends_only_deadline_frames_and_verifies_return() {
     let mut io = Device::default();
     let summary = run(&mut io, &Window::default(), MX, METRICS, LOCKS).unwrap();
