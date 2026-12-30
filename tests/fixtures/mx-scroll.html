@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ko" data-glance="__GLANCE_NONCE__" data-state="W">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uRnx5hNBF0KWzvf6rdRnE424x1VoRiTwYxIAm5TvjlU='; style-src 'sha256-JwjdRlnB3bMJ8kyCfkj2Ie3BqNIzBzCY7F8/gKS7hkI='; base-uri 'none'; form-action 'none'">
+<title>Glance · 엄지 가로 휠 시험</title>
+<style>
+* { box-sizing: border-box }
+body {
+  margin: auto;
+  padding: clamp(14px, 3vh, 40px) clamp(14px, 4vw, 80px);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  color: #f5f9ff;
+  background: #101c30;
+  font: 16px/1.5 system-ui, "Malgun Gothic", sans-serif;
+  word-break: keep-all;
+  user-select: none;
+}
+header, .intro, footer, .progress, .brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+header { font-size: 14px; color: #afc1d8 }
+.brand { font-size: 20px; color: white; font-weight: 700; letter-spacing: -.6px }
+.brand::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  background: #69e9cd;
+  border-radius: 5px 50% 50% 50%;
+  transform: rotate(45deg);
+  box-shadow: inset 0 0 0 6px #69e9cd, inset 0 0 0 12px #101c30;
+}
+.intro { margin: clamp(16px, 4vh, 50px) 0 clamp(16px, 3vh, 40px) }
+h1 { margin: 0; font-size: clamp(22px, 2.4vw, 38px); letter-spacing: -.04em }
+p { margin: 4px 0 0; color: #c4d3e6; font-size: clamp(14px, 1.3vw, 19px) }
+.progress { flex: none }
+.progress span {
+  display: inline-block;
+  min-width: 8em;
+  text-align: center;
+  font-weight: 650;
+  padding: .72em .45em;
+  border: 1px solid #48617f;
+  color: #d8e5f7;
+  background: #1b2d47;
+  border-radius: 10px;
+}
+.progress [data-seen="true"] { color: #063c30; background: #71f2be; border-color: #71f2be }
+.frame {
+  flex: 1;
+  position: relative;
+  min-height: 55vh;
+  border-radius: 14px;
+  overflow: hidden;
+  outline: 2px solid #48617f;
+}
+[data-state="A"] .frame { outline-color: #69e9cd }
+[data-state="X"] .frame { opacity: .65 }
+.frame::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(50% - 10px);
+  border: 10px solid transparent;
+  border-top-color: #69e9cd;
+  pointer-events: none;
+}
+#sheet {
+  width: 100%;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: none;
+  background: #f8fafc;
+  color: #384e68;
+  scrollbar-color: #6e88a6 #e4ebf5;
+}
+#columns { display: flex; width: max-content; height: 100% }
+.column {
+  display: grid;
+  flex: none;
+  width: clamp(100px, 9vw, 160px);
+  grid-template-rows: repeat(6, 1fr);
+  border-right: 1px solid #d6e0ed;
+  font: 600 clamp(15px, 1.4vw, 22px) Consolas, monospace;
+  letter-spacing: .04em;
+}
+.column > * { display: grid; place-items: center }
+.column b { background: #214671; font-size: 1.22em; color: white }
+.column:nth-child(5n) b { background: #215e93 }
+.column:nth-child(100) b { background: #007564 }
+.column:nth-child(100) span { background: #d7f4ed; color: #0e6659 }
+.column span { border-top: 1px solid #dce5ef }
+.column span:nth-child(odd) { background: #edf3fa }
+footer { margin-top: clamp(12px, 2.6vh, 28px); color: #afc1d8; font-size: 14px }
+footer span:last-child { flex: none }
+kbd { padding: .15em .5em; border-radius: 5px; border: 1px solid #657a96; color: white }
+@media (max-width: 900px) {
+  .intro { align-items: start; flex-direction: column }
+  .progress, footer { font-size: 13px }
+  .progress span { padding: .45em }
+}
+@media (max-height: 610px) {
+  header { display: none }
+  .intro { margin-top: 0; gap: 6px }
+  .progress span { padding: .35em }
+  .column { font-size: 14px }
+}
+</style>
+</head>
+<body>
+<header><span class="brand">Glance</span><span>MX Master 3S　/　가로 휠 시험　·　최대 30초</span></header>
+<div class="intro">
+  <div aria-live="polite">
+    <h1 id="heading">포인터를 아래 표 가운데에 두세요</h1>
+    <p id="hint">엄지 가로 휠을 한쪽으로 조금만 돌리세요. 클릭은 필요 없어요.</p>
+  </div>
+  <div class="progress">
+    <span id="left">← 왼쪽 대기</span>
+    <span id="right">오른쪽 대기 →</span>
+  </div>
+</div>
+<div class="frame">
+  <div id="sheet" role="region" aria-label="가로 스크롤 시험표">
+    <div id="columns"></div>
+  </div>
+</div>
+<footer><span>포인터가 표를 벗어나거나 창을 바꾸면 시험이 중단됩니다.</span><span><kbd>Esc</kbd> 중단</span></footer>
+<script>
+'use strict'
+const byId = id => document.getElementById(id)
+const root = document.documentElement
+const nonce = root.dataset.glance
+const sheet = byId('sheet')
+byId('columns').innerHTML = Array.from({length: 199}, (_, i) => {
+  const n = String(i + 1).padStart(3, '0')
+  const cells = ['A', 'B', 'C', 'D', 'E'].map(row => '<span>' + row + n + '</span>')
+  return '<div class="column"><b>' + n + '</b>' + cells.join('') + '</div>'
+}).join('')
+
+// Set the initial position once. All subsequent movement is native scrolling.
+sheet.scrollLeft = (sheet.scrollWidth - sheet.clientWidth) / 2
+let state = 'W', mask = 0, inside = false
+let previous = sheet.scrollLeft, anchor = previous, direction = 0, lastWheel = 0
+let received = 0, settleTimer = null
+const passive = {passive: true}
+
+function show() {
+  root.dataset.state = state
+  document.title = 'Glance-' + nonce + '-' + state + mask + ' 엄지 가로 휠 시험'
+  const done = (mask & 3) === 3
+  if (mask & 1) {
+    byId('left').dataset.seen = 'true'
+    byId('left').textContent = '← 왼쪽 확인'
+  }
+  if (mask & 2) {
+    byId('right').dataset.seen = 'true'
+    byId('right').textContent = '오른쪽 확인 →'
+  }
+  if (state === 'X') {
+    byId('heading').textContent = '시험을 종료했어요'
+    byId('hint').textContent = 'Glance 결과 창에서 최종 판정을 확인하세요. 이 탭은 닫아도 됩니다.'
+  } else if (mask === 7) {
+    byId('heading').textContent = '가로 스크롤 확인 완료'
+    byId('hint').textContent = '2초 후 Glance 결과 창을 확인하세요. 이 탭은 그때 닫아도 됩니다.'
+  } else if (done) {
+    byId('heading').textContent = '양쪽 모두 움직였어요'
+    byId('hint').textContent = '휠에서 손을 떼고 잠시 기다리세요. 포인터는 표 안에 그대로 두세요.'
+  } else if (state === 'A') {
+    byId('heading').textContent = mask ? '이제 반대로 조금만 돌리세요' : '엄지 휠을 한쪽으로 조금만 돌리세요'
+    byId('hint').textContent = mask
+      ? '양쪽이 초록색으로 바뀌면 휠에서 손을 떼세요.'
+      : '한 방향이 초록색으로 바뀔 때까지 기다리세요. 버튼과 세로 휠은 사용하지 마세요.'
+  }
+}
+
+function cancel() {
+  if (state !== 'X') {
+    clearTimeout(settleTimer)
+    state = 'X'
+    show()
+  }
+}
+function update() {
+  const ready = inside && document.hasFocus() && document.visibilityState === 'visible'
+  if (!ready && state === 'A') cancel()
+  if (ready && state === 'W') {
+    previous = anchor = sheet.scrollLeft
+    state = 'A'
+    show()
+  }
+}
+
+function enter(e) {
+  if (!e.isTrusted || e.pointerType !== 'mouse' || inside) return
+  inside = true
+  update()
+}
+sheet.addEventListener('pointerenter', enter, passive)
+sheet.addEventListener('pointermove', enter, passive)
+sheet.addEventListener('pointerleave', () => { inside = false; update() }, passive)
+sheet.addEventListener('pointercancel', cancel, passive)
+window.addEventListener('focus', update)
+window.addEventListener('blur', () => { if (state === 'A') cancel() })
+window.addEventListener('pagehide', cancel)
+window.addEventListener('keydown', e => { if (e.key === 'Escape') cancel() })
+document.addEventListener('visibilitychange', update)
+window.addEventListener('resize', () => { if (state === 'A') cancel() })
+
+// Both directions must have moved the view before timing the quiet interval.
+function settle() {
+  if (mask !== 3 || state !== 'A') return
+  clearTimeout(settleTimer)
+  settleTimer = setTimeout(() => {
+    update()
+    if (state === 'A' && mask === 3) {
+      mask = 7
+      show()
+    }
+  }, 750)
+}
+
+// Glance allows one tick per direction. A second trusted tick of the same
+// sign is ambiguous, even before the first tick has produced a scroll.
+sheet.addEventListener('wheel', e => {
+  if (state !== 'A' || !e.isTrusted) return
+  settle()
+  if (!e.deltaX) return
+  const bit = e.deltaX < 0 ? 1 : 2
+  if (e.ctrlKey || e.buttons || (received & bit)) { cancel(); return }
+  received |= bit
+  direction = Math.sign(e.deltaX)
+  lastWheel = e.timeStamp
+  anchor = previous
+}, passive)
+
+sheet.addEventListener('scroll', e => {
+  const current = sheet.scrollLeft
+  const travel = current - previous
+  previous = current
+  if (state !== 'A' || !e.isTrusted || !travel) return
+  settle()
+  if (mask >= 3 || !direction || e.timeStamp < lastWheel || e.timeStamp - lastWheel > 750) return
+  if (travel * direction < 0) anchor = current
+  if ((current - anchor) * direction < 4) return
+  mask |= direction < 0 ? 1 : 2
+  direction = 0
+  show()
+  settle()
+}, passive)
+
+if (!/^[0-9a-f]{32}$/.test(nonce)) cancel()
+else {
+  // A browser whose window title cannot be identified should not leave
+  // the user waiting after the diagnostic has already timed out.
+  setTimeout(() => { if (mask !== 7) cancel() }, 30000)
+  show()
+  inside = sheet.matches(':hover')
+  update()
+}
+</script>
+</body>
+</html>

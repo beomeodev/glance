@@ -11,6 +11,7 @@ use crate::{
     devices::{Collection, Interface},
     mx_input, mx_probe,
     mx_reports::Reports,
+    mx_scroll,
     mx_signals::Capture,
     mx_wheel,
 };
@@ -46,6 +47,10 @@ pub enum BoltError {
     Desktop(super::desktop::Error),
     Capture(events::Error),
     Deadline,
+    Fixture,
+    OpenPage,
+    ScrollSession,
+    ScrollTarget(super::scroll_target::Error),
     Partial(Box<BoltReport>, Box<BoltError>),
 }
 
@@ -58,6 +63,7 @@ pub struct BoltReport {
     repeat: Option<crate::mx_repeat::Trial>,
     input: Option<mx_input::Trial>,
     wheel: Option<mx_wheel::Trial>,
+    scroll: Option<mx_scroll::Trial>,
 }
 
 impl BoltReport {
@@ -79,6 +85,10 @@ impl BoltReport {
 
     pub fn wheel_passed(&self) -> Option<bool> {
         self.wheel.as_ref().map(mx_wheel::Trial::passed)
+    }
+
+    pub fn scroll_passed(&self) -> Option<bool> {
+        self.scroll.as_ref().map(mx_scroll::Trial::passed)
     }
 
     pub fn requests(&self) -> usize {
@@ -106,6 +116,9 @@ impl std::fmt::Display for BoltReport {
         }
         if let Some(wheel) = &self.wheel {
             write!(f, "\n{wheel}")?;
+        }
+        if let Some(scroll) = &self.scroll {
+            write!(f, "\n{scroll}")?;
         }
         Ok(())
     }
@@ -253,6 +266,7 @@ impl BoltSnapshot {
                 | Trial::Repeat
                 | Trial::Input
                 | Trial::Wheel
+                | Trial::Scroll
         );
         self.pair()?;
         BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
@@ -266,6 +280,7 @@ impl BoltSnapshot {
             Trial::Repeat => confirm::confirm_mouse_repeat(),
             Trial::Input => confirm::confirm_mouse_input(),
             Trial::Wheel => confirm::confirm_mouse_wheel(),
+            Trial::Scroll => confirm::confirm_mouse_scroll(),
             Trial::Metadata => false,
         };
         if !confirmed {
@@ -299,7 +314,7 @@ impl BoltSnapshot {
                     .run(
                         live,
                         match trial {
-                            Trial::Wheel => mx_probe::WheelQuery::Details,
+                            Trial::Wheel | Trial::Scroll => mx_probe::WheelQuery::Details,
                             Trial::Repeat | Trial::Input => mx_probe::WheelQuery::Index,
                             _ => mx_probe::WheelQuery::None,
                         },
@@ -329,13 +344,21 @@ impl BoltSnapshot {
                 Trial::Actions if let Some(index) = mouse.action_index() => {
                     super::mouse_actions::run(&receiver.long, slot, index, &mut report.actions)
                 }
-                Trial::Wheel
+                Trial::Wheel | Trial::Scroll
                     if let Some((buttons, battery, Some(wheel))) = mouse.input_indices()
                         && let Some(info) = mouse.wheel_info() =>
                 {
                     let reports = Reports::new(slot, buttons, battery, Some(wheel));
-                    let wheel = report.wheel.insert(mx_wheel::Trial::new(reports, info));
-                    observe_wheel(&receiver.long, wheel)
+                    if trial == Trial::Scroll {
+                        report.scroll = mx_scroll::Trial::new(reports, info);
+                        match report.scroll.as_mut() {
+                            Some(scroll) => super::mouse_scroll::run(&receiver.long, scroll),
+                            None => Ok(()),
+                        }
+                    } else {
+                        let wheel = report.wheel.insert(mx_wheel::Trial::new(reports, info));
+                        observe_wheel(&receiver.long, wheel)
+                    }
                 }
                 Trial::Repeat | Trial::Input
                     if let Some((buttons, battery, wheel)) = mouse.input_indices() =>
@@ -493,6 +516,7 @@ impl Receiver {
                     repeat: None,
                     input: None,
                     wheel: None,
+                    scroll: None,
                 }),
                 Box::new(error),
             )
@@ -505,6 +529,7 @@ impl Receiver {
             repeat: None,
             input: None,
             wheel: None,
+            scroll: None,
         };
         if live {
             // A per-trial nonzero echo marker to reject stale ping replies.

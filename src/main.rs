@@ -60,6 +60,11 @@ fn main() -> ExitCode {
         {
             bolt_scan(BoltTest::Wheel)
         }
+        (Some("mx-scroll-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            bolt_scan(BoltTest::Scroll)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -90,7 +95,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -182,9 +187,14 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
             | BoltTest::Repeat
             | BoltTest::Input
             | BoltTest::Wheel
+            | BoltTest::Scroll
     );
     let prompt = test != BoltTest::Metadata;
-    if test == BoltTest::Wheel {
+    if test == BoltTest::Scroll {
+        println!(
+            "P4 MX scroll | Bolt C548 | 30s | real Windows horizontal scroll | local browser test"
+        );
+    } else if test == BoltTest::Wheel {
         println!("P4 MX wheel | Bolt C548 | 15s | guide only | no setting changes");
     } else if test == BoltTest::Input {
         println!("P4 MX input | Bolt C548 | passive 30s | guide window + receiver only");
@@ -226,7 +236,22 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            let ok = if test == BoltTest::Wheel {
+            let ok = if test == BoltTest::Scroll {
+                match summary.scroll_passed() {
+                    Some(passed) => {
+                        println!(
+                            "Check both directions and stopping on the test page. Close the test tab manually."
+                        );
+                        passed
+                    }
+                    None => {
+                        println!(
+                            "Scroll trial skipped. Check the B034 settings and the observed 2150 Diverted mode."
+                        );
+                        false
+                    }
+                }
+            } else if test == BoltTest::Wheel {
                 match summary.wheel_passed() {
                     Some(passed) => {
                         println!(

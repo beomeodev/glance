@@ -9,7 +9,7 @@ use std::fmt;
 
 pub(crate) const SECONDS: u64 = 15;
 const SETTLE_MS: u64 = 750;
-const WHEEL_DELTA: i64 = 120;
+pub(crate) const WHEEL_DELTA: i64 = 120;
 const PIXELS_PER_DETENT: i64 = 48;
 const LIMIT: i64 = 4096;
 const MIN_TRAVEL: i32 = 4;
@@ -25,12 +25,12 @@ pub(crate) struct View {
 /// Fixed-point conversion. Keep fractional increments across packets so
 /// a slow turn and the same movement in one report travel equally far.
 #[derive(Default)]
-struct Rotation {
+pub(crate) struct Rotation {
     remainder: i64,
 }
 
 impl Rotation {
-    fn units(&mut self, info: WheelInfo, rotation: i16) -> i64 {
+    pub(crate) fn units(&mut self, info: WheelInfo, rotation: i16) -> i64 {
         // Widen before negating. Use the reported positive direction once.
         // The device's inversion setting is diagnostic, not a second flip.
         let sign = if info.positive_right { 1 } else { -1 };

@@ -32,6 +32,8 @@ mod mx_repeat;
 #[cfg(any(windows, test))]
 mod mx_reports;
 #[cfg(any(windows, test))]
+mod mx_scroll;
+#[cfg(any(windows, test))]
 mod mx_signals;
 #[cfg(any(windows, test))]
 mod mx_wheel;

@@ -400,3 +400,33 @@ pub(super) fn confirm_mouse_wheel() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_mouse_scroll() -> bool {
+    let prompt: Vec<u16> = format!(
+        "작업을 저장하고 민감한 창과 Logi Options+를 닫으세요.\r\n\
+        수신기 최대 6회, 마우스 최대 {}회 조회 후 가로 휠이 앞서 확인한\r\n\
+        HID++ 전용 모드(2150 Diverted)일 때만 시험합니다.\r\n\r\n\
+        기본 브라우저의 새 탭에서 로컬 임시 HTML 파일을 엽니다.\r\n\
+        엄지 휠을 돌리면 Glance가 Windows에 실제 가로 스크롤 입력을 보냅니다(SendInput).\r\n\
+        좌우 1회씩만 보내며 장치 설정과 음량은 바꾸지 않습니다.\r\n\r\n\
+        탭이 열리는 시간까지 최대 {}초입니다. 포인터를 표 가운데에 두세요.\r\n\
+        한쪽 표시가 초록색이 될 때까지 엄지 휠을 천천히 돌린 뒤 반대로 돌리세요.\r\n\
+        양쪽 표시가 켜지면 손을 떼고 탭을 그대로 두세요. Esc로 중단할 수 있습니다.\r\n\
+        종료 시 Glance가 임시 파일을 삭제합니다. 결과는 콘솔에서 확인하고 탭은 직접 닫으세요.\r\n\r\n\
+        브라우저 가로 스크롤 시험을 시작할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+        crate::mx_scroll::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: the prompt remains live during this default-No modal dialog.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 브라우저 가로 스크롤 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
