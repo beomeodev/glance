@@ -216,6 +216,29 @@ fn real_input_clock_drives_dim_dark_and_wake_without_duplicate_frames() {
 }
 
 #[test]
+fn seven_valid_samples_without_a_bucket_change_match_the_74a9cb5_report() {
+    // The Windows report includes totals only. Input timings here are synthetic.
+    let guide = Guide {
+        inputs: vec![1000, 2000, 2100, 17000],
+        ..Guide::default()
+    };
+    let mut io = Device::new(&guide);
+    let report = io.run(MX).unwrap();
+    assert!(report.passed() && !io.software);
+    assert_eq!(report.expected_attempts(), 28);
+    assert_eq!(io.writes + 13, report.expected_attempts());
+    assert_eq!(io.frames.len(), 6);
+    assert_eq!(
+        report.to_string(),
+        concat!(
+            "Live | Caps changes=2 | locks restored=true | dim=true off=true wake=true\n",
+            "Samples=7 valid CPU/RAM/GPU=7/7/7 | gauge changes=0 | frame ACKs=6 suppressed=6 ",
+            "| stage=Done end=Complete result=MATCH"
+        )
+    );
+}
+
+#[test]
 fn no_caps_or_no_wake_means_deadline_and_no_autoplay() {
     for flip in [false, true] {
         let guide = Guide {
