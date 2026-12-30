@@ -225,3 +225,9 @@ cargo run --release --locked -- enumerate
 
 - [`a053e41` 실기](P4-MX-WHEEL.md)에서 전용 보고 모드와 안내창의 양방향 스크롤을 확인했다. Windows 기본 가로 입력은 0건이었다. 마지막 정지 조건은 시간 초과로 확인하지 못했다. 일반 앱에서는 아직 가로 스크롤을 보내지 않는다.
 - 실기 해상도와 회전 방향별 건수를 사용하고 순서·크기·시각은 합성해 750ms 정지 판정과 시간 초과를 구분하는 회귀 시험을 추가했다. macOS Rust 259건, fmt, macOS 및 Windows MSVC 대상 Clippy 통과. 실행 파일과 공용 실행기 지정 빌드는 변경하지 않았다.
+
+### MX 브라우저 가로 스크롤 시험
+
+- `5dace49`에서 [실제 Windows 가로 입력과 브라우저 이동을 구분하는 시험](P4-MX-SCROLL.md)을 추가했다. 인덱스와 설정을 다시 조회하고 시험 탭의 상태를 확인한 뒤 한 번씩만 보낸다. 다른 앱에 적용되는 상주 기능은 아직 없다. 시험용 로컬 HTML은 빌드 때 포함한다. 시스템 브라우저를 사용하며 새 Rust 패키지나 웹 서버가 필요 없다.
+- macOS Rust 266건, fmt·Clippy, 데모, 격리 ZLE와 Release 모의 실행, PowerShell 실행기 20건 및 기준선 12건 통과. Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 통과. `node tests/mx-scroll.test.mjs`에서 시험 탭 상태 전이와 중복 입력 거부를 검사했다. Mac의 Chromium에서 세 화면 크기로 가로 휠 자동 입력, 양방향 이동, 750ms 정지와 Esc를 확인했다.
+- Windows의 HTML 연결 프로그램, 브라우저 제목과 포커스 판정, 실제 MX 회전에서 Windows 입력으로 이어지는 경로는 미검증이다. 다음은 공용 실행기로 이 경로를 한 번에 확인하는 것이다.

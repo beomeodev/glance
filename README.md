@@ -24,6 +24,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node tests/demo.test.mjs
+node tests/mx-scroll.test.mjs
 ~~~
 
 `mock`은 빌드에 포함된 [기본값](config.example.toml)을 읽고 합성 장치, 가상 시계와 출력 기록기로 한 번 실행한 뒤 종료한다. 실제 입력·장치·네트워크·로그인 설정에 접근하지 않는다. `enumeration sends=0`, `SSH probes=0`, `static writes=1`을 확인한다. macOS에서는 `python3 tests/zle_smoke.py`로 [격리된 셸 실험](docs/SHELL.md)도 실행할 수 있다.
@@ -64,7 +65,9 @@ cargo run --release --locked -- enumerate
 
 [P4 MX 기본 입력 시험](docs/P4-MX-INPUT.md)에서 세로 휠, 일반 클릭 세 가지, 측면 버튼을 확인했다. `9ea909f`의 안내창에 탐색 메시지는 없었다. 가로 휠은 2150 알림이 388건이었지만 Windows 좌우 메시지가 모두 0건이었다.
 
-[P4 MX 가로 휠 시험](docs/P4-MX-WHEEL.md)에서 `a053e41`로 HID++ 전용 보고 모드와 안내창의 양방향 이동을 확인했다. 시간 제한으로 마지막 정지 판정은 미완료다. 일반 앱 스크롤은 아직 연결하지 않았다.
+[P4 MX 가로 휠 시험](docs/P4-MX-WHEEL.md)에서 `a053e41`로 HID++ 전용 보고 모드와 안내창의 양방향 이동을 확인했다. 시간 제한으로 마지막 정지 판정은 미완료다.
+
+[P4 MX 브라우저 가로 스크롤 시험](docs/P4-MX-SCROLL.md)은 기본 브라우저로 로컬 표를 열고 실제 Windows 가로 입력을 좌우 한 번씩 보낸다. 표의 이동, 중복 입력 및 750ms 정지를 함께 확인한다. Windows 실기 검증과 일반 앱 상주 지원은 남아 있다.
 
 ## 미리보기
 
