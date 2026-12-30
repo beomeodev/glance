@@ -36,6 +36,7 @@ pub enum BoltError {
     Enumeration(Stage, u32),
     Changed,
     RequestCount,
+    BatteryUnavailable,
     Controller(BoltControllers),
     Cancelled,
     OpenShort(u32),
@@ -238,11 +239,36 @@ pub(super) fn check_controller() -> Result<(), BoltError> {
         .map_err(BoltError::Controller)
 }
 
+pub(super) fn clear_before_prompt() -> Result<(), BoltError> {
+    BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
+        .map_err(BoltError::Controller)
+}
+
+/// Called only after combined consent, before holding the K100 command handle.
+pub(super) fn power_snapshot() -> Result<crate::status_trial::Power, BoltError> {
+    let view = enumerate_bolt()?;
+    view.pair()?;
+    let before = io::report_write_attempts();
+    let (report, receiver) = view.read_snapshot(true, mx_probe::WheelQuery::BatteryOnly, None)?;
+    drop(receiver);
+    check_controller()?;
+    let attempts = io::report_write_attempts() - before;
+    if attempts != report.requests() || attempts > 6 + mx_probe::POWER_REQUESTS {
+        return Err(BoltError::RequestCount);
+    }
+    let reading = report
+        .mouse
+        .as_ref()
+        .and_then(mx_probe::Summary::power_sample);
+    reading.ok_or_else(|| {
+        BoltError::Partial(Box::new(report), Box::new(BoltError::BatteryUnavailable))
+    })
+}
+
 /// Single consent covers three read-only snapshots of one receiver. Wait
 /// without holding either vendor collection, and never replay an input trial.
 pub fn run_mx_batch() -> Result<bool, BoltError> {
-    BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
-        .map_err(BoltError::Controller)?;
+    clear_before_prompt()?;
     let _guard = console::Guard::install().map_err(BoltError::Console)?;
     let mut guide = super::batch_guide::Guide::open().map_err(BoltError::Guide)?;
     let mut initial = None;
@@ -362,8 +388,7 @@ impl BoltSnapshot {
                 | Trial::Scroll
         );
         self.pair()?;
-        BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
-            .map_err(BoltError::Controller)?;
+        clear_before_prompt()?;
         println!("Bolt controller check: Clear before consent");
         let confirmed = match trial {
             Trial::Pairing => confirm::confirm_bolt_get(),

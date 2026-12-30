@@ -2,7 +2,7 @@
 use super::ime_guide;
 use crate::events::{LEFT_MS, WINDOW_MS};
 use crate::light_trial::STATIC_MS;
-use crate::lights::Language;
+use crate::lights::{Language, Locks};
 use std::ptr::{null, null_mut};
 use std::sync::{
     Arc, OnceLock,
@@ -18,7 +18,10 @@ use windows_sys::{
         },
         Graphics::Gdi::{COLOR_BTNFACE, CreateFontW, DeleteObject, HFONT, UpdateWindow},
         System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_ESCAPE, VK_NUMLOCK, VK_SCROLL},
+            WindowsAndMessaging::*,
+        },
     },
     w,
 };
@@ -31,6 +34,7 @@ enum Trial {
     Events,
     Hold,
     Ime(Arc<ime_guide::Observer>),
+    Status,
 }
 
 impl Trial {
@@ -39,6 +43,7 @@ impl Trial {
             Self::Events => EVENT_SECONDS,
             Self::Hold => HOLD_SECONDS,
             Self::Ime(_) => crate::ime_trial::WINDOW_MS / 1_000,
+            Self::Status => crate::status_trial::WINDOW_MS / 1_000,
         }
     }
 }
@@ -52,6 +57,7 @@ struct Signals {
 pub(super) struct Guide {
     window: usize,
     signals: Arc<Signals>,
+    locks: Locks,
 }
 
 impl Guide {
@@ -61,6 +67,14 @@ impl Guide {
 
     pub(super) fn start_hold() -> Result<Self, u32> {
         Self::launch(Trial::Hold)
+    }
+
+    pub(super) fn start_status() -> Result<Self, u32> {
+        Self::launch(Trial::Status)
+    }
+
+    pub(super) fn locks(&self) -> Locks {
+        self.locks
     }
 
     pub(super) fn start_ime(observer: Arc<ime_guide::Observer>) -> Result<Self, u32> {
@@ -76,7 +90,12 @@ impl Guide {
         std::thread::Builder::new()
             .spawn(move || match Window::open(&trial) {
                 Ok(window) => {
-                    if ready.send(Ok(window.hwnd as usize)).is_ok() {
+                    let locks = if matches!(trial, Trial::Status) {
+                        window.lock_snapshot()
+                    } else {
+                        Locks::default()
+                    };
+                    if ready.send(Ok((window.hwnd as usize, locks))).is_ok() {
                         window.run(&ui, &trial);
                     }
                     ui.closed.store(true, Ordering::Release);
@@ -89,14 +108,18 @@ impl Guide {
                 }
             })
             .map_err(|_| ERROR_GEN_FAILURE)?;
-        let window =
+        let (window, locks) =
             receive
                 .recv_timeout(Duration::from_millis(1500))
                 .map_err(|err| match err {
                     RecvTimeoutError::Timeout => ERROR_TIMEOUT,
                     RecvTimeoutError::Disconnected => ERROR_GEN_FAILURE,
                 })??;
-        Ok(Self { window, signals })
+        Ok(Self {
+            window,
+            signals,
+            locks,
+        })
     }
 
     pub(super) fn begin(&self) -> Option<Instant> {
@@ -156,6 +179,36 @@ fn instructions(trial: &Trial, seconds: u64, language: Language) -> String {
         (Trial::Ime(_), elapsed) if elapsed < trial.duration_secs() => {
             ime_guide::instructions(trial.duration_secs() - elapsed, language)
         }
+        (Trial::Status, elapsed) if elapsed < trial.duration_secs() => {
+            let (title, detail) = match elapsed {
+                0..=4 => (
+                    "1 / 5     시작 시점의 상태   ·   밝기 80%",
+                    "숫자패드     잔량 한 자리 또는 충전 점멸\r\n\
+                     F1~4  CPU   ·   F5~8  RAM   ·   F9~12  GPU\r\n\
+                     Caps · Num · Scroll     켜짐 빨강   ·   꺼짐 초록",
+                ),
+                5..=7 => (
+                    "2 / 5     충전 표시 미리 보기",
+                    "숫자패드 0~9가 함께 초록색으로 깜빡입니다.\r\n\
+                     충전 케이블은 그대로 두세요.",
+                ),
+                8..=9 => (
+                    "3 / 5     유휴 상태 미리 보기",
+                    "조명 밝기가 낮아지는지 보세요.",
+                ),
+                10 => ("4 / 5     소등", "조명이 1초 동안 꺼집니다."),
+                _ => (
+                    "5 / 5     시작 시점의 상태   ·   밝기 80%",
+                    "처음 조명이 돌아왔는지 보세요.\r\n\
+                     시험이 끝나면 원래 키보드 모드로 돌아갑니다.",
+                ),
+            };
+            format!(
+                "{title}     ·     {}초 남음\r\n\r\n{detail}\r\n\r\n\
+                 키를 누르거나 다른 창으로 이동하지 마세요.",
+                trial.duration_secs() - elapsed
+            )
+        }
         _ => "복귀 중 · 키보드가 원래 모드로 돌아갈 때까지 기다려 주세요.".into(),
     }
 }
@@ -190,6 +243,23 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 impl Window {
+    // GetKeyState reflects the calling thread's input queue. Sample the
+    // three toggle bits once on the foreground UI thread, before begin().
+    fn lock_snapshot(&self) -> Locks {
+        // SAFETY: handle comparison and read-only queries of fixed key IDs.
+        unsafe {
+            if GetForegroundWindow() != self.hwnd {
+                return Locks::default();
+            }
+            let toggle = |vk: u16| Some(GetKeyState(i32::from(vk)) & 1 != 0);
+            Locks {
+                caps: toggle(VK_CAPITAL),
+                num: toggle(VK_NUMLOCK),
+                scroll: toggle(VK_SCROLL),
+            }
+        }
+    }
+
     fn open(trial: &Trial) -> Result<Self, u32> {
         let host = if matches!(trial, Trial::Ime(_)) {
             Some(ime_guide::Host::load()?)
@@ -226,6 +296,7 @@ impl Window {
                     Trial::Events => w!("Glance  ·  K100 입력 시험"),
                     Trial::Hold => w!("Glance  ·  K100 조명 유지 시험"),
                     Trial::Ime(_) => w!("Glance  ·  K100 날개셋 영문 복귀 시험"),
+                    Trial::Status => w!("Glance  ·  K100과 MX Master 3S 상태 조명 시험"),
                 },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,
@@ -264,7 +335,11 @@ impl Window {
             let stop = CreateWindowExW(
                 0,
                 w!("BUTTON"),
-                w!("시험 중단"),
+                if matches!(trial, Trial::Status) {
+                    w!("시험 중단  (Esc)")
+                } else {
+                    w!("시험 중단")
+                },
                 WS_CHILD | WS_VISIBLE,
                 207,
                 231,
@@ -329,6 +404,12 @@ impl Window {
                 if signals.closed.load(Ordering::Acquire) || GetForegroundWindow() != self.hwnd {
                     break;
                 }
+                if matches!(trial, Trial::Status)
+                    && msg.message == WM_KEYDOWN
+                    && msg.wParam == usize::from(VK_ESCAPE)
+                {
+                    break;
+                }
                 if self.edit.is_some() {
                     TranslateMessage(&msg);
                 }
@@ -384,5 +465,26 @@ impl Drop for Window {
             }
             UnregisterClassW(self.class.lpszClassName, self.class.hInstance);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_guide_counts_down_without_asking_for_input() {
+        let trial = Trial::Status;
+        assert_eq!(trial.duration_secs(), 15);
+        for (phase, elapsed) in [(1, 0..5), (2, 5..8), (3, 8..10), (4, 10..11), (5, 11..15)] {
+            for second in elapsed {
+                let text = instructions(&trial, second, Language::Unknown);
+                assert!(text.starts_with(&format!("{phase} / 5")));
+                assert!(text.contains(&format!("{}초 남음", 15 - second)));
+                assert!(text.contains("키를 누르거나 다른 창으로 이동하지 마세요."));
+                assert!(text.lines().count() <= 7);
+            }
+        }
+        assert!(instructions(&trial, 15, Language::Unknown).starts_with("복귀 중"));
     }
 }

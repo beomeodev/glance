@@ -88,6 +88,9 @@ fn main() -> ExitCode {
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
+        (Some("status-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            status_test()
+        }
         (Some("ime-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             ime_test()
         }
@@ -100,7 +103,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | status-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -119,6 +122,8 @@ use windows_only as light_test;
 use windows_only as event_test;
 #[cfg(not(windows))]
 use windows_only as ime_test;
+#[cfg(not(windows))]
+use windows_only as status_test;
 #[cfg(not(windows))]
 use windows_only as mx_batch;
 #[cfg(not(windows))]
@@ -575,6 +580,44 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
     assert_eq!(result(2, false, 15), ExitCode::from(3));
     for replies in 0..=3 {
         assert_eq!(result(replies, true, 10 + replies), ExitCode::from(3));
+    }
+}
+
+#[cfg(windows)]
+fn status_test() -> ExitCode {
+    use glance::windows::{self, ProbeError};
+    println!("P3+P4 | K100 1B7C + Bolt MX | 3s sample + 15s lights | keep this window open");
+    let result = windows::status_trial();
+    let attempts = windows::report_write_attempts();
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(ProbeError::Bolt(error)) => return bolt_error(error),
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            if matches!(
+                error,
+                ProbeError::Mode(glance::mode::Error::IdleReadback(_))
+            ) {
+                println!("Hardware return verified after readback failure.");
+            }
+            eprintln!("Stopped: {error:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !check_attempts(attempts, summary.expected_attempts()) {
+        return ExitCode::FAILURE;
+    }
+    println!("{summary}");
+    if summary.already_hardware {
+        println!("Mode before cleanup: Hardware | no new mode request");
+    } else {
+        println!("Mode before cleanup: Software | Hardware return verified");
+    }
+    println!("Verify visible positions, preview and original profile.");
+    if summary.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
     }
 }
 

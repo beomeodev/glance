@@ -430,3 +430,28 @@ pub(super) fn confirm_mouse_scroll() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_status() -> bool {
+    // SAFETY: constant, terminated UTF-16 strings, no device handles held.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "MX Master 3S를 깨우고 iCUE와 Logi Options+를 종료하세요.\r\n\
+                마우스 충전 케이블은 그대로 두세요.\r\n\
+                기존 키보드 입력·프로필이 정상이고 복구 파일 Glance-Recover.cmd가\r\n\
+                있는 폴더가 열려 있을 때만 진행하세요.\r\n\r\n\
+                CPU·RAM·GPU를 약 3초 동안 측정합니다. Bolt C548에 6회,\r\n\
+                마우스 B034에 4회까지 조회하고 마우스 설정은 바꾸지 않습니다.\r\n\r\n\
+                K100 1B7C를 약 15초 동안 소프트웨어 모드로 전환합니다.\r\n\
+                시작 시점의 상태와 충전 점멸·감광·소등 예시를 표시한 뒤\r\n\
+                하드웨어 모드로 복귀합니다. 프로필에 저장하지 않습니다.\r\n\r\n\
+                키를 누르거나 창을 바꾸지 말고 조명만 봐 주세요.\r\n\
+                안내 중에는 Esc로 중단할 수 있습니다. 터미널을 닫거나\r\n\
+                USB를 분리하지 마세요. 시작할까요?"
+            ),
+            w!("Glance · K100 + MX 상태 조명 일괄 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

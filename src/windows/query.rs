@@ -39,6 +39,9 @@ pub enum ProbeError {
     Mode(mode::Error<io::Error>),
     Lighting(light_trial::Error<io::Error>),
     Ime(ime_trial::Error<io::Error>),
+    Bolt(super::BoltError),
+    Status(crate::status_trial::Error<io::Error>),
+    Sampling,
 }
 
 fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
@@ -136,7 +139,7 @@ impl Transport for Command {
         self.start.elapsed().as_millis() as u64
     }
     fn clearance(&self) -> Clearance {
-        conflict::scan()
+        mode::Transport::clearance(self)
     }
     fn exchange(&mut self, request: &[u8; REPORT_LEN]) -> Result<[u8; REPORT_LEN], Self::Error> {
         io::exchange(
@@ -276,6 +279,47 @@ pub fn ime_trial() -> Result<(ime_trial::Summary, ime_trial::Trace), ProbeError>
     })
 }
 
+/// Obtain both snapshots before opening the keyboard. A slow performance
+/// provider cannot delay Hardware restoration or leave an HID handle open.
+pub fn status_trial() -> Result<crate::status_trial::Summary, ProbeError> {
+    use super::bolt_probe;
+    use crate::status_trial;
+    bolt_probe::clear_before_prompt().map_err(ProbeError::Bolt)?;
+    if !confirm::confirm_status() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    preflight()?;
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let sampler = super::status_metrics::Sampler::start();
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = send.send(sampler.finish());
+        })
+        .map_err(|_| ProbeError::Sampling)?;
+    let gauges = recv
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| ProbeError::Sampling)?;
+    if console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    let power = bolt_probe::power_snapshot().map_err(ProbeError::Bolt)?;
+    if console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    confirmed_trial(|io, _| {
+        let guide = Guide::start_status().map_err(ProbeError::Guide)?;
+        if guide.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        status_trial::run(io, &guide, power, gauges, guide.locks()).map_err(|error| match error {
+            status_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+            reason => ProbeError::Status(reason),
+        })
+    })
+}
+
 pub fn event_trial() -> Result<crate::events::Summary, ProbeError> {
     trial(confirm::confirm_events(), |io, view| {
         let input = open_input(&view.inputs[0])?;
@@ -304,13 +348,18 @@ fn trial<R>(
     if !approved {
         return Err(ProbeError::Cancelled);
     }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    confirmed_trial(exercise)
+}
+
+fn confirmed_trial<R>(
+    exercise: impl FnOnce(&mut Command, &Snapshot) -> Result<R, ProbeError>,
+) -> Result<R, ProbeError> {
     let (view, mut command) = open_command()?;
     // Repeat all of B on the very same handle. No GUI, logging or user input
     // is allowed to hold the trial open during the mode switch.
     probe::run(&view.collections, &mut command).map_err(ProbeError::Query)?;
-    let guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     let result = exercise(&mut command, &view);
-    drop(guard);
     drop(command);
     if matches!(&result, Err(ProbeError::Mode(mode::Error::Restore { .. }))) {
         confirm::recovery_warning();

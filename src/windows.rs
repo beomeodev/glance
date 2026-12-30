@@ -20,6 +20,7 @@ mod mouse_scroll;
 mod mx_cache;
 mod query;
 mod scroll_target;
+mod status_metrics;
 mod tsf;
 mod volume;
 mod volume_osd;
@@ -28,7 +29,7 @@ pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{
     ProbeError, event_trial, hold_trial, ime_trial, light_trial, mode_trial, preflight, properties,
-    recover,
+    recover, status_trial,
 };
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};

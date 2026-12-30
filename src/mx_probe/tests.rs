@@ -695,3 +695,26 @@ fn cable_cycle_uses_three_independent_bounded_scans_and_one_summary() {
     assert_eq!(text.lines().count(), 1);
     assert!(!text.contains("private"));
 }
+
+#[test]
+fn status_trial_reads_only_the_observed_unified_battery() {
+    for index in [8, 11] {
+        let mut io = Script::unified(2, index);
+        io.steps[3].1 = vec![95, 8, 0, 0];
+        let result = io.run_for(WheelQuery::BatteryOnly);
+        assert_eq!(result.requests(), POWER_REQUESTS);
+        let sample = result.power_sample().unwrap();
+        assert_eq!(sample.percent, Some(95));
+        assert_eq!(sample.charge(), crate::lights::Charge::Discharging);
+        assert!(result.action_index().is_none());
+        assert!(result.batch_sample().is_none());
+    }
+    for (step, field, value) in [(0, 1, 4), (1, 0, 0), (1, 2, 2)] {
+        let mut io = Script::unified(2, 8);
+        io.steps[step].1[field] = value;
+        io.steps.truncate(step + 1);
+        let summary = io.run_for(WheelQuery::BatteryOnly);
+        assert!(summary.power_sample().is_none());
+        assert!(summary.stop.is_some());
+    }
+}

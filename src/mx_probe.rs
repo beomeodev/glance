@@ -18,6 +18,8 @@ const MAX_CONTROLS: usize = 12;
 // so the worst-case twelve-control budget is unchanged.
 pub(crate) const MAX_REQUESTS: usize = 7 + MAX_CONTROLS + TARGETS.len();
 
+// Ping, 1004 lookup, capabilities, status.
+pub(crate) const POWER_REQUESTS: usize = 4;
 // The grouped trial accepts only 1004 and exactly eight controls.
 pub(crate) const BATCH_REQUESTS: usize = 6 + 8 + TARGETS.len() + 3;
 
@@ -28,6 +30,8 @@ pub(crate) enum WheelQuery {
     Details,
     /// Read-only comparison, including changes to current button reporting.
     Batch,
+    /// Stop before any button or wheel query.
+    BatteryOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +258,24 @@ impl Summary {
         self.wheel
     }
 
+    pub(crate) fn power_sample(&self) -> Option<crate::status_trial::Power> {
+        let feature = self.features[0]?;
+        if self.stop.is_some()
+            || self.protocol != Some((4, 5))
+            || feature.index == 0
+            || feature.id != UNIFIED
+            || feature.version != 3
+        {
+            return None;
+        }
+        let b = self.battery.as_ref()?;
+        Some(crate::status_trial::Power {
+            percent: b.percent,
+            status: b.status,
+            external: b.external,
+        })
+    }
+
     pub(crate) fn batch_sample(&self) -> Option<BatchSample> {
         if self.stop.is_some()
             || self.protocol != Some((4, 5))
@@ -348,10 +370,10 @@ struct Probe<'a, T: Transport> {
 impl<T: Transport> Probe<'_, T> {
     fn read(&mut self, step: &'static str, op: Read) -> Result<Packet, Stop> {
         self.result.step = step;
-        let limit = if self.wheel_query == WheelQuery::Batch {
-            BATCH_REQUESTS
-        } else {
-            MAX_REQUESTS
+        let limit = match self.wheel_query {
+            WheelQuery::BatteryOnly => POWER_REQUESTS,
+            WheelQuery::Batch => BATCH_REQUESTS,
+            _ => MAX_REQUESTS,
         };
         if self.result.requests >= limit {
             return Err(Stop::Limit);
@@ -433,14 +455,16 @@ impl<T: Transport> Probe<'_, T> {
 
     fn run(&mut self, nonce: u8) -> Result<(), Stop> {
         let batch = self.wheel_query == WheelQuery::Batch;
+        let power_only = self.wheel_query == WheelQuery::BatteryOnly;
+        let observed = batch || power_only;
         let reply = self.read("ping", Read::Ping(nonce))?;
         let ping = &reply.bytes()[4..];
-        if !matches!(ping[0], 2 | 4) || ping[2] != nonce || (batch && ping[..2] != [4, 5]) {
+        if !matches!(ping[0], 2 | 4) || ping[2] != nonce || (observed && ping[..2] != [4, 5]) {
             return Err(Stop::BadPing);
         }
         self.result.protocol = Some((ping[0], ping[1]));
         let unified = self.feature(UNIFIED)?;
-        if batch && unified.is_none_or(|feature| feature.version != 3) {
+        if observed && unified.is_none_or(|feature| feature.version != 3) {
             return Err(Stop::BadFeature);
         }
         let battery = match unified {
@@ -455,6 +479,9 @@ impl<T: Transport> Probe<'_, T> {
             if self.result.battery.is_none() {
                 return Err(Stop::Unexpected);
             }
+        }
+        if power_only {
+            return Ok(());
         }
         let Some(feature) = self.feature(CONTROLS)? else {
             return if batch { Err(Stop::BadFeature) } else { Ok(()) };
