@@ -74,6 +74,16 @@ impl Summary {
             && self.invalid_value == 0
             && self.matches.iter().flatten().copied().eq([OBSERVED_WPID])
     }
+
+    /// Restrict a follow-up probe to the observed C548 pairing pattern:
+    /// one B034 and UnknownDevice for every other slot in this snapshot.
+    /// The slot may change between scans and does not establish a live link.
+    pub fn observed_slot(&self) -> Option<u8> {
+        if !self.candidate() || self.unknown_device != SLOTS - 1 {
+            return None;
+        }
+        (1..=SLOTS).find(|&slot| self.matches[usize::from(slot - 1)] == Some(OBSERVED_WPID))
+    }
 }
 
 impl fmt::Display for Summary {
@@ -237,6 +247,41 @@ mod tests {
     const REVIEW: Reply = Reply::Mouse(0xb043);
 
     #[test]
+    fn observed_c548_pairing_uses_the_current_snapshot_slot() {
+        // Windows 9d3574d reported the mouse in slot 2. The other slots
+        // and the payload beyond the WPID below are synthetic.
+        for slot in [2, 6, 1, 3, 4, 5] {
+            let mut replies = [UNKNOWN; 6];
+            replies[usize::from(slot - 1)] = decode(slot, &pairing(0x50 + slot, 0x42, 0x34, 0xb0));
+            let summary = scan(&mut Script::new(replies)).unwrap();
+            assert_eq!(summary.observed_slot(), Some(slot));
+            assert_eq!(
+                summary.to_string(),
+                format!(
+                    "Bolt slot requests=6/6 | 02 InvalidAddress=0 03 InvalidValue=0 08 UnknownDevice=5\n  Mouse slot={slot} WPID=B034\nMX pairing=Candidate"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn another_device_or_unresolved_reply_prevents_a_follow_up_probe() {
+        for other in [
+            Reply::Other,
+            Reply::Mouse(0xabcd),
+            MX,
+            REVIEW,
+            Reply::Error(2),
+            Reply::Error(3),
+            Reply::Unexpected,
+        ] {
+            let mut io = Script::new([UNKNOWN, MX, UNKNOWN, UNKNOWN, UNKNOWN, other]);
+            let summary = scan(&mut io).unwrap();
+            assert_eq!(summary.observed_slot(), None, "{other:?}");
+        }
+    }
+
+    #[test]
     fn no_early_selection_and_no_unrelated_device_details() {
         let mouse = decode(6, &pairing(0x56, 0x42, 0x34, 0xb0));
         let mut io = Script::new([
@@ -261,10 +306,12 @@ mod tests {
         let mut replies = [UNKNOWN; 6];
         let absent = scan(&mut Script::new(replies)).unwrap();
         assert!(!absent.candidate());
+        assert_eq!(absent.observed_slot(), None);
         assert!(absent.to_string().contains("No match"));
         replies[0] = REVIEW;
         let tentative = scan(&mut Script::new(replies)).unwrap();
         assert!(!tentative.candidate());
+        assert_eq!(tentative.observed_slot(), None);
         assert!(
             tentative
                 .to_string()
@@ -332,6 +379,7 @@ mod tests {
             assert_eq!(err, "timeout");
             assert_eq!((io.calls, partial.requests()), (failed, failed));
             assert!(!partial.candidate());
+            assert_eq!(partial.observed_slot(), None);
             assert_eq!(partial.to_string().contains("WPID=B034"), failed > 1);
             assert!(
                 partial
