@@ -112,6 +112,8 @@ Windows Terminal은 PowerShell, 여러 SSH 세션, tmux, Codex, 편집기, 암�
 
 10에서 증가할 때 12로 이동하는 규칙은 v0.5 경계 예시를 따른다. 외부 슬라이더로 11이 된 경우 감소할 때 10으로 이동한다. 목표는 Windows 표시 볼륨의 퍼센트포인트다. 실제 음압 또는 각 하드웨어의 물리적 스텝과 다를 수 있다. 음소거 해제는 자동으로 수행하지 않는다. 시스템 볼륨 표시창이 반드시 뜬다고 가정하지 않는다.
 
+`e2fb1ad` 실기에서 기본 출력 값은 34 → 32 → 34였고 Windows 하단 표시창은 보이지 않았다. [Microsoft의 Core Audio 화면 표시 예시](https://learn.microsoft.com/en-us/windows/win32/coreaudio/osd)처럼 앱이 실제 값을 표시한다. 표시를 유도하기 위해 추가 음량 키를 보내지 않는다. [레이어드 창의 마우스 통과](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)와 [SWP_NOACTIVATE](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)를 사용한다. 별도 제어 앱, 상시 페인팅, 전역 입력 훅을 추가하지 않는다. 실제 배율·포커스·클릭 통과는 Windows에서 확인한다.
+
 - 앞 버튼은 증가, 뒤 버튼은 감소다. 즉시 한 번 조절하고 길게 눌렀을 때만 반복한다. 놓음, 양쪽 동시 입력, 장치 해제, 잠금, 종료, 입력 경로 오류에서 반복을 즉시 취소한다. 브라우저 앞뒤 이동이 함께 발생하지 않도록 확인한다.
 - 마우스 엄지 버튼은 Win+D를 한 번 보낸다. 가로 휠은 원래 횡스크롤을 유지한다. 키보드 좌측 다이얼은 시계 방향으로 아래, 반시계 방향으로 위를 스크롤한다. 회전량 누적 시 과도한 이벤트를 합치고 중앙 버튼은 `VK_MEDIA_PLAY_PAUSE` 한 쌍만 전송한다. 우측 볼륨 롤러는 기존 동작을 보존한다.
 - 기본 볼륨 검증값은 0↓0, 0↑1, 9↑10, 10↑12, 10↓9, 11↓10, 12↓10, 99↑100, 100↑100이다. 실기에서 외부 조절 직후, 음소거 상태, 출력 장치 전환, Bluetooth 끊김도 시험한다.
