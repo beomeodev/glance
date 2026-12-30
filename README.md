@@ -69,6 +69,8 @@ cargo run --release --locked -- enumerate
 
 [P4 MX 브라우저 가로 스크롤 시험](docs/P4-MX-SCROLL.md)에서 `161a654`로 Windows 가로 입력 좌우 1회씩, 브라우저 표의 양방향 이동과 표·휠의 750ms 정지를 확인했다. 연속 회전, 다른 앱과 상주 지원은 남아 있다.
 
+[P4 MX 일괄 시험](docs/P4-MX-BATCH.md)은 마우스 충전 케이블을 한 번 연결하고 빼면서 배터리와 전원 신호, 세 버튼과 가로 휠 설정 유지, 수신기 통신 재개를 함께 확인한다. 새 시험은 Windows 실기 확인 전이다.
+
 ## 미리보기
 
 ![Glance 데모에서 생성한 K100 키별 조명 예시](demo/keyboard.svg)
