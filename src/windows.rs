@@ -17,6 +17,7 @@ mod mx_cache;
 mod query;
 mod tsf;
 mod volume;
+mod volume_osd;
 pub use bolt_probe::{BoltError, BoltReport, BoltSnapshot, enumerate_bolt};
 pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;

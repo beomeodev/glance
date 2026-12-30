@@ -211,6 +211,11 @@ impl EndpointVolume {
         self.volume.sample()
     }
 
+    /// Every successful readback rechecks this flag against the endpoint.
+    pub(super) fn muted(&self) -> bool {
+        self.trial.muted()
+    }
+
     pub(super) fn read(&self) -> Result<u8, Error> {
         let (scalar, muted) = self.sample()?;
         self.trial.verify(scalar, muted).map_err(Error::Level)

@@ -165,7 +165,9 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
     );
     let prompt = test != BoltTest::Metadata;
     if test == BoltTest::Actions {
-        println!("P4 MX actions | Bolt C548 | 24s | Windows volume and Win+D | no mouse remapping");
+        println!(
+            "P4 MX actions | Bolt C548 | 24s | Glance volume bar + Win+D | no mouse remapping"
+        );
     } else if test == BoltTest::Buttons {
         println!("P4 MX buttons | Bolt C548 | passive 12s | no setting changes");
     } else if live {
@@ -202,7 +204,7 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 match summary.actions_passed() {
                     Some(passed) => {
                         println!(
-                            "Check the original volume and windows. No hold repeat in this trial."
+                            "Check the Glance volume bar and restored windows. No hold repeat in this trial."
                         );
                         passed
                     }

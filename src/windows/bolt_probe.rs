@@ -40,6 +40,7 @@ pub enum BoltError {
     Worker,
     Guide(u32),
     Audio(super::volume::Error),
+    VolumeBar(u32),
     Desktop(super::desktop::Error),
     Capture(events::Error),
     Deadline,

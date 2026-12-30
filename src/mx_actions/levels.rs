@@ -33,6 +33,10 @@ impl Levels {
         })
     }
 
+    pub(crate) fn muted(&self) -> bool {
+        self.muted
+    }
+
     pub(crate) fn expected(&self) -> f32 {
         self.expected.get()
     }
@@ -90,6 +94,7 @@ mod tests {
     fn restoring_uses_the_original_scalar_and_never_rounds_up() {
         let initial = 0.697;
         let trial = Levels::start(initial, true).unwrap();
+        assert!(trial.muted());
         assert_eq!(trial.verify(initial, true), Ok(70));
         assert_eq!(trial.target(68), Ok(0.68));
         assert_eq!(trial.accept(0.68, 0.68, true), Ok(68));

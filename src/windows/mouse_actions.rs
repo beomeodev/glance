@@ -5,10 +5,12 @@ use super::{
     console, desktop, events,
     mouse_guide::MouseGuide,
     volume::EndpointVolume,
+    volume_osd::VolumeOsd,
 };
 use crate::mx_actions::{Focus, GuideState, Output, SECONDS, Trial};
+use crate::volume_feedback::Feedback;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     os::windows::io::OwnedHandle,
     time::{Duration, Instant},
 };
@@ -19,10 +21,21 @@ const DURATION: Duration = Duration::from_secs(SECONDS);
 struct Host {
     guide: MouseGuide,
     volume: EndpointVolume,
+    bar: Feedback<VolumeOsd>,
+    bar_error: Cell<Option<u32>>,
     start: Instant,
 }
 
 impl Host {
+    fn indicate(&self, reading: u8) {
+        let now = self.start.elapsed().as_millis() as u64;
+        // Keep the explicit restore click available even if drawing failed.
+        // Report the display error after the trial, never repeat the write.
+        if let Err(error) = self.bar.confirmed(now, reading, self.volume.muted()) {
+            self.bar_error.set(Some(error));
+        }
+    }
+
     fn snapshot(&self) -> (Focus, GuideState) {
         // SAFETY: borrowed HWNDs, no window content is queried.
         unsafe {
@@ -72,6 +85,7 @@ impl Output for Host {
         check_controller()?;
         self.volume
             .set(target, || self.ready(Focus::Guide))
+            .inspect(|&reading| self.indicate(reading))
             .map_err(BoltError::Audio)
     }
 
@@ -79,10 +93,12 @@ impl Output for Host {
         check_controller()?;
         self.volume
             .restore(|| self.ready(Focus::Guide))
+            .inspect(|&reading| self.indicate(reading))
             .map_err(BoltError::Audio)
     }
 
     fn toggle(&self, from: Focus) -> Result<(), BoltError> {
+        self.bar.dismiss();
         check_controller()?;
         self.volume.read().map_err(BoltError::Audio)?;
         if !self.ready(from) {
@@ -113,11 +129,14 @@ pub(super) fn run(
     if initial == 0 {
         return Ok(());
     }
+    let bar = Feedback::new(VolumeOsd::new().map_err(BoltError::VolumeBar)?);
     let guide = MouseGuide::open(Some(initial)).map_err(BoltError::Guide)?;
     let start = Instant::now();
     let host = Host {
         guide,
         volume,
+        bar,
+        bar_error: Cell::new(None),
         start,
     };
     // watch calls the two callbacks sequentially on this thread. Keep
@@ -133,6 +152,7 @@ pub(super) fn run(
         || {
             let mut state = trial.borrow_mut();
             let now = start.elapsed().as_millis() as u64;
+            host.bar.update(now);
             if !host
                 .guide
                 .update(now, state.completed(), Some(state.level()))
@@ -151,6 +171,7 @@ pub(super) fn run(
             }
         },
     );
+    host.bar.dismiss();
     if let Some(err) = output_error {
         return Err(err);
     }
@@ -162,6 +183,9 @@ pub(super) fn run(
     check_controller()?;
     if trial.into_inner().passed() {
         host.volume.read().map_err(BoltError::Audio)?;
+    }
+    if let Some(error) = host.bar_error.get() {
+        return Err(BoltError::VolumeBar(error));
     }
     Ok(())
 }
