@@ -672,8 +672,8 @@ fn cable_cycle_uses_three_independent_bounded_scans_and_one_summary() {
         let fresh = table(2, EMPTY);
         let slot = fresh.observed_slot().unwrap();
         assert!(expected.is_none_or(|old| old == slot));
-        // Resolve the feature index on each new connection. The cable values
-        // are hypothetical, not a claim about a Windows device.
+        // Cable fields and total requests match 186a503. Raw packets and
+        // the per-open change of feature index are synthetic.
         let index = 15 + step as u8;
         let mut io = wheel_script(slot, index, 0);
         let plugged = u8::from(step == 2);

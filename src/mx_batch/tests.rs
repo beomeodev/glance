@@ -41,7 +41,7 @@ fn run(samples: [BatchSample; STEPS]) -> Batch {
 }
 
 #[test]
-fn one_session_covers_power_reopen_and_settings_without_requiring_a_percent_increase() {
+fn observed_cable_cycle_does_not_require_a_percent_increase() {
     let mut samples = cycle();
     let batch = run(samples);
     assert!(batch.passed());
@@ -49,6 +49,7 @@ fn one_session_covers_power_reopen_and_settings_without_requiring_a_percent_incr
         batch.to_string(),
         "MX batch 3/3 | status=Charging | percent=95/95/95 | code=0/1/0 | external=0/1/0 | level=8/8/8 | reopened=2/2 | buttons=SAME wheel=SAME | result=MATCH"
     );
+    // Full and empty are synthetic. The observed cable run stayed at 95%.
     samples[1].status = 3;
     samples[1].percent = Some(100);
     let full = run(samples);
