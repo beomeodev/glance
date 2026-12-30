@@ -1,8 +1,8 @@
 {
-  "build": "a053e41",
-  "archive": "Glance-P4MXWheel-win-x64-a053e41.zip",
-  "sha256": "45c8d2eb25b726019f944b5540da31feeaf5482fe40a1d094eeb14495df5530b",
-  "exe": "792129e4035fe31b71bab17185cced63fca11662682e2b7f2237fd0dac6037e8",
+  "build": "161a654",
+  "archive": "Glance-P4MXScroll-win-x64-161a654.zip",
+  "sha256": "c77e17172fe3e534d834a149eb81676cf8a504f45bc967442289be0bbcc9b44b",
+  "exe": "6664be2556f6e288a2947b20b6b75785936484b3000cc3fa512ecf5a816abad5",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "mx-wheel-test"
+  "test": "mx-scroll-test"
 }
