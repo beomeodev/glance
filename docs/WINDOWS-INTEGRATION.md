@@ -173,3 +173,13 @@ GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/
 - 두 레거시 GET 번호는 [ReactOS immdev.h](https://doxygen.reactos.org/d1/d7d/immdev_8h_source.html)의 정의와 대조했다. 번호만 확인했고 구현이나 의존성을 가져오지 않았다. Microsoft의 공개 메시지 설명은 이 두 조회의 동작을 보장하지 않는다. 응답이 0으로 고정되거나 과거 값이 남을 수 있다. 날개셋 표시와 눈으로 비교해야 한다.
 - Glance 자체 시험창에서 관측한 세 번째 아이콘 규칙은 적용하지 않는다. 다른 스레드의 언어 표시 관리자 조회도 사용하지 않는다. Microsoft는 [GetThreadLangBarItemMgr](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbarmgr-getthreadlangbaritemmgr) 사용을 권장하지 않는다.
 - 같은 상태를 연속 두 번 확인한 뒤 바뀐 프레임만 보낸다. 약 250ms 간격이고 관측 공백이 1.5초를 넘거나 단계를 건너뛰면 중단한다. 페이지가 안내한 18초에 준비 지연 등을 고려해 대상 확인 후 관측 한도를 21초로 둔다. 프레임 전송과 모드 복귀를 분리한다. 실제 상주 앱의 지연 시간·부하·다른 포커스 지원은 미확인이다.
+
+### 날개셋 작업 표시줄 아이콘 비교
+
+`ab8162d`에서 날개셋 표시가 한글 → A → 한글로 바뀌어도 기본 IME 창 관측은 72회 모두 OpenNative였다. 이 값은 이후 브라우저 시험에서 비교 자료로만 남긴다. [날개셋의 입력 항목](https://smlooking4u.mycafe24.com/ngs_menu1.htm)은 여러 개일 수 있다. 사용자가 한글과 영문 두 모드만 전환한다고 확인한 짧은 시험에 범위를 한정한다.
+
+- 사용자가 시작 표시를 선택하고 주 모니터 작업 표시줄의 상태 글자를 가리킨 뒤 Enter를 누른다. 브라우저 표식에는 선택한 언어와 안내 단계만 든다. 대상이 맞는지 확인하기 전에는 키보드 모드에 진입하지 않는다.
+- [UI Automation의 스레드 지침](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)과 [화면 배율](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-screenscaling)을 고려해 두 스레드의 DPI 인식을 맞춘다. 별도 MTA 스레드에서 [ElementFromPoint](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation-elementfrompoint)로 지정 위치와 상위 최대 4단계만 확인한다. Explorer 소유의 표시 중인 `SystemTrayIcon`과 [경계](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-get_currentboundingrectangle)가 일치해야 한다. 이 식별자는 여러 아이콘이 공유하며 Windows 버전에 따라 다를 수 있다.
+- [Microsoft Q&A의 입력기 비교 사례](https://learn.microsoft.com/en-ca/answers/questions/5865217/how-to-get-current-ime-chinese-english-mode-from-w)는 제3자 입력기의 접근성 표시가 늦거나 고정될 수 있음을 지적한다. 문자열은 메모리에서 제한된 모드 명칭과 대조한 뒤 폐기한다. 비교 결과는 조명 판정과 분리한다. UIA 요청은 동시 1건이며 900ms 초과 시 중단한다. 중단·복귀 경로는 작업자 종료를 기다리지 않는다.
+- [WindowFromPhysicalPoint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-windowfromphysicalpoint)로 작업 표시줄 소속을 확인한다. 마우스를 치운 뒤 [BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)로 아이콘 안쪽 중앙만 읽는다. 한 변은 16 논리 픽셀 이내로, 400%에서 최대 64 물리 픽셀이다. 전후 가림 확인은 화면 변경과 원자적으로 묶이지 않는다. 16×16 명암 표본에서 대비가 낮거나 모양이 불분명하면 미확인 처리한다.
+- 약 250ms 간격으로 3회 안정된 모양만 비교한다. 시작 모양은 사용자가 지정한 언어다. 첫 전환 구간에서만 뚜렷이 다른 모양 하나를 반대 언어 후보로 등록한다. 이후에는 둘 중 어디에도 해당하지 않는 모양을 보라색으로 표시한다. 첫 왕복 후 같은 모양이 한 번 더 왕복해야 통과한다. 바뀐 횟수와 안내 시각만으로 언어를 정하지 않는다. 이미지·좌표·문자열·비교용 값은 기록하지 않는다. 총 28초 안내와 31초 관측 상한, 프레임 8회 제한은 이 진단에만 적용한다.
