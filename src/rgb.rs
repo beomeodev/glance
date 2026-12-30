@@ -3,7 +3,7 @@
 use crate::{
     bragi::{DecodeError, REPORT_LEN, response_word},
     config::Rgb,
-    lights::Language,
+    lights::{Frame, Key, Language},
 };
 
 // Windows report ID, wired target, opcode and operands. Resource 0x22
@@ -76,6 +76,25 @@ pub fn language_frame(language: Language) -> [u8; REPORT_LEN] {
     report
 }
 
+/// Status trial only. Of these 26 candidates, P2 D confirmed keypad 3
+/// (index 91) on the target 1B7C. Leave all other zones dark.
+pub fn status_frame(frame: &Frame) -> [u8; REPORT_LEN] {
+    let mut report = packet(&WRITE);
+    let mut set = |index, key| paint(&mut report, std::iter::once(index), frame.color(key));
+    set(57, Key::Caps);
+    set(71, Key::Scroll);
+    set(73, Key::Insert);
+    set(83, Key::Num);
+    for (index, number) in (58..=69).zip(1..=12) {
+        set(index, Key::F(number));
+    }
+    // Keypad 0 follows 9. Exclude the operators, Enter and decimal point.
+    for (index, digit) in (89..=98).zip((1..=9).chain([0])) {
+        set(index, Key::Numpad(digit));
+    }
+    report
+}
+
 pub fn close() -> [u8; REPORT_LEN] {
     packet(&CLOSE)
 }
@@ -101,6 +120,7 @@ pub fn check(request: &[u8; REPORT_LEN], response: &[u8; REPORT_LEN]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lights::{Charge, Dashboard, Locks, OFF, Reading, Source};
 
     #[test]
     fn only_general_lighting_on_handle_zero() {
@@ -156,6 +176,86 @@ mod tests {
             }
             assert!(report[589..].iter().all(|&b| b == 0));
         }
+    }
+
+    #[test]
+    fn status_maps_each_gauge_lock_and_digit_without_other_keys_or_padding() {
+        let lights = crate::config::Config::default().lights;
+        let mut dashboard = Dashboard::default();
+        let mouse = dashboard.mouse_changed();
+        let mut loads = [Some(0.), Some(25.), Some(50.), Some(75.), None];
+        for percent in 0u8..=100 {
+            dashboard.metrics([loads[0], loads[1], loads[2]]);
+            loads.rotate_left(1);
+            dashboard.locks = Locks {
+                caps: Some(percent & 1 != 0),
+                num: Some(percent & 2 != 0),
+                scroll: Some(percent & 4 != 0),
+            };
+            dashboard.battery(
+                mouse,
+                0,
+                Reading::Report {
+                    source: Source::Unified,
+                    percent: Some(percent),
+                    charge: Charge::Discharging,
+                },
+            );
+            let frame = dashboard.frame(&lights, 0);
+            let report = status_frame(&frame);
+            assert_eq!(&report[..10], &[0, 8, 6, 0, 0x45, 2, 0, 0, 0x12, 0]);
+            assert!(report[589..].iter().all(|&b| b == 0));
+            let digit = (percent / 10).min(9);
+            let selected = [98, 89, 90, 91, 92, 93, 94, 95, 96, 97][usize::from(digit)];
+            for (index, &rgb) in report[10..589].as_chunks::<3>().0.iter().enumerate() {
+                let expected = match index {
+                    57 => frame.color(Key::Caps),
+                    58..=69 => frame.color(Key::F((index - 57) as u8)),
+                    71 => frame.color(Key::Scroll),
+                    73 => frame.color(Key::Insert),
+                    83 => frame.color(Key::Num),
+                    i if i == selected => frame.color(Key::Numpad(digit)),
+                    _ => OFF,
+                };
+                assert_eq!(rgb, expected, "{percent}% LED {index}");
+            }
+        }
+        assert!(
+            status_frame(&Frame::default())[10..]
+                .iter()
+                .all(|&b| b == 0)
+        );
+    }
+
+    #[test]
+    fn status_charging_blinks_only_digits_and_preserves_num_lock() {
+        let lights = crate::config::Config::default().lights;
+        let mut dashboard = Dashboard::default();
+        dashboard.locks.num = Some(true);
+        let mouse = dashboard.mouse_changed();
+        dashboard.battery(
+            mouse,
+            0,
+            Reading::Report {
+                source: Source::Unified,
+                percent: Some(95),
+                charge: Charge::Charging,
+            },
+        );
+        let initial = dashboard.frame(&lights, 0);
+        let lit = status_frame(&initial);
+        let dark = status_frame(&dashboard.frame(&lights, lights.charge_half_period_ms));
+        let on = lit[10..589].as_chunks::<3>().0;
+        let off = dark[10..589].as_chunks::<3>().0;
+        assert_eq!(on[83], initial.color(Key::Num));
+        assert_eq!(&on[..89], &off[..89]);
+        assert_eq!(&on[99..], &off[99..]);
+        assert_eq!(&on[84..89], &[OFF; 5]);
+        assert_eq!(on[99], OFF);
+        let green = initial.color(Key::Numpad(0));
+        assert_ne!(green, OFF);
+        assert_eq!(&on[89..99], &[green; 10]);
+        assert_eq!(&off[89..99], &[OFF; 10]);
     }
 
     #[test]

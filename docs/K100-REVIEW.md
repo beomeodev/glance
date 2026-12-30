@@ -79,6 +79,12 @@ Get-PnpDevice -PresentOnly | ForEach-Object { if ($_.InstanceId -match 'VID_1B1C
 
 [P3 한영 조명 시험](P3-IME.md)은 위 후보 중 4~29와 44, 30~39와 45~49·51~56만 사용한다. [상류 키 정의](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/keys.rs#L50-L102)의 역슬래시 후보 49를 사용하고 배열에 따라 달라질 수 있는 50과 100은 끈다. 이 48개 위치 중 상단 3번만 P2 D에서 확인했다. 실제 원화 기호와 인접 키의 점등을 대조해야 한다.
 
+### 상태 조명 일괄 시험의 표시 범위
+
+[Garulf의 키 정의](https://github.com/Garulf/corsair-keyboard/blob/fcc89b73f249077b7d7a42931e8a85c29e879844/crates/actions/src/keys.rs#L103-L145)와 [ckb-next의 Bragi 키맵](https://github.com/ckb-next/ckb-next/blob/ed70884da8c66c9ea9fb08c30f37fbcc67a250cb/src/daemon/keymap.c#L372-L414)을 대조했다. F1~F12, Caps Lock·Num Lock·Scroll Lock·Insert, 키패드 숫자 10개의 후보 위치가 두 자료에서 일치한다. 이 26곳 중 [1B7C 실기 시험 D](P2-D.md)에서 개별 위치를 확인한 키는 키패드 3(91)뿐이다. 다른 PID의 결과나 전송 응답만으로 나머지 위치를 확정하지 않는다.
+
+상태 조명 시험은 이 26곳에만 논리 프레임의 색을 옮긴다. 충전 점멸은 키패드 1~9와 0(89~98)에만 적용하고 Num Lock(83)은 독립적으로 표시한다. 키패드 연산자·Enter(84~88), 소수점(99), 위 숫자열과 나머지 영역은 소등한다. Insert는 덮어쓰기 상태를 알 수 없을 때 미확인색으로 표시한다. 실기에서 숫자 0과 Insert의 분리, 점멸 중 Num Lock 색 유지, 인접 키 오점등 여부를 확인한다.
+
 ## 5. 실기 통과 조건과 복구
 
 ### P2 B 속성 질의의 근거와 한계
