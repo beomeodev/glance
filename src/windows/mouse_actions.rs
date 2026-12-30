@@ -6,7 +6,7 @@ use super::{
     mouse_guide::MouseGuide,
     volume::EndpointVolume,
 };
-use crate::mx_actions::{Focus, Output, SECONDS, Trial};
+use crate::mx_actions::{Focus, GuideState, Output, SECONDS, Trial};
 use std::{
     cell::RefCell,
     os::windows::io::OwnedHandle,
@@ -23,14 +23,22 @@ struct Host {
 }
 
 impl Host {
-    fn focus(&self) -> Focus {
+    fn snapshot(&self) -> (Focus, GuideState) {
         // SAFETY: borrowed HWNDs, no window content is queried.
         unsafe {
             let current = GetForegroundWindow();
-            if current.is_null() {
+            let hwnd = self.guide.hwnd();
+            let guide = if IsIconic(hwnd) != 0 {
+                GuideState::Minimized
+            } else if IsWindowVisible(hwnd) != 0 {
+                GuideState::Open
+            } else {
+                GuideState::Hidden
+            };
+            let focus = if current.is_null() {
                 Focus::Transient
-            } else if current == self.guide.hwnd() {
-                if IsIconic(current) == 0 && IsWindowVisible(current) != 0 {
+            } else if current == hwnd {
+                if guide == GuideState::Open {
                     Focus::Guide
                 } else {
                     Focus::Transient
@@ -39,13 +47,19 @@ impl Host {
                 Focus::Desktop
             } else {
                 Focus::Other
-            }
+            };
+            let focus = if GetForegroundWindow() == current {
+                focus
+            } else {
+                Focus::Transient
+            };
+            (focus, guide)
         }
     }
 
     fn ready(&self, from: Focus) -> bool {
         self.guide.pump()
-            && self.focus() == from
+            && self.snapshot().0 == from
             && self.start.elapsed() < DURATION
             && !console::interrupted()
     }
@@ -125,7 +139,8 @@ pub(super) fn run(
             {
                 return true;
             }
-            finished = !state.poll(start.elapsed().as_millis() as u64, host.focus());
+            let (focus, guide) = host.snapshot();
+            finished = !state.poll(start.elapsed().as_millis() as u64, focus, guide);
             finished
         },
         |packet, now| match trial.borrow_mut().feed(packet, now, &host) {

@@ -11,6 +11,7 @@ use std::fmt;
 pub(crate) const SECONDS: u64 = 24;
 const HOLD_MS: u64 = 1500;
 const TRANSITION_MS: u64 = 2500;
+const RESTORED_MS: u64 = 200;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum Focus {
@@ -18,6 +19,13 @@ pub(crate) enum Focus {
     Desktop,
     Transient,
     Other,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum GuideState {
+    Open,
+    Minimized,
+    Hidden,
 }
 
 pub(crate) trait Output {
@@ -33,7 +41,7 @@ enum Phase {
     Showing(u64),
     Desktop,
     Returning(u64),
-    Done,
+    Done { foreground: bool },
 }
 
 #[derive(Debug)]
@@ -57,6 +65,8 @@ pub(crate) struct Trial {
     lower: Option<u8>,
     restored: Option<u8>,
     phase: Phase,
+    minimized_before_return: bool,
+    restored_since: Option<u64>,
     stop: Option<Stop>,
 }
 
@@ -69,6 +79,8 @@ impl Trial {
             lower: None,
             restored: None,
             phase: Phase::Guide,
+            minimized_before_return: false,
+            restored_since: None,
             stop: (!(1..=100).contains(&initial)).then_some(Stop::InitialVolume),
         }
     }
@@ -82,7 +94,7 @@ impl Trial {
     }
 
     pub(crate) fn passed(&self) -> bool {
-        matches!(self.phase, Phase::Done) && self.stop.is_none() && self.capture.passed()
+        matches!(self.phase, Phase::Done { .. }) && self.stop.is_none() && self.capture.passed()
     }
 
     fn stop(&mut self, reason: Stop) -> bool {
@@ -91,7 +103,7 @@ impl Trial {
     }
 
     fn active(&mut self, now: u64) -> bool {
-        if self.stop.is_some() || matches!(self.phase, Phase::Done) {
+        if self.stop.is_some() || matches!(self.phase, Phase::Done { .. }) {
             return false;
         }
         if now >= SECONDS * 1000 {
@@ -107,8 +119,8 @@ impl Trial {
     }
 
     /// Check before every packet and while waiting. A submitted shortcut is
-    /// only a request. Require both foreground observations for success.
-    pub(crate) fn poll(&mut self, now: u64, focus: Focus) -> bool {
+    /// only a request. The shell may restore our window behind another app.
+    pub(crate) fn poll(&mut self, now: u64, focus: Focus, guide: GuideState) -> bool {
         if !self.active(now) {
             return false;
         }
@@ -118,15 +130,32 @@ impl Trial {
             {
                 return self.stop(Stop::TransitionTimeout);
             }
-            (Phase::Showing(_), Focus::Desktop) => self.phase = Phase::Desktop,
-            (Phase::Returning(_), Focus::Guide) => {
-                self.phase = Phase::Done;
-                return false;
+            (Phase::Showing(_) | Phase::Desktop, Focus::Desktop) => {
+                self.phase = Phase::Desktop;
+                self.minimized_before_return = guide == GuideState::Minimized;
             }
-            (Phase::Showing(_), Focus::Guide | Focus::Transient)
-            | (Phase::Returning(_), Focus::Desktop | Focus::Transient)
-            | (Phase::Guide, Focus::Guide)
-            | (Phase::Desktop, Focus::Desktop) => {}
+            (Phase::Returning(_), _) => {
+                // No further effects are possible. Don't steal focus or
+                // retry Win+D just because Explorer activated a peer first.
+                if guide == GuideState::Open && focus == Focus::Guide {
+                    self.phase = Phase::Done { foreground: true };
+                    return false;
+                }
+                if self.minimized_before_return
+                    && guide == GuideState::Open
+                    && focus == Focus::Other
+                {
+                    let since = *self.restored_since.get_or_insert(now);
+                    if now.saturating_sub(since) >= RESTORED_MS {
+                        self.phase = Phase::Done { foreground: false };
+                        return false;
+                    }
+                } else {
+                    self.restored_since = None;
+                }
+            }
+            (Phase::Showing(_), Focus::Guide | Focus::Transient) | (Phase::Guide, Focus::Guide) => {
+            }
             _ => return self.stop(Stop::Focus),
         }
         true
@@ -196,7 +225,7 @@ impl fmt::Display for Trial {
             Phase::Showing(_) => (1, false, false),
             Phase::Desktop => (1, true, false),
             Phase::Returning(_) => (2, true, false),
-            Phase::Done => (2, true, true),
+            Phase::Done { .. } => (2, true, true),
         };
         write!(
             f,
@@ -206,6 +235,14 @@ impl fmt::Display for Trial {
             level(self.lower),
             level(self.restored)
         )?;
+        if sent == 2 {
+            let foreground = matches!(self.phase, Phase::Done { foreground: true });
+            write!(
+                f,
+                " | minimized before return={} | guide foreground={foreground}",
+                self.minimized_before_return
+            )?;
+        }
         if let Some(stop) = &self.stop {
             write!(f, " | stopped={stop:?}")?;
         }
