@@ -1,6 +1,6 @@
 use super::*;
 use crate::status_trial::mock::Device;
-use Reading::{Failed, Inconsistent, Mode, NoIme, Transition};
+use Reading::{Failed, Inconsistent, Mode, NoIme};
 use Sample::{ClosedAlpha, OpenNative};
 use std::{cell::Cell, rc::Rc};
 
@@ -30,65 +30,102 @@ fn only_coherent_complete_gets_are_classified() {
     }
 }
 
+use Language::{English, Korean, Unknown};
+
+#[test]
+fn focus_markers_require_user_selection_and_are_isolated_from_scroll() {
+    let nonce = "abcdef1234567890abcdef1234567890";
+    for mode in ['H', 'E'] {
+        for step in 0..=6 {
+            let title = format!("Glance-{nonce}-{mode}{step} ")
+                .encode_utf16()
+                .collect::<Vec<_>>();
+            assert_eq!(marker(nonce, &title), Some((mode as u8, step)));
+            assert_eq!(crate::mx_scroll::title(nonce, &title), None);
+            assert!(marker("abcdef1234567890abcdef1234567891", &title).is_none());
+        }
+    }
+    for invalid in ["H7", "E9", "W1", "A0", "X1", "h0", "H00", "H "] {
+        let title = format!("Glance-{nonce}-{invalid} ")
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        assert_eq!(marker(nonce, &title), None);
+    }
+}
+
+fn shape(id: u8) -> Glyph {
+    let mut img = [30; 256];
+    for i in 0..32 {
+        img[(i * 4 + id as usize) % 256] = 230;
+    }
+    Glyph::from_luma(img).unwrap()
+}
+
+fn reading(ms: u64) -> Observation {
+    let step = if ms < 4000 {
+        1
+    } else {
+        2 + ((ms - 4000) / 5000) as u8
+    };
+    let other = (5000..10_000).contains(&ms) || (15_000..20_000).contains(&ms);
+    Observation {
+        step,
+        // Just like ab8162d, the old IME API never leaves OpenNative.
+        reading: Mode(OpenNative),
+        conversion: Some(1),
+        glyph: Some(shape(u8::from(other))),
+        label: Unknown,
+        token: Some(498_363_123),
+    }
+}
 struct Page {
-    now: Rc<Cell<u64>>,
-    observe: fn(u64) -> Option<(u8, Reading)>,
+    clock: Rc<Cell<u64>>,
+    first: Language,
+    observe: fn(u64) -> Option<Observation>,
     stale_on_send: Option<u64>,
 }
-
-fn regular(ms: u64) -> Option<(u8, Reading)> {
-    let step = (ms / 6000) as u8;
-    // The real user needs time to react. A phase boundary itself does not
-    // change the reading. Phase 3 is the terminal marker without an IME GET.
-    let mode = if (7_000..13_000).contains(&ms) {
-        OpenNative
-    } else {
-        ClosedAlpha
-    };
-    Some((step, if step == 3 { Transition } else { Mode(mode) }))
-}
-
 impl Page {
     fn new(device: &Device) -> Self {
         Self {
-            now: device.guide.clock.clone(),
-            observe: regular,
+            clock: device.guide.clock.clone(),
+            first: Korean,
+            observe: |ms| Some(reading(ms)),
             stale_on_send: None,
         }
     }
 }
-
 impl HoldGuide for Page {
     fn begin(&self) -> bool {
-        self.phase() == Some(0)
+        self.phase() == Some(1)
     }
     fn cancelled(&self) -> bool {
         !self.begin()
     }
 }
-
 impl Observer for Page {
+    fn initial(&self) -> Language {
+        self.first
+    }
     fn elapsed_ms(&self) -> u64 {
-        self.now.get()
+        self.clock.get() + 4000
     }
     fn phase(&self) -> Option<u8> {
-        if self.stale_on_send == Some(self.now.get()) {
+        if self.stale_on_send == Some(self.clock.get()) {
             return None;
         }
-        self.read().map(|p| p.0)
+        self.read().map(|s| s.step)
     }
-    fn read(&self) -> Option<(u8, Reading)> {
-        (self.observe)(self.now.get())
+    fn read(&self) -> Option<Observation> {
+        (self.observe)(self.clock.get())
     }
 }
-
-fn exercise(observe: fn(u64) -> Option<(u8, Reading)>) -> Summary {
+fn exercise(observe: fn(u64) -> Option<Observation>) -> Summary {
     let mut io = Device::default();
-    let guide = Page {
+    let page = Page {
         observe,
         ..Page::new(&io)
     };
-    let report = run(&mut io, &guide).unwrap();
+    let report = run(&mut io, &page).unwrap();
     assert!(!io.software);
     assert_eq!(io.writes.len() + 3, report.expected_attempts());
     assert_eq!(io.frames.len(), report.sent);
@@ -96,89 +133,186 @@ fn exercise(observe: fn(u64) -> Option<(u8, Reading)>) -> Summary {
 }
 
 #[test]
-fn only_stable_changes_write_and_terminal_read_verifies_return() {
-    let mut io = Device::default();
-    let page = Page::new(&io);
-    let summary = run(&mut io, &page).unwrap();
-    assert!(summary.passed());
-    assert_eq!(summary.samples, [24; 3]);
-    assert_eq!(summary.expected_attempts(), 15);
-    assert_eq!(io.frames, EXPECTED.map(rgb::language_frame));
-    assert_eq!(
-        io.writes
-            .iter()
-            .filter(|w| w.1 == 6)
-            .map(|w| w.0)
-            .collect::<Vec<_>>(),
-        [250, 7250, 13250]
-    );
-    assert!(!io.software);
-    assert!(
-        summary
-            .to_string()
-            .contains("Settled=[ClosedAlpha, OpenNative, ClosedAlpha]")
-    );
+fn both_declared_starts_require_two_real_round_trips_and_return() {
+    for (first, second) in [(Korean, English), (English, Korean)] {
+        let mut io = Device::default();
+        let page = Page {
+            first,
+            ..Page::new(&io)
+        };
+        let summary = run(&mut io, &page).unwrap();
+        assert!(summary.passed());
+        assert_eq!(summary.samples, [16, 20, 20, 20, 20]);
+        assert_eq!(summary.expected_attempts(), 17);
+        assert_eq!(
+            io.frames,
+            [first, second, first, second, first].map(rgb::language_frame)
+        );
+        assert_eq!(
+            io.writes
+                .iter()
+                .filter(|w| w.1 == 6)
+                .map(|w| w.0)
+                .collect::<Vec<_>>(),
+            [500, 5500, 10500, 15500, 20500]
+        );
+        assert!(!io.software);
+        let text = summary.to_string();
+        assert!(text.contains("icons=[First, Second, First, Second, First]"));
+        assert!(text.contains("observations=[Mode(OpenNative)]"));
+        assert!(text.contains("accessibility=[First]"));
+        assert!(!text.contains("498363123"));
+    }
 }
 
 #[test]
-fn stuck_native_or_zero_replies_never_assume_return() {
-    let summary =
-        exercise(|ms| regular(ms).map(|(p, r)| (p, if ms >= 7000 { Mode(OpenNative) } else { r })));
-    assert!(!summary.passed());
-    assert_eq!(summary.settled[2], OpenNative);
-    assert_eq!(summary.sent, 2);
-    let summary = exercise(|ms| Some(((ms / 6000) as u8, Mode(ClosedAlpha))));
-    assert!(!summary.passed());
-    assert_eq!(summary.sent, 1);
+fn ab8162d_stuck_native_or_zero_never_advances_the_lights_on_a_timer() {
+    for first in [OpenNative, ClosedAlpha] {
+        let mut history = History::default();
+        for _ in 0..72 {
+            history.push(Mode(first));
+        }
+        assert_eq!(history.to_string(), format!("[Mode({first:?})]"));
+    }
+    let stuck = exercise(|ms| {
+        Some(Observation {
+            glyph: Some(shape(0)),
+            ..reading(ms)
+        })
+    });
+    assert!(!stuck.passed());
+    assert_eq!(stuck.expected_attempts(), 13);
+    assert_eq!(stuck.frames[..stuck.sent], [Korean]);
+    let zero = exercise(|ms| {
+        Some(Observation {
+            glyph: None,
+            reading: Mode(ClosedAlpha),
+            conversion: Some(0),
+            ..reading(ms)
+        })
+    });
+    assert_eq!(zero.frames[..zero.sent], [Unknown]);
+    assert!(!zero.passed());
 }
 
 #[test]
-fn missing_or_failed_queries_show_unknown_once_and_preserve_diagnosis() {
-    let summary = exercise(|ms| {
-        Some((
-            (ms / 6000) as u8,
-            if ms < 6000 {
+fn contrast_hover_and_shape_ambiguity_do_not_invent_a_mode() {
+    for img in [
+        [0; 256],
+        [127; 256],
+        [255; 256],
+        std::array::from_fn(|i| if i % 4 == 0 { 64 } else { 42 }),
+    ] {
+        assert!(Glyph::from_luma(img).is_none());
+    }
+    let unchanged = exercise(|ms| {
+        let bg = if ms % 500 == 0 { 15 } else { 60 };
+        let mut img = [bg; 256];
+        for i in 0..32 {
+            img[i * 4] = 210;
+        }
+        if ms % 500 == 0 {
+            img[0] = bg;
+        }
+        Some(Observation {
+            glyph: Glyph::from_luma(img),
+            ..reading(ms)
+        })
+    });
+    assert_eq!(unchanged.sent, 1);
+    assert!(!unchanged.passed());
+    let third = exercise(|ms| {
+        let mut obs = reading(ms);
+        if (15_000..20_000).contains(&ms) {
+            obs.glyph = Some(shape(2));
+        }
+        Some(obs)
+    });
+    assert_eq!(third.settled, [Korean, English, Korean, Unknown, Korean]);
+    assert!(!third.passed());
+}
+
+#[test]
+fn a_changed_first_lap_is_insufficient_and_no_new_template_can_be_learned_late() {
+    let no_second = exercise(|ms| {
+        Some(Observation {
+            glyph: Some(if ms >= 14_000 {
+                shape(0)
+            } else {
+                reading(ms).glyph.unwrap()
+            }),
+            ..reading(ms)
+        })
+    });
+    assert_eq!(no_second.sent, 3);
+    assert!(!no_second.passed());
+    let late = exercise(|ms| {
+        Some(Observation {
+            glyph: Some(if ms < 14_000 { shape(0) } else { shape(1) }),
+            ..reading(ms)
+        })
+    });
+    assert_eq!(late.settled[3], Unknown);
+    assert!(!late.passed());
+}
+
+#[test]
+fn missing_or_failed_queries_keep_separate_diagnostics() {
+    let report = exercise(|ms| {
+        Some(Observation {
+            reading: if ms < 4000 {
                 NoIme
             } else {
                 Failed(Query::Conversion)
             },
-        ))
+            conversion: None,
+            token: if ms < 4000 { None } else { Some(9099) },
+            ..reading(ms)
+        })
     });
-    assert_eq!(&summary.frames[..summary.sent], [Language::Unknown]);
-    assert!(!summary.passed());
-    assert!(summary.to_string().contains("[NoIme, Failed(Conversion)]"));
+    assert!(report.passed());
+    let msg = report.to_string();
+    assert!(msg.contains("[NoIme, Failed(Conversion)]"));
+    assert!(msg.contains("accessibility=[Missing, First]"));
+    assert!(!msg.contains("9099"));
 }
 
 #[test]
-fn isolated_bad_read_does_not_flicker_but_a_final_unsettled_read_cannot_pass() {
+fn isolated_noisy_read_does_not_flicker_but_an_unsettled_end_cannot_pass() {
     let transient = exercise(|ms| {
-        if ms == 7750 {
-            Some((1, Inconsistent))
+        Some(if ms == 7750 {
+            Observation {
+                glyph: None,
+                ..reading(ms)
+            }
         } else {
-            regular(ms)
-        }
+            reading(ms)
+        })
     });
     assert!(transient.passed());
-    let final_bad = exercise(|ms| {
-        if ms == 17750 {
-            Some((2, Inconsistent))
+    let bad = exercise(|ms| {
+        Some(if ms == 23750 {
+            Observation {
+                glyph: None,
+                ..reading(ms)
+            }
         } else {
-            regular(ms)
-        }
+            reading(ms)
+        })
     });
-    assert_eq!(final_bad.sent, 3);
-    assert!(!final_bad.passed());
-    assert_eq!(final_bad.settled[2], Sample::Unavailable);
+    assert_eq!(bad.sent, 5);
+    assert!(!bad.passed());
+    assert_eq!(bad.settled[4], Unknown);
 }
 
 #[test]
 fn no_writes_after_focus_loss_even_between_read_and_send() {
-    let interrupted = exercise(|ms| regular(ms).filter(|_| ms < 8700));
+    let interrupted = exercise(|ms| (ms < 8700).then(|| reading(ms)));
     assert_eq!(interrupted.sent, 2);
     assert_eq!(interrupted.end, End::Interrupted);
     let mut io = Device::default();
     let page = Page {
-        stale_on_send: Some(7250),
+        stale_on_send: Some(5500),
         ..Page::new(&io)
     };
     let summary = run(&mut io, &page).unwrap();
@@ -188,26 +322,30 @@ fn no_writes_after_focus_loss_even_between_read_and_send() {
 
 #[test]
 fn missing_stale_or_skipped_prompts_and_noisy_signals_are_bounded() {
-    let late = exercise(|_| Some((0, Mode(ClosedAlpha))));
+    let late = exercise(|_| Some(reading(0)));
     assert_eq!(late.end, End::Deadline);
     assert_eq!(late.sent, 1);
-    let skipped = exercise(|ms| {
-        if ms >= 6000 {
-            Some((2, Transition))
+    let skip = exercise(|ms| {
+        Some(if ms >= 6000 {
+            Observation {
+                step: 4,
+                ..reading(ms)
+            }
         } else {
-            regular(ms)
-        }
+            reading(ms)
+        })
     });
-    assert_eq!(skipped.end, End::Timing);
+    assert_eq!(skip.end, End::Timing);
     let noisy = exercise(|ms| {
-        Some((
-            0,
-            Mode(if ms % 1000 < 500 {
-                OpenNative
-            } else {
-                ClosedAlpha
-            }),
-        ))
+        Some(if ms >= 5000 {
+            Observation {
+                step: 2,
+                glyph: Some(shape(u8::from(ms % 2000 >= 1000))),
+                ..reading(ms)
+            }
+        } else {
+            reading(ms)
+        })
     });
     assert_eq!(noisy.end, End::FrameLimit);
     assert_eq!(noisy.sent, MAX_FRAMES);
@@ -232,7 +370,7 @@ fn early_hardware_reversion_and_failed_frames_cannot_pass() {
     assert!(report.already_hardware && !report.passed());
     assert_eq!(io.writes.len() + 3, report.expected_attempts());
     assert_eq!(io.writes.last().unwrap().1, 2);
-    for fail in 5..=12 {
+    for fail in 5..=14 {
         let mut io = Device {
             fail: Some(fail),
             ..Default::default()
@@ -240,7 +378,7 @@ fn early_hardware_reversion_and_failed_frames_cannot_pass() {
         let page = Page::new(&io);
         let result = run(&mut io, &page);
         assert!(result.is_err());
-        if fail >= 11 {
+        if fail >= 13 {
             assert!(matches!(
                 result,
                 Err(status_trial::Error::Mode(
@@ -251,14 +389,4 @@ fn early_hardware_reversion_and_failed_frames_cannot_pass() {
             assert!(!io.software);
         }
     }
-}
-
-#[test]
-fn ab8162d_native_for_all_72_observations_does_not_pass() {
-    let stuck = exercise(|ms| Some(((ms / 6000) as u8, Mode(OpenNative))));
-    assert!(!stuck.passed());
-    assert_eq!(stuck.expected_attempts(), 13);
-    assert_eq!(stuck.samples, [24; 3]);
-    assert_eq!(stuck.settled, [OpenNative; 3]);
-    assert_eq!(stuck.frames[..stuck.sent], [Language::Korean]);
 }

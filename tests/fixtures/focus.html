@@ -1,16 +1,16 @@
 <!doctype html>
-<html lang="ko" data-glance="__GLANCE_NONCE__" data-state="W0">
+<html lang="ko" data-glance="__GLANCE_NONCE__" data-state="W0" data-step="prepare">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ePsnxhNmfp7x03ZkzNVbZYBwDGQSl1Ws5zTkvKYAgqM='; style-src 'sha256-fwxbqFwVtld/CbDhEsraY/UynBpFnQqK57SnzuaU2eU='; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-MgCkxD2v5Psh/rqCPEAIiPKMhjvfbcOn00YUvzQSflg='; style-src 'sha256-PvlbD8wpjwi8Mkw4wbO/8BKBbD1T4G1AswoSYdefN04='; base-uri 'none'; form-action 'none'">
 <title>Glance · 브라우저 한영 시험</title>
 <style>
 * { box-sizing: border-box }
 body {
   margin: auto;
   max-width: 920px;
-  padding: clamp(16px, 6vh, 68px) clamp(16px, 4vw, 52px);
+  padding: clamp(16px, 4vh, 52px) clamp(16px, 4vw, 52px);
   background: #f2f6fa;
   color: #182d43;
   font: 16px/1.55 system-ui, "Malgun Gothic", sans-serif;
@@ -40,7 +40,7 @@ main {
   border-radius: 24px;
   box-shadow: 0 10px 32px #1b375709;
   padding: clamp(18px, 4vw, 42px);
-  margin: clamp(16px, 4vh, 36px) 0 20px;
+  margin: clamp(14px, 3vh, 32px) 0 20px;
 }
 ol {
   display: grid;
@@ -55,13 +55,11 @@ ol {
 }
 li { border-top: 5px solid #e4ebf2; padding-top: 10px }
 li b { font-variant-numeric: tabular-nums; margin-right: .55em }
-[data-state="A0"] li:nth-child(1), [data-state="A2"] li:nth-child(3) {
-  border-color: #df8108; color: #994500;
-}
-[data-state="A1"] li:nth-child(2) { border-color: #2965ec; color: #1e4fb0 }
-[data-state="A3"] li { border-color: #098577 }
-.guide { margin: clamp(20px, 5vh, 50px) 0 clamp(18px, 4vh, 36px) }
+[data-step="prepare"] li:first-child, [data-step="match"] li:nth-child(2),
+[data-step="check"] li:nth-child(3), [data-step="done"] li { border-color: #098577; color: #067364 }
+.guide { margin: clamp(16px, 4vh, 36px) 0 clamp(16px, 3vh, 28px) }
 h1 { margin: 0; font-size: clamp(22px, 3.1vw, 34px); letter-spacing: -.05em; line-height: 1.32 }
+#stage { margin: 0 0 6px; font-size: 16px; color: #067364; font-weight: 700 }
 p { margin: 10px 0 0; color: #455e75; font-size: clamp(15px, 1.6vw, 18px) }
 #clock {
   flex: none;
@@ -70,12 +68,32 @@ p { margin: 10px 0 0; color: #455e75; font-size: clamp(15px, 1.6vw, 18px) }
   font-variant-numeric: tabular-nums;
   color: #067364;
 }
+#choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+html:not([data-state="W0"]) #choices { display: none }
+button {
+  font: 700 clamp(16px, 2vw, 20px)/1.4 system-ui, "Malgun Gothic", sans-serif;
+  padding: .8em .1em;
+  border-radius: 12px;
+  border: 2px solid var(--tone);
+  background: white;
+  color: var(--tone);
+  cursor: pointer;
+}
+#hangul { --tone: #2459bf; --tint: #edf5ff }
+#english { --tone: #a34f00; --tint: #fff3df }
+button:hover { background: var(--tint) }
+button[aria-pressed="true"] { color: white; background: var(--tone) }
 textarea {
   display: block;
   width: 100%;
-  height: clamp(90px, 16vh, 144px);
+  height: clamp(60px, 11vh, 96px);
   resize: none;
-  border: 2px dashed #168674;
+  border: 2px solid #b8c5d1;
   border-radius: 14px;
   padding: 0 12px;
   background: #effbf8;
@@ -83,7 +101,7 @@ textarea {
   font: 650 clamp(15px, 1.9vw, 21px)/1.45 system-ui, "Malgun Gothic", sans-serif;
   text-align: center;
   align-content: center;
-  cursor: pointer;
+  cursor: text;
 }
 textarea::placeholder { color: #066556; opacity: 1 }
 textarea:focus {
@@ -112,38 +130,44 @@ kbd { font: inherit; border: 1px solid #b9c7d6; background: #fff; padding: 2px 7
   ol, footer, header { font-size: 13px }
   .guide { align-items: start; flex-direction: column-reverse; gap: 6px }
 }
-@media (max-height: 630px) {
+@media (max-height: 630px), (max-width: 620px) {
   body { padding-block: 10px }
   main { padding-block: 18px; margin-block: 12px }
-  .guide, aside { margin-block: 14px }
+  .guide, aside { margin-block: 12px }
+  button { padding-block: .5em }
   aside { margin-bottom: 0 }
 }
 </style>
 </head>
 <body>
-<header><span class="brand">Glance</span><span>K100　/　브라우저 한영 시험　·　18초</span></header>
+<header><span class="brand">Glance</span><span>K100　/　브라우저 한영 시험　·　28초</span></header>
 <main>
   <ol aria-label="시험 순서">
-    <li><b>01</b>영문 유지</li>
-    <li><b>02</b>한글로 전환</li>
-    <li><b>03</b>영문으로 복귀</li>
+    <li><b>01</b>시작 표시 선택</li>
+    <li><b>02</b>첫 왕복 · 색 맞춤</li>
+    <li><b>03</b>두 번째 왕복 · 확인</li>
   </ol>
   <div class="guide">
     <div role="status">
-      <h1 id="heading">날개셋 표시가 영문 A인지 확인하세요</h1>
-      <p id="hint">영문으로 맞춘 뒤 아래 입력칸을 한 번 클릭하세요. 글자는 입력하지 마세요.</p>
+      <p id="stage">준비 · 60초 안에 시작하세요</p>
+      <h1 id="heading">지금 보이는 날개셋 한영 표시를 선택하세요</h1>
+      <p id="hint">화면 아래 작업 표시줄에서 날개셋 로고를 건너뛰고 한/영에 따라 바뀌는 글자를 찾으세요.</p>
     </div>
     <span id="clock" role="timer" aria-label="이번 단계 남은 시간"></span>
   </div>
+  <div id="choices" role="group" aria-label="현재 한영 표시">
+    <button id="hangul" type="button" aria-pressed="false">한/가로 시작</button>
+    <button id="english" type="button" aria-pressed="false">A로 시작</button>
+  </div>
   <textarea id="editor" lang="ko" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
-    aria-label="한영 시험 입력칸" aria-describedby="hint" placeholder="여기를 클릭하면 시작해요" disabled></textarea>
+    aria-label="한영 시험 입력칸" aria-describedby="hint" placeholder="글자는 입력하지 마세요" disabled></textarea>
   <aside aria-label="키보드에서 비교할 조명">
     <span><b>주황</b>영문 · A 키</span>
     <span><b>파랑</b>한글 · A 키와 상단 3 키</span>
     <span><b>보라</b>상태 미확인</span>
   </aside>
 </main>
-<footer><span id="note">시험 중 입력칸에 초점을 유지하세요. 다른 곳을 클릭하면 중단돼요.</span><span><kbd>Esc</kbd> 중단</span></footer>
+<footer><span id="note">전체 화면과 작업 표시줄 자동 숨김을 피하고 표시가 계속 보일 때만 시작하세요.</span><span><kbd>Esc</kbd> 중단</span></footer>
 <script>
 'use strict'
 const root = document.documentElement
@@ -151,82 +175,116 @@ const nonce = root.dataset.glance
 const byId = id => document.getElementById(id)
 const editor = byId('editor')
 const limit = performance.now() + 60000
-let state = 'W0', start, timer
+const ends = [2000, 8000, 13000, 18000, 23000, 28000]
+let state = 'W0', choice, start, timer, phase = -1
 
-// The title carries the scheduled prompt only. It never reports an IME reading.
-function show(next) {
+// H/E records the user's selection, never a reading of the IME or keyboard.
+function show(next, step) {
   state = root.dataset.state = next
+  root.dataset.step = step
   document.title = 'Glance-' + nonce + '-' + next + ' 브라우저 한영 시험'
+}
+function guide(stage, heading, hint) {
+  byId('stage').textContent = stage
+  byId('heading').textContent = heading
+  byId('hint').textContent = hint
 }
 function cancel() {
   if (state === 'X0') return
   clearTimeout(timer)
-  show('X0')
+  show('X0', 'cancel')
   editor.disabled = true
   editor.placeholder = '중단된 시험은 다시 시작되지 않아요'
   byId('clock').textContent = ''
-  byId('heading').textContent = '안내를 중단했어요'
-  byId('hint').textContent = 'Glance 결과 창에서 복귀 여부를 확인한 후 이 탭을 닫으세요.'
+  guide('중단', '안내를 중단했어요', 'Glance 결과 창에서 복귀 여부를 확인한 후 이 탭을 닫으세요.')
   byId('note').textContent = '시험이 끝날 때까지 Glance 창을 열어 두세요.'
 }
 function ready() {
   return document.visibilityState === 'visible' && document.hasFocus() && document.activeElement === editor
 }
+function compare(hangul) {
+  return hangul ? ' A 키와 상단 3 키가 모두 파란색인지 보세요.' : ' A 키는 주황색이고 상단 3 키는 꺼져 있는지 보세요.'
+}
+function promptPhase() {
+  if (phase === 0) {
+    guide('준비', '마우스를 그대로 두세요', '포인터가 한영 표시 위에 있어야 해요. 아직 클릭하거나 움직이지 마세요.')
+    editor.placeholder = '한/영 키는 잠시 후에 눌러요'
+    byId('note').textContent = '이제 다른 곳을 클릭하거나 창을 바꾸면 시험이 중단돼요.'
+    show(choice + '0', 'prepare')
+  } else if (phase === 1) {
+    guide('시작 조명 비교', '마우스를 이 페이지로 옮기세요', '클릭하지 말고 기다리세요.' + compare(choice === 'H'))
+    editor.placeholder = '안내가 바뀌면 한/영을 한 번씩만 누르세요'
+    show(choice + '1', 'prepare')
+  } else if (phase < 6) {
+    const returning = phase === 3 || phase === 5
+    const hangul = returning ? choice === 'H' : choice === 'E'
+    const lap = phase < 4 ? '첫 왕복 · 색 맞춤' : '두 번째 왕복 · 확인'
+    guide(lap, (phase - 1) + '/4　한/영 한 번 → ' + (hangul ? '한글 한/가' : '영문 A'),
+      '작업 표시줄과 조명을 비교하세요.' + compare(hangul))
+    editor.placeholder = '조명이 그대로여도 더 누르지 마세요'
+    show(choice + phase, phase < 4 ? 'match' : 'check')
+  } else {
+    guide('안내 종료', '전환 안내가 끝났어요', '이 탭을 3초 더 열어 두세요. 원래 조명이 돌아오면 탭을 닫고 Glance 결과 창을 확인하세요.')
+    editor.placeholder = '복귀할 때까지 잠시 기다리세요'
+    byId('clock').textContent = ''
+    show(choice + '6', 'done')
+  }
+}
 function tick() {
   if (state === 'X0' || !ready()) return cancel()
   const elapsed = performance.now() - start
-  const index = Math.floor(elapsed / 6000)
-  if (state !== 'A' + index) {
-    if (index === 0 && state === 'W0') {
-      byId('heading').textContent = '영문 A가 맞으면 기다리세요'
-      byId('hint').textContent = 'A 키는 주황색, 상단 3 키는 꺼짐입니다. 입력기 표시가 한글이면 Esc로 중단하세요.'
-      editor.placeholder = '이 입력칸을 그대로 두세요'
-    } else if ((index === 1 && state === 'A0') || (index === 2 && state === 'A1')) {
-      byId('heading').textContent = index === 1
-        ? '한/영 키를 한 번 눌러 한글로 전환하세요'
-        : '한/영 키를 한 번 눌러 영문 A로 돌아오세요'
-      byId('hint').textContent = index === 1
-        ? 'A 키와 상단 3 키가 모두 파란색으로 바뀌는지 보세요.'
-        : 'A 키가 다시 주황색으로 바뀌고 상단 3 키는 꺼지는지 보세요.'
-      editor.placeholder = '조명이 그대로여도 더 누르지 마세요'
-    } else if (index === 3 && state === 'A2') {
-      byId('heading').textContent = '전환 안내가 끝났어요'
-      byId('hint').textContent = '이 탭을 3초 더 열어 두세요. 원래 조명이 돌아오면 탭을 닫고 Glance 결과 창을 확인하세요.'
-      editor.placeholder = '복귀할 때까지 잠시 기다리세요'
-      byId('clock').textContent = ''
-      show('A3')
-      return
-    } else {
-      return cancel()
-    }
-    show('A' + index)
+  if (phase < 0 || elapsed >= ends[phase]) {
+    phase++
+    // Do not catch up on prompts that the user never had a chance to see.
+    if (phase < ends.length && elapsed >= ends[phase]) return cancel()
+    promptPhase()
+    if (phase === ends.length) return
   }
-  const remaining = 6000 - elapsed % 6000
+  const remaining = ends[phase] - elapsed
   byId('clock').textContent = Math.ceil(remaining / 1000) + '초'
   timer = setTimeout(tick, remaining % 1000 || 1000)
 }
 
-editor.addEventListener('click', e => {
-  if (state !== 'W0' || !e.isTrusted || !ready()) return
+for (const [id, mode] of [['hangul', 'H'], ['english', 'E']]) {
+  const button = byId(id)
+  button.addEventListener('mousedown', e => e.preventDefault())
+  button.addEventListener('click', e => {
+    if (state !== 'W0' || !e.isTrusted) return
+    editor.focus({ preventScroll: true })
+    if (!ready()) return
+    choice = mode
+    byId('hangul').setAttribute('aria-pressed', String(choice === 'H'))
+    byId('english').setAttribute('aria-pressed', String(choice === 'E'))
+    guide('시작 위치 지정', '작업 표시줄의 ' + (choice === 'H' ? '한/가' : 'A') + ' 위에 마우스를 두세요',
+      '날개셋 로고를 피해 글자 한가운데를 가리키세요. 클릭하지 말고 Enter를 한 번 누르세요.')
+    editor.placeholder = 'Enter를 누른 뒤 2초 동안 그대로 두세요'
+  })
+}
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Escape') return cancel()
+  if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return
+  if (e.target !== editor || !ready()) return
+  e.preventDefault()
+  if (state !== 'W0' || !choice || !e.isTrusted || e.repeat) return
   start = performance.now()
   if (start >= limit) return cancel()
   clearTimeout(timer)
   tick()
 })
 function lostFocus() {
-  if (state.startsWith('A')) cancel()
+  if (choice) cancel()
 }
 editor.addEventListener('blur', lostFocus)
 window.addEventListener('blur', lostFocus)
 window.addEventListener('pagehide', cancel)
-window.addEventListener('keydown', e => { if (e.code === 'Escape') cancel() })
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') cancel()
 })
 
 if (!/^[0-9a-f]{32}$/.test(nonce)) cancel()
 else {
-  show('W0')
+  show('W0', 'prepare')
   editor.disabled = false
   editor.focus({ preventScroll: true })
   timer = setTimeout(cancel, 60000)

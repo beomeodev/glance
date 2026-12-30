@@ -56,3 +56,10 @@ mod volume_feedback;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod windows;
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/tray_access.rs"]
+mod tray_access;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/tray_pixels.rs"]
+mod tray_pixels;

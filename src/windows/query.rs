@@ -44,6 +44,11 @@ pub enum ProbeError {
     Sampling,
     Page(super::browser_page::Error),
     Browser(super::scroll_target::Error),
+    Tray(super::tray_pixels::Failure),
+    Accessibility(super::tray_access::Failure),
+    IconTimeout,
+    IconChanged,
+    IconUnclear,
 }
 
 fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
@@ -292,12 +297,16 @@ pub fn focus_trial() -> Result<crate::focus_trial::Summary, ProbeError> {
     if guide.cancelled() {
         return Err(ProbeError::Cancelled);
     }
-    confirmed_trial(|io, _| {
+    let result = confirmed_trial(|io, _| {
         focus_trial::run(io, &guide).map_err(|error| match error {
             status_trial::Error::Mode(reason) => ProbeError::Mode(reason),
             reason => ProbeError::Status(reason),
         })
-    })
+    });
+    if let Some(error) = guide.fault() {
+        eprintln!("Tray comparison stopped: {error:?}");
+    }
+    result
 }
 
 /// Obtain both snapshots before opening the keyboard. A slow performance

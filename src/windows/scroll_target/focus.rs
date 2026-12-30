@@ -1,7 +1,10 @@
 //! Bounded compatibility probe for the browser's focused input thread.
 //! The fixture stage controls prompts only. No key events enter this probe.
 use super::{Error, Window};
-use crate::focus_trial::{Query, Reading, korean};
+use crate::{
+    focus_trial::{Observation, Query, Reading, korean, marker},
+    lights::Language,
+};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use windows_sys::Win32::{
     Foundation::{HWND, WAIT_TIMEOUT},
@@ -20,6 +23,7 @@ pub(in crate::windows) struct FocusTarget {
     process: OwnedHandle,
     focus: HWND,
     layout: isize,
+    declaration: u8,
 }
 
 impl FocusTarget {
@@ -27,13 +31,14 @@ impl FocusTarget {
         let Some(window) = Window::foreground() else {
             return Ok(None);
         };
-        match window.marker(nonce) {
+        let declaration = match window.marker(nonce, marker) {
             None | Some((b'W', 0)) => return Ok(None),
             Some((b'X', _)) => return Err(Error::Cancelled),
-            Some((b'A', 0)) => {}
+            Some((mode @ (b'H' | b'E'), 0)) => mode,
             _ => return Err(Error::Stale),
-        }
+        };
         let target = Self {
+            declaration,
             window,
             process: window.browser.verify(window.pid)?,
             focus: window.gui()?.hwndFocus,
@@ -47,6 +52,14 @@ impl FocusTarget {
             return Err(Error::KoreanLayoutRequired);
         }
         Ok(Some(target))
+    }
+
+    pub(in crate::windows) fn initial(&self) -> Language {
+        if self.declaration == b'H' {
+            Language::Korean
+        } else {
+            Language::English
+        }
     }
 
     fn same_thread(&self, hwnd: HWND) -> bool {
@@ -65,7 +78,8 @@ impl FocusTarget {
         {
             return None;
         }
-        let (b'A', phase @ 0..=3) = self.window.marker(nonce)? else {
+        let (initial, phase) = self.window.marker(nonce, marker)?;
+        if initial != self.declaration {
             return None;
         };
         // SAFETY: compare borrowed handles again after the marker read.
@@ -82,19 +96,27 @@ impl FocusTarget {
         (!ime.is_null() && ime != HWND_BROADCAST && self.same_thread(ime)).then_some(ime)
     }
 
-    pub(in crate::windows) fn read(&self, nonce: &str) -> Option<(u8, Reading)> {
+    pub(in crate::windows) fn read(&self, nonce: &str) -> Option<Observation> {
         let start = self.phase(nonce)?;
-        if start == 3 {
-            return Some((start, Reading::Transition));
+        if start == 6 {
+            return Some(Observation {
+                step: start,
+                ..Default::default()
+            });
         }
         let mut current = Some(start);
+        let mut conversion = None;
         let sample = if let Some(ime) = self.ime() {
             let reading = korean(|query| {
                 current = self.phase(nonce);
                 if current != Some(start) || self.ime() != Some(ime) {
                     return None;
                 }
-                query.get(ime)
+                let value = query.get(ime);
+                if query == Query::Conversion {
+                    conversion = value;
+                }
+                value
             });
             current?;
             if self.ime() != Some(ime) {
@@ -109,9 +131,20 @@ impl FocusTarget {
         // A timer transition can land inside the bounded GETs. Discard that
         // sample without counting an ordinary stage change as a focus loss.
         if end != start {
-            return Some((end, Reading::Transition));
+            return Some(Observation {
+                step: end,
+                ..Default::default()
+            });
         }
-        Some((end, sample))
+        if !matches!(sample, Reading::Mode(_)) {
+            conversion = None;
+        }
+        Some(Observation {
+            step: end,
+            reading: sample,
+            conversion,
+            ..Default::default()
+        })
     }
 }
 

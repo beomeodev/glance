@@ -10,7 +10,7 @@ assert.equal(html.split('__GLANCE_NONCE__').length, 2)
 assert.match(html, /default-src 'none'/)
 assert.match(html, /base-uri 'none'; form-action 'none'/)
 assert.match(html, /<textarea id="editor" lang="ko" spellcheck="false" autocomplete="off"[^>]*disabled>/)
-assert.doesNotMatch(html, /\b(?:src|href)=|\b(?:fetch|sendBeacon|localStorage|sessionStorage|clipboard|innerHTML|preventDefault|console|value)\b/)
+assert.doesNotMatch(html, /\b(?:src|href)=|\b(?:fetch|sendBeacon|localStorage|sessionStorage|clipboard|innerHTML|console|value|cookie|indexedDB)\b/)
 function block(name) {
   const body = html.split('<' + name + '>')[1].split('</' + name + '>')[0]
   const hash = createHash('sha256').update(body).digest('base64')
@@ -20,6 +20,9 @@ function block(name) {
 }
 block('style')
 const script = block('script')
+assert.doesNotMatch(script, /\.key\b|\.keyCode\b|\.data\b|\.which\b/)
+assert.deepEqual([...script.matchAll(/e\.code [!=]== '([A-Za-z]+)'/g)].map(m => m[1]),
+  ['Escape', 'Enter', 'NumpadEnter'])
 
 function fixture(token = nonce) {
   let clock = 50, nextId = 1
@@ -34,11 +37,16 @@ function fixture(token = nonce) {
     const listeners = new Map()
     return {
       dataset: {},
+      setAttribute(name, value) { this[name] = value },
       addEventListener(name, fn) {
-        assert.ok(['click', 'blur', 'pagehide', 'keydown', 'visibilitychange'].includes(name))
+        assert.ok(['mousedown', 'click', 'blur', 'pagehide', 'keydown', 'visibilitychange'].includes(name))
         listeners.set(name, fn)
       },
-      emit(name, extra = {}) { listeners.get(name)({ isTrusted: true, ...extra }) }
+      emit(name, extra = {}) {
+        let prevented = false
+        listeners.get(name)({ isTrusted: true, target: this, preventDefault() { prevented = true }, ...extra })
+        return prevented
+      }
     }
   }
   const ids = new Map([...html.matchAll(/id="(\w+)"/g)].map(m => [m[1], element()]))
@@ -63,72 +71,111 @@ function fixture(token = nonce) {
   })
   return {
     document, window, editor, tick,
-    click(extra) { document.activeElement = editor; editor.emit('click', extra) },
+    choose(mode, extra) {
+      const button = ids.get(mode === 'H' ? 'hangul' : 'english')
+      assert.ok(button.emit('mousedown')) // keep the editor focused
+      button.emit('click', extra)
+    },
+    key(code, extra) { return window.emit('keydown', { target: editor, code, ...extra }) },
+    heading() { return ids.get('heading').textContent },
     state(s, seconds) {
       assert.equal(document.title, 'Glance-' + token + '-' + s + ' 브라우저 한영 시험')
       assert.equal(document.documentElement.dataset.state, s)
       assert.equal(editor.disabled, s === 'X0')
       if (seconds !== undefined) assert.equal(ids.get('clock').textContent, seconds + '초')
-      if (s === 'X0' || s === 'A3') assert.equal(timers.size, 0)
+      if (s === 'X0' || s.endsWith('6')) assert.equal(timers.size, 0)
     }
   }
 }
 
-// No keyboard event is needed or interpreted as a language signal.
 {
   const f = fixture()
   f.state('W0')
-  assert.equal(f.document.activeElement, f.editor) // focus alone never starts a trial
+  assert.equal(f.document.activeElement, f.editor)
+  assert.ok(f.key('Enter'))
+  f.choose('H', { isTrusted: false })
+  f.key('Enter')
+  f.state('W0')
+  f.choose('H')
+  f.state('W0')
+  f.key('Enter', { repeat: true })
+  f.key('Enter', { isTrusted: false })
+  f.key('Enter', { target: f.window })
+  f.key('Lang1')
+  f.state('W0')
   f.document.activeElement = null
-  f.window.emit('blur')
-  f.editor.emit('click') // not focused
-  f.click({ isTrusted: false })
+  f.key('Enter')
+  f.state('W0')
+  f.editor.focus()
+  f.document.hasFocus = () => false
+  f.key('Enter')
+  f.state('W0')
+  f.document.hasFocus = () => true
+  f.document.visibilityState = 'hidden'
+  f.key('Enter')
+  f.state('W0')
+}
+
+// Both starting selections follow the same prompts. The timer never uses a
+// language key event to decide what the IME or keyboard is actually doing.
+for (const mode of ['H', 'E']) {
+  const f = fixture()
+  const other = mode === 'H' ? 'E' : 'H'
+  f.choose(other)
+  f.choose(mode)
+  assert.equal(f.document.activeElement, f.editor)
   f.tick(59999)
   f.state('W0')
-  f.click()
-  f.state('A0', 6)
-  f.tick(5999)
-  f.state('A0', 1)
-  f.click() // cannot reset the clock
-  f.tick(1)
-  f.state('A1', 6)
-  f.window.emit('keydown', { code: 'Lang1' })
-  f.tick(5999)
-  f.state('A1', 1)
-  f.tick(1)
-  f.state('A2', 6)
-  f.tick(5999)
-  f.state('A2', 1)
-  f.tick(1)
-  f.state('A3')
-  f.click()
+  assert.ok(f.key(mode === 'E' ? 'NumpadEnter' : 'Enter'))
+  f.state(mode + '0', 2)
+  for (const [step, duration] of [2, 6, 5, 5, 5, 5].entries()) {
+    f.state(mode + step, duration)
+    if (step >= 2) {
+      assert.ok(f.heading().includes((step - 1) + '/4'))
+      const expected = step % 2 ? mode : other
+      assert.ok(f.heading().includes(expected === 'H' ? '한글 한/가' : '영문 A'))
+    }
+    assert.equal(f.key('Lang1'), false)
+    f.tick(duration * 1000 - 1)
+    f.state(mode + step, 1)
+    f.choose(other)
+    assert.ok(f.key('Enter')) // no newline or reset
+    f.tick(1)
+  }
+  f.state(mode + '6')
+  f.key('Enter')
   f.tick(60000)
-  f.state('A3')
+  f.state(mode + '6')
 }
 
 for (const interrupt of [
-  f => f.window.emit('keydown', { code: 'Escape' }),
+  f => f.key('Escape'),
   f => f.window.emit('pagehide'),
   f => f.window.emit('blur'),
   f => f.editor.emit('blur'),
   f => { f.document.visibilityState = 'hidden'; f.document.emit('visibilitychange') },
   f => { f.document.activeElement = null; f.tick(1000) },
   f => { f.document.hasFocus = () => false; f.tick(1000) },
-  f => f.tick(12000) // missed a whole prompt
+  f => f.tick(11000) // missed a whole prompt
 ]) {
   const f = fixture()
-  f.click()
-  f.tick(6000)
+  f.choose('H')
+  f.key('Enter')
+  f.tick(2000)
   interrupt(f)
   f.state('X0')
-  f.click()
-  f.tick(20000)
+  f.choose('E')
+  f.key('Enter')
+  f.tick(60000)
   f.state('X0')
 }
 
 fixture('invalid').state('X0')
-const expired = fixture()
-expired.tick(60000)
-expired.click()
-expired.state('X0')
-console.log('PASS · offline IME prompts, CSP, trusted focus, timing, cancellation and expiry')
+for (const stop of [f => f.tick(60000), f => f.key('Escape'), f => f.editor.emit('blur')]) {
+  const f = fixture()
+  f.choose('E')
+  stop(f)
+  f.key('Enter')
+  f.state('X0')
+}
+console.log('PASS · offline IME prompts, CSP, focus, trusted H/E selection + Enter, four transitions, cancellation and expiry')

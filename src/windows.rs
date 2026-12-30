@@ -23,6 +23,8 @@ mod mx_cache;
 mod query;
 mod scroll_target;
 mod status_metrics;
+mod tray_access;
+mod tray_pixels;
 mod tsf;
 mod volume;
 mod volume_osd;

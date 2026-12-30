@@ -115,6 +115,8 @@ struct Window {
     browser: Browser,
 }
 
+type MarkerParser = fn(&str, &[u16]) -> Option<(u8, u8)>;
+
 impl Window {
     fn foreground() -> Option<Self> {
         // SAFETY: only borrowed window handles and local output buffers.
@@ -144,13 +146,13 @@ impl Window {
         }
     }
 
-    fn marker(self, nonce: &str) -> Option<(u8, u8)> {
+    fn marker(self, nonce: &str, parse: MarkerParser) -> Option<(u8, u8)> {
         // The foreground browser is in another process. Read only enough
         // for "Glance-" + 32 hex digits + "-A0 " and the terminator.
         let mut prefix = [0u16; 44];
         // SAFETY: the buffer's size is in UTF-16 units, including the NUL.
         let len = unsafe { GetWindowTextW(self.hwnd, prefix.as_mut_ptr(), prefix.len() as i32) };
-        crate::mx_scroll::title(nonce, &prefix[..len as usize])
+        parse(nonce, &prefix[..len as usize])
     }
 
     fn gui(self) -> Result<GUITHREADINFO, Error> {
@@ -255,7 +257,7 @@ impl Target {
         let Some(window) = window else {
             return Ok(None);
         };
-        let Some((state, mask)) = window.marker(&self.nonce) else {
+        let Some((state, mask)) = window.marker(&self.nonce, crate::mx_scroll::title) else {
             return if self.pinned.is_some() {
                 Err(Error::Inactive)
             } else {
