@@ -1,6 +1,7 @@
 //! One receiver GET. Success and error arrive on different Windows collections.
 use super::*;
 use crate::bolt::{self, Reply};
+use crate::mx_probe::{Packet, Request};
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_DATA, ERROR_OPERATION_ABORTED},
     System::Threading::WaitForMultipleObjects,
@@ -16,23 +17,40 @@ pub(in crate::windows) fn receiver_get(
     let [0x10, 0xff, 0x83, 0xb5, sub @ 0x51..=0x56, 0, 0] = *request else {
         return Err(Error::System(Phase::Write, ERROR_INVALID_DATA));
     };
+    flush(short, long)?;
+    let mut packet = *request;
+    transfer(short, Phase::Write, &mut packet, deadline)?;
+    let response = read_reply(short, long, deadline)?;
+    Ok(bolt::decode(sub - 0x50, response.bytes()))
+}
+
+// The only constructor for Request is the typed read list in mx_probe.
+// A long report is sent only through the separately verified long handle.
+pub(in crate::windows) fn mouse_get(
+    short: &OwnedHandle,
+    long: &OwnedHandle,
+    request: &Request,
+    deadline: Instant,
+) -> Result<Packet, Error> {
+    flush(short, long)?;
+    match *request.packet() {
+        Packet::Short(mut bytes) => transfer(short, Phase::Write, &mut bytes, deadline)?,
+        Packet::Long(mut bytes) => transfer(long, Phase::Write, &mut bytes, deadline)?,
+    }
+    read_reply(short, long, deadline)
+}
+
+fn flush(short: &OwnedHandle, long: &OwnedHandle) -> Result<(), Error> {
     for device in [short, long] {
         // SAFETY: both handles are exclusive, with no outstanding reads.
         if !unsafe { HidD_FlushQueue(device.as_raw_handle()) } {
             return Err(Error::Flush(unsafe { GetLastError() }));
         }
     }
-    let mut packet = *request;
-    transfer(short, Phase::Write, &mut packet, deadline)?;
-    read_reply(short, long, sub - 0x50, deadline)
+    Ok(())
 }
 
-fn read_reply(
-    short: &OwnedHandle,
-    long: &OwnedHandle,
-    slot: u8,
-    deadline: Instant,
-) -> Result<Reply, Error> {
+fn read_reply(short: &OwnedHandle, long: &OwnedHandle, deadline: Instant) -> Result<Packet, Error> {
     let a = event(Phase::Read)?;
     let b = event(Phase::Read)?;
     let events = [a.as_raw_handle(), b.as_raw_handle()];
@@ -104,8 +122,8 @@ fn read_reply(
         return Err(error);
     }
     match completed {
-        Some(0) => Ok(bolt::decode(slot, &small)),
-        Some(1) => Ok(bolt::decode(slot, &large)),
+        Some(0) => Ok(Packet::Short(small)),
+        Some(1) => Ok(Packet::Long(large)),
         _ => Err(Error::System(Phase::Read, ERROR_INVALID_DATA)),
     }
 }

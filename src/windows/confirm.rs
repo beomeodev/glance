@@ -230,3 +230,28 @@ pub(super) fn confirm_bolt_get() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_mouse_get() -> bool {
+    let prompt: Vec<u16> = format!(
+        "마우스를 살짝 움직여 깨운 뒤 진행하세요.\r\n\r\n\
+        Logi Bolt 수신기에 등록 정보를 최대 6회 조회합니다.\r\n\
+        MX Master 3S 후보 한 대만 확인되면 마우스에 최대 {}회 요청을 보내\r\n\
+        현재 연결, 배터리와 세 버튼의 지원 정보·현재 설정을 읽습니다.\r\n\r\n\
+        버튼을 누르거나 충전 케이블을 바꿀 필요가 없습니다.\r\n\
+        페어링, 버튼 동작, 음량과 조명은 변경하지 않습니다.\r\n\r\n\
+        Logi Options+를 종료한 상태에서 조회할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: terminated message kept live for this synchronous call.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 연결과 배터리·버튼 조회"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

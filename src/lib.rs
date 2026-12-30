@@ -21,6 +21,8 @@ pub mod mocks;
 pub mod mode;
 #[cfg(any(windows, test))]
 pub mod mx;
+#[cfg(any(windows, test))]
+pub mod mx_probe;
 pub mod output;
 pub mod probe;
 pub mod properties;

@@ -13,7 +13,7 @@ mod io;
 mod mx_cache;
 mod query;
 mod tsf;
-pub use bolt_probe::{BoltError, BoltSnapshot, enumerate_bolt};
+pub use bolt_probe::{BoltError, BoltReport, BoltSnapshot, enumerate_bolt};
 pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{

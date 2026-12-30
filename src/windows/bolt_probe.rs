@@ -1,5 +1,5 @@
 //! Read C548 metadata first. Only a new, explicit confirmation can open
-//! the vendor collections for an exclusive one-shot pairing table query.
+//! the vendor collections for the selected one-shot read-only trial.
 use super::{
     Endpoint, Stage, attributes, confirm, conflict, console, io, open_metadata, read_caps,
     visit_hid,
@@ -9,6 +9,7 @@ use crate::{
     bolt_device::{self, Report, Role, Status},
     conflict::BoltControllers,
     devices::{Collection, Interface},
+    mx_probe,
 };
 use std::collections::BTreeMap;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -37,7 +38,29 @@ pub enum BoltError {
     Io(io::Error),
     Worker,
     Deadline,
-    Partial(Summary, Box<BoltError>),
+    Partial(Box<BoltReport>, Box<BoltError>),
+}
+
+#[derive(Debug)]
+pub struct BoltReport {
+    pub pairing: Summary,
+    pub mouse: Option<mx_probe::Summary>,
+}
+
+impl BoltReport {
+    pub fn requests(&self) -> usize {
+        self.pairing.requests() + self.mouse.as_ref().map_or(0, mx_probe::Summary::requests)
+    }
+}
+
+impl std::fmt::Display for BoltReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.pairing)?;
+        if let Some(mouse) = &self.mouse {
+            write!(f, "\n{mouse}")?;
+        }
+        Ok(())
+    }
 }
 
 pub struct BoltSnapshot {
@@ -114,10 +137,10 @@ fn snapshot(held: &[(&Endpoint, &OwnedHandle)]) -> Result<BoltSnapshot, BoltErro
     })
 }
 
-fn exclusive(endpoint: &Endpoint, role: Role) -> Result<OwnedHandle, BoltError> {
+fn exclusive(endpoint: &Endpoint, role: Role, live: bool) -> Result<OwnedHandle, BoltError> {
     let access = match role {
-        Role::Short => GENERIC_READ | GENERIC_WRITE,
-        Role::Long => GENERIC_READ,
+        Role::Long if !live => GENERIC_READ,
+        _ => GENERIC_READ | GENERIC_WRITE,
     };
     // SAFETY: a terminated SetupAPI path and a single owner on success.
     // Never fall back to shared access or open the generic mouse for I/O.
@@ -170,11 +193,17 @@ impl BoltSnapshot {
         }
     }
 
-    pub fn query(self) -> Result<Summary, BoltError> {
+    pub fn query(self, live: bool) -> Result<BoltReport, BoltError> {
         self.pair()?;
         BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
             .map_err(BoltError::Controller)?;
-        if !confirm::confirm_bolt_get() {
+        println!("Bolt controller check: Clear before consent");
+        let confirmed = if live {
+            confirm::confirm_mouse_get()
+        } else {
+            confirm::confirm_bolt_get()
+        };
+        if !confirmed {
             return Err(BoltError::Cancelled);
         }
         let _guard = console::Guard::install().map_err(BoltError::Console)?;
@@ -184,15 +213,15 @@ impl BoltSnapshot {
             return Err(BoltError::Changed);
         }
         let (a, b) = after.pair()?;
-        let short = exclusive(a, Role::Short)?;
-        let long = exclusive(b, Role::Long)?;
+        let short = exclusive(a, Role::Short, live)?;
+        let long = exclusive(b, Role::Long, live)?;
         let held = snapshot(&[(a, &short), (b, &long)])?;
         if held.pair()? != (a, b) {
             return Err(BoltError::Changed);
         }
         // The worker owns the handles, including while draining canceled I/O.
         // No retry, fallback or subsequent send after a timeout.
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + Duration::from_secs(if live { 10 } else { 4 });
         let (tx, rx) = sync_channel(1);
         std::thread::Builder::new()
             .spawn(move || {
@@ -201,18 +230,16 @@ impl BoltSnapshot {
                     long,
                     deadline,
                 };
-                let result = bolt::scan(&mut receiver);
+                let result = receiver.run(live);
                 drop(receiver);
                 let _ = tx.send(result);
             })
             .map_err(|_| BoltError::Worker)?;
-        let result = rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|err| match err {
                 std::sync::mpsc::RecvTimeoutError::Timeout => BoltError::Deadline,
                 std::sync::mpsc::RecvTimeoutError::Disconnected => BoltError::Worker,
-            })?;
-        result.map_err(|(summary, error)| BoltError::Partial(summary, Box::new(error)))
+            })?
     }
 }
 
@@ -222,9 +249,45 @@ struct Receiver {
     deadline: Instant,
 }
 
-impl bolt::Transport for Receiver {
-    type Error = BoltError;
-    fn exchange(&mut self, request: &[u8; 7]) -> Result<bolt::Reply, BoltError> {
+impl Receiver {
+    fn run(&mut self, live: bool) -> Result<BoltReport, BoltError> {
+        let pairing = bolt::scan(self).map_err(|(pairing, error)| {
+            BoltError::Partial(
+                Box::new(BoltReport {
+                    pairing,
+                    mouse: None,
+                }),
+                Box::new(error),
+            )
+        })?;
+        let mut report = BoltReport {
+            pairing,
+            mouse: None,
+        };
+        if live {
+            // A per-trial nonzero echo marker to reject stale ping replies.
+            let marker = (self
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .subsec_nanos()
+                % 255
+                + 1) as u8;
+            match mx_probe::inspect(self, &report.pairing, marker) {
+                Ok(mouse) => report.mouse = mouse,
+                Err((partial, error)) => {
+                    report.mouse = Some(partial);
+                    return Err(BoltError::Partial(Box::new(report), Box::new(error)));
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    fn exchange_checked<T>(
+        &self,
+        timeout_ms: u64,
+        exchange: impl FnOnce(Instant) -> Result<T, io::Error>,
+    ) -> Result<T, BoltError> {
         check_controller()?;
         if console::interrupted() {
             return Err(BoltError::Cancelled);
@@ -233,12 +296,29 @@ impl bolt::Transport for Receiver {
         if start >= self.deadline {
             return Err(BoltError::Deadline);
         }
-        let deadline = (start + Duration::from_millis(550)).min(self.deadline);
-        let reply =
-            io::receiver_get(&self.short, &self.long, request, deadline).map_err(BoltError::Io)?;
+        let deadline = (start + Duration::from_millis(timeout_ms)).min(self.deadline);
+        let reply = exchange(deadline).map_err(BoltError::Io)?;
         if Instant::now() >= deadline {
             return Err(BoltError::Deadline);
         }
         Ok(reply)
+    }
+}
+
+impl bolt::Transport for Receiver {
+    type Error = BoltError;
+    fn exchange(&mut self, request: &[u8; 7]) -> Result<bolt::Reply, BoltError> {
+        self.exchange_checked(550, |deadline| {
+            io::receiver_get(&self.short, &self.long, request, deadline)
+        })
+    }
+}
+
+impl mx_probe::Transport for Receiver {
+    type Error = BoltError;
+    fn get(&mut self, request: &mx_probe::Request) -> Result<mx_probe::Packet, BoltError> {
+        self.exchange_checked(1200, |deadline| {
+            io::mouse_get(&self.short, &self.long, request, deadline)
+        })
     }
 }

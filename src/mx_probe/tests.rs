@@ -1,0 +1,302 @@
+use super::*;
+use std::collections::VecDeque;
+
+const NONCE: u8 = 0x71;
+const EMPTY: bolt::Reply = bolt::Reply::Error(8);
+
+struct Receiver {
+    slot: u8,
+    other: bolt::Reply,
+    calls: u8,
+}
+
+impl bolt::Transport for Receiver {
+    type Error = ();
+
+    fn exchange(&mut self, request: &[u8; 7]) -> Result<bolt::Reply, ()> {
+        self.calls += 1;
+        let sub = 0x50 + self.calls;
+        assert_eq!(*request, [0x10, 0xff, 0x83, 0xb5, sub, 0, 0]);
+        if self.calls == self.slot {
+            let mut reply = [0; 20];
+            reply[..8].copy_from_slice(&[0x11, 0xff, 0x83, 0xb5, sub, 0x42, 0x34, 0xb0]);
+            reply[8..].copy_from_slice(b"private-data");
+            return Ok(bolt::decode(self.slot, &reply));
+        }
+        Ok(if self.calls == 1 { self.other } else { EMPTY })
+    }
+}
+
+fn table(slot: u8, other: bolt::Reply) -> bolt::Summary {
+    let mut receiver = Receiver {
+        slot,
+        other,
+        calls: 0,
+    };
+    let result = bolt::scan(&mut receiver).unwrap();
+    assert_eq!(receiver.calls, 6);
+    assert!(!result.to_string().contains("private"));
+    result
+}
+
+// Scripts describe wire-level reads independently of the production encoder.
+// The final reply can be corrupted to prove that no further call is attempted.
+struct Script {
+    slot: u8,
+    steps: VecDeque<([u8; 4], Vec<u8>)>,
+    last: fn([u8; 20]) -> Result<Packet, &'static str>,
+}
+
+impl Script {
+    fn ping(slot: u8, major: u8) -> Self {
+        let mut script = Self {
+            slot,
+            steps: VecDeque::new(),
+            last: |r| Ok(Packet::Long(r)),
+        };
+        script.expect([0, 1, 0, 0], &[major, 5, NONCE]);
+        script
+    }
+
+    fn expect(&mut self, command: [u8; 4], reply: &[u8]) {
+        self.steps.push_back((command, reply.to_vec()));
+    }
+
+    fn unified(slot: u8, index: u8) -> Self {
+        let mut s = Self::ping(slot, 4);
+        s.expect([0, 0, 0x10, 4], &[index, 0, 3]);
+        s.expect([index, 0, 0, 0], &[15, 3]);
+        s.expect([index, 1, 0, 0], &[97, 8, 1, 1]);
+        s
+    }
+
+    fn controls(&mut self, index: u8, count: u8) {
+        self.expect([0, 0, 0x1b, 4], &[index, 0, 5]);
+        self.expect([index, 0, 0, 0], &[count]);
+    }
+
+    fn descriptors(&mut self, index: u8, cids: &[u8]) {
+        self.controls(index, cids.len() as u8);
+        for (n, &cid) in cids.iter().enumerate() {
+            self.expect([index, 1, n as u8, 0], &[0, cid, 0, 0, 0x31, 0, 2, 3, 5]);
+        }
+    }
+
+    fn reporting(&mut self, index: u8) {
+        for cid in [0x53, 0x56, 0xc3] {
+            self.expect([index, 2, 0, cid], &[0, cid, 0x10, 0, cid, 1]);
+        }
+    }
+
+    fn run(mut self) -> Summary {
+        let expected = self.steps.len();
+        let fresh = table(self.slot, EMPTY);
+        let result = inspect(&mut self, &fresh, NONCE).unwrap().unwrap();
+        assert!(self.steps.is_empty());
+        assert_eq!(result.requests(), expected);
+        assert!(expected <= MAX_REQUESTS);
+        result
+    }
+}
+
+impl Transport for Script {
+    type Error = &'static str;
+
+    fn get(&mut self, request: &Request) -> Result<Packet, Self::Error> {
+        let ([index, function, hi, lo], payload) =
+            self.steps.pop_front().expect("unplanned request");
+        let bytes = request.packet().bytes();
+        let swid = bytes[3] & 15;
+        assert!(!matches!(swid, 0 | 7 | 10 | 11 | 13 | 15));
+        let command = function << 4 | swid;
+        if index == 0 && function == 1 {
+            assert_eq!(bytes, [0x10, self.slot, 0, command, 0, 0, NONCE]);
+        } else {
+            let mut expected = [0u8; 20];
+            expected[..6].copy_from_slice(&[0x11, self.slot, index, command, hi, lo]);
+            assert_eq!(bytes, expected);
+        }
+        let mut answer = [0; 20];
+        answer[..4].copy_from_slice(&[0x11, self.slot, index, command]);
+        answer[4..4 + payload.len()].copy_from_slice(&payload);
+        answer[13..].copy_from_slice(b"private");
+        if self.steps.is_empty() {
+            (self.last)(answer)
+        } else {
+            Ok(Packet::Long(answer))
+        }
+    }
+}
+
+#[test]
+fn observed_pairing_and_remapped_slot_and_indices_only_use_approved_reads() {
+    for (slot, battery, controls) in [(2, 8, 9), (6, 18, 13)] {
+        let mut s = Script::unified(slot, battery);
+        s.descriptors(controls, &[0x50, 0x51, 0x52, 0x53, 0x56, 0xc3, 0xc4, 0xd7]);
+        s.reporting(controls);
+        let result = s.run();
+        assert!(result.complete());
+        assert_eq!(result.protocol, Some((4, 5)));
+        assert_eq!(result.requests(), 17);
+        for (button, cid) in result.buttons.iter().zip([0x53, 0x56, 0xc3]) {
+            assert_eq!(button.flags, Some(0x0531));
+            assert_eq!(button.reporting, Some((0x110, cid)));
+        }
+        let text = result.to_string();
+        assert!(text.contains("percent=97 status=1"));
+        assert!(!text.contains("private") && !text.contains("CID=00D7"));
+    }
+}
+
+#[test]
+fn explicit_unified_absence_allows_legacy_and_the_largest_valid_scan() {
+    let mut s = Script::ping(1, 2);
+    s.expect([0, 0, 0x10, 4], &[0]);
+    s.expect([0, 0, 0x10, 0], &[3, 0, 1]);
+    s.expect([3, 1, 0, 0], &[100, 6]);
+    s.expect([3, 0, 0, 0], &[40, 39, 0]);
+    s.descriptors(5, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 0xc3, 0x53, 0x56]);
+    s.reporting(5);
+    let report = s.run();
+    assert!(report.complete());
+    assert!(report.to_string().contains("percent=40 status=0"));
+    assert_eq!(report.requests(), 22);
+    assert_eq!(report.requests(), MAX_REQUESTS);
+}
+
+#[test]
+fn no_ping_on_missing_ambiguous_or_unclassified_pairing() {
+    for other in [
+        bolt::Reply::Other,
+        bolt::Reply::Mouse(0xb034),
+        bolt::Reply::Mouse(0x1234),
+        bolt::Reply::Error(3),
+        bolt::Reply::Error(2),
+        EMPTY,
+    ] {
+        let slot = if other == EMPTY { 0 } else { 2 };
+        let mut s = Script::ping(2, 4);
+        s.steps.clear();
+        assert!(
+            inspect(&mut s, &table(slot, other), NONCE)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn unsupported_features_and_partial_controls_remain_incomplete() {
+    let mut absent = Script::ping(2, 4);
+    for [hi, lo] in [[0x10, 4], [0x10, 0], [0x1b, 4]] {
+        absent.expect([0, 0, hi, lo], &[0]);
+    }
+    let result = absent.run();
+    assert!(result.battery.is_none() && result.count.is_none() && !result.complete());
+    let mut partial = Script::unified(2, 8);
+    partial.descriptors(9, &[0x50, 0x56]);
+    partial.expect([9, 2, 0, 0x56], &[0, 0x56, 0, 0, 0, 0]);
+    let result = partial.run();
+    assert!(!result.complete());
+    assert_eq!(result.buttons[1].reporting, Some((0, 0)));
+    for count in [13, 255] {
+        let mut s = Script::unified(2, 8);
+        s.controls(9, count);
+        assert_eq!(s.run().stop, Some(Stop::BadCount));
+    }
+}
+
+#[test]
+fn bad_ping_and_mismatched_response_headers_stop_before_feature_discovery() {
+    for major in [0, 1, 3, 5, 0x8f] {
+        assert_eq!(Script::ping(2, major).run().stop, Some(Stop::BadPing));
+    }
+    fn flip<const OFFSET: usize>(mut bytes: [u8; 20]) -> Result<Packet, &'static str> {
+        bytes[OFFSET] ^= 1;
+        Ok(Packet::Long(bytes))
+    }
+
+    // Mutate report ID, device slot, index and software ID separately.
+    for mutate in [flip::<0>, flip::<1>, flip::<2>, flip::<3>] {
+        let mut s = Script::ping(2, 4);
+        s.last = mutate;
+        assert_eq!(s.run().stop, Some(Stop::Unexpected));
+    }
+    let mut nonce = Script::ping(2, 4);
+    nonce.last = flip::<6>;
+    assert_eq!(nonce.run().stop, Some(Stop::BadPing));
+}
+
+#[test]
+fn receiver_and_device_errors_do_not_trigger_legacy_fallback() {
+    let mut receiver = Script::ping(2, 4);
+    receiver.last = |r| Ok(Packet::Short([0x10, r[1], 0x8f, r[2], r[3], 4, 0]));
+    assert_eq!(receiver.run().stop, Some(Stop::Receiver(4)));
+    let mut device = Script::ping(2, 4);
+    device.expect([0, 0, 0x10, 4], &[0]);
+    device.last = |mut r| {
+        r.copy_within(2..4, 3);
+        r[2] = 0xff;
+        r[5] = 8;
+        Ok(Packet::Long(r))
+    };
+    assert_eq!(device.run().stop, Some(Stop::Device(8)));
+}
+
+#[test]
+fn invalid_hidden_obsolete_and_reused_feature_indices_stop() {
+    for (index, flags) in [(0x80, 0), (0xff, 0), (8, 0x80), (8, 0x40)] {
+        let mut s = Script::ping(2, 4);
+        s.expect([0, 0, 0x10, 4], &[index, flags, 1]);
+        assert_eq!(s.run().stop, Some(Stop::BadFeature));
+    }
+    let mut s = Script::unified(2, 8);
+    s.expect([0, 0, 0x1b, 4], &[8]);
+    assert_eq!(s.run().stop, Some(Stop::BadFeature));
+}
+
+#[test]
+fn reject_duplicate_reserved_truncated_and_unmatched_buttons() {
+    let mut duplicate = Script::unified(2, 8);
+    duplicate.descriptors(9, &[0x53, 0x53]);
+    assert_eq!(duplicate.run().stop, Some(Stop::BadControl));
+    for cid in [[0, 0], [0xff, 0xff]] {
+        let mut s = Script::unified(2, 8);
+        s.controls(9, 1);
+        s.expect([9, 1, 0, 0], &cid);
+        assert_eq!(s.run().stop, Some(Stop::BadControl));
+    }
+    let mut short = Script::unified(2, 8);
+    short.descriptors(9, &[0x53]);
+    short.last = |r| Ok(Packet::Short([0x10, r[1], r[2], r[3], 0, 0x53, 0]));
+    assert_eq!(short.run().stop, Some(Stop::BadControl));
+    let mut mismatch = Script::unified(2, 8);
+    mismatch.descriptors(9, &[0x53]);
+    mismatch.expect([9, 2, 0, 0x53], &[0, 0x56]);
+    assert_eq!(mismatch.run().stop, Some(Stop::BadControl));
+}
+
+#[test]
+fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
+    let mut s = Script::unified(2, 8);
+    s.expect([0, 0, 0x1b, 4], &[9]);
+    s.last = |_| Err("timeout");
+    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE).unwrap_err();
+    assert_eq!(err, "timeout");
+    assert_eq!(report.stop, Some(Stop::Transport));
+    assert!(report.battery.is_some() && !report.complete());
+    assert!(s.steps.is_empty());
+    let mut probe = Probe {
+        io: &mut s,
+        slot: 2,
+        result: Summary {
+            requests: MAX_REQUESTS,
+            ..Default::default()
+        },
+        transport_error: None,
+    };
+    assert!(matches!(
+        probe.read("ping", Read::Ping(NONCE)),
+        Err(Stop::Limit)
+    ));
+}

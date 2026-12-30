@@ -11,6 +11,13 @@ use glance::{
 };
 use std::process::ExitCode;
 
+#[derive(PartialEq, Eq)]
+enum BoltTest {
+    Metadata,
+    Pairing,
+    Mouse,
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next().as_deref().and_then(|s| s.to_str()), args.next()) {
@@ -25,11 +32,14 @@ fn main() -> ExitCode {
         (Some("mx-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             mx_scan(true)
         }
-        (Some("bolt-enumerate"), None) => bolt_scan(false),
+        (Some("bolt-enumerate"), None) => bolt_scan(BoltTest::Metadata),
         // The K100 flag is only launcher syntax. Reading the pairing table
         // requires a separate, receiver-specific, default-No Windows dialog.
         (Some("bolt-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
-            bolt_scan(true)
+            bolt_scan(BoltTest::Pairing)
+        }
+        (Some("mx-live-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            bolt_scan(BoltTest::Mouse)
         }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
@@ -61,7 +71,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -84,7 +94,9 @@ use windows_only as ime_test;
 use windows_only as recover;
 
 #[cfg(not(windows))]
-use mx_scan as bolt_scan;
+fn bolt_scan(_: BoltTest) -> ExitCode {
+    windows_only()
+}
 
 #[cfg(not(windows))]
 fn mx_scan(_: bool) -> ExitCode {
@@ -141,9 +153,15 @@ fn mx_scan(prompt: bool) -> ExitCode {
 }
 
 #[cfg(windows)]
-fn bolt_scan(prompt: bool) -> ExitCode {
+fn bolt_scan(test: BoltTest) -> ExitCode {
     use glance::{bolt_device::Status, windows};
-    println!("P4 Bolt | Logi Bolt USB | receiver metadata | no button changes");
+    let live = test == BoltTest::Mouse;
+    let prompt = test != BoltTest::Metadata;
+    if live {
+        println!("P4 MX live | Bolt C548 | ping + battery + button queries | no changes");
+    } else {
+        println!("P4 Bolt | Logi Bolt USB | receiver metadata | no button changes");
+    }
     if prompt && !windows::confirm_bolt() {
         return bolt_error(windows::BoltError::Cancelled);
     }
@@ -163,14 +181,27 @@ fn bolt_scan(prompt: bool) -> ExitCode {
             ExitCode::from(3)
         };
     }
-    match view.query() {
+    match view.query(live) {
         Ok(summary) => {
             if !check_attempts(windows::report_write_attempts(), summary.requests()) {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            println!("Pairing records only. Live connection, battery and buttons unverified.");
-            if summary.candidate() {
+            let ok = if live {
+                if let Some(mouse) = &summary.mouse {
+                    println!("Read-only trial. Charging accuracy and button behavior unverified.");
+                    mouse.complete()
+                } else {
+                    println!(
+                        "No mouse requests. Expected one B034 mouse and five UnknownDevice replies."
+                    );
+                    false
+                }
+            } else {
+                println!("Pairing records only. Live connection, battery and buttons unverified.");
+                summary.pairing.candidate()
+            };
+            if ok {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(3)
