@@ -385,3 +385,41 @@ fn no_fixed_indices_or_loose_slot_and_software_id_checks() {
         assert!(!reports.background(&wheel()));
     }
 }
+
+#[test]
+fn both_holds_restore_44_with_the_observed_mixed_notifications() {
+    // 012d761 supplied totals and first-repeat times, not packet timestamps.
+    // Simulate one possible ordering around the repeat and release deadlines.
+    let mut t = Trial::new(Arc::new(Reports::new(2, 9, Some(8), Some(16))), 44);
+    let out = Audio::default();
+    let mut wheel = wheel();
+    wheel[2] = 16;
+    let aux = background(9, 0x20);
+    for (start, button, first, held, events) in [
+        (0, BACK, 351, 831, &[wheel, aux, aux][..]),
+        (1700, FORWARD, 361, 877, &[wheel, aux, wheel, aux][..]),
+    ] {
+        assert!(t.step(start, Some(&packet(button)), &out).unwrap());
+        for tick in 0..5 {
+            let due = start + first + 108 * tick; // include scheduling latency
+            if let Some(event) = events.get(tick as usize) {
+                assert!(t.step(due - 20, Some(event), &out).unwrap());
+            }
+            assert!(t.step(due, None, &out).unwrap());
+        }
+        assert!(t.step(start + held, Some(&packet(0)), &out).unwrap());
+        assert_eq!(
+            t.step(start + held + 450, None, &out).unwrap(),
+            button == BACK
+        );
+    }
+    assert_eq!(t.levels, [44, 42, 40, 38, 40, 42, 44]);
+    assert!(t.to_string().contains("battery=0 thumbWheel=3 buttonAux=4"));
+    assert_eq!(
+        t.to_string()
+            .matches("ticks=5 writes=3 quiet450ms=true")
+            .count(),
+        2
+    );
+    finished(&mut t, &out, true);
+}

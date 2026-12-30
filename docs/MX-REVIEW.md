@@ -106,6 +106,6 @@ ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmo
 
 - [Logitech HID++ 2.0 문서](https://github.com/Logitech/cpg-docs/blob/1a5ee1c423a603de58eee5e40812ba4aa3a9a924/hidpp20/README.rst#L10-L62)를 참고해 실행마다 기능 인덱스를 다시 조회한다. 동일한 등록 칸의 긴 보고서에서 소프트웨어 ID가 0인 알림만 분류한다. 1B04 v5의 버튼 목록은 비어 있어도 해제 판정으로 전달한다. 보조 알림 10·20(16진수)은 건수만 센다.
 - 배터리 1004 v3의 상태 알림 처리는 [Linux HID++의 상태 필드](https://github.com/torvalds/linux/blob/v6.18/drivers/hid/hid-logitech-hidpp.c#L1431-L1445)와 [Solaar의 알림 구분](https://github.com/pwr-Solaar/Solaar/blob/e7304c4c451cc9bb4f206a914844525e67856a28/lib/logitech_receiver/notifications.py#L246-L250)을 대조했다. Linux와 Solaar의 GPL 코드는 가져오지 않았다.
-- [OpenLogi의 2150 v0 알림 형식](https://openlogi.org/hidpp/features/x2150-thumbwheel#events)을 참고해 가로 휠 알림의 상태와 플래그 범위를 검사한다. 회전량이나 이동 좌표는 기록하지 않는다. 장치에서 응답한 버전과 인덱스가 확인된 경우만 허용한다. 실제 2150 지원 여부와 가로 스크롤 보존은 아직 미확인이다.
+- [OpenLogi의 2150 v0 알림 형식](https://openlogi.org/hidpp/features/x2150-thumbwheel#events)을 참고해 가로 휠 알림의 상태와 플래그 범위를 검사한다. 회전량이나 이동 좌표는 기록하지 않는다. 장치에서 응답한 버전과 인덱스가 확인된 경우만 허용한다. `012d761`에서 2150 v0과 인덱스 16을 확인했다. 가로 스크롤 보존은 별도로 확인한다.
 
 기능 번호가 겹치거나 예약 범위에 해당하면 반복 시험을 시작하지 않는다. 입력 중 다른 등록 칸, 응답, 오류 또는 미확인 알림이 오면 반복을 중단한다. 기존 조회 상한과 관찰 시간, 보고서 수 제한을 유지한다. 추가 패키지와 설정 쓰기는 없다.
