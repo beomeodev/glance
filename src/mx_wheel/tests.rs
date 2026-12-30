@@ -201,3 +201,38 @@ fn a_pending_report_delays_completion_until_the_stream_is_quiet() {
     assert!(!advance(&mut t, 1600, None, n));
     assert!(t.passed());
 }
+
+#[test]
+fn observed_diverted_counts_show_both_directions_without_proving_settle() {
+    // a053e41 logged counts, not packet order, magnitudes or times. Use two
+    // synthetic schedules with the same totals and different final quiet time.
+    for (start, expected_pass) in [(1000, true), (10700, false)] {
+        let info = WheelInfo {
+            native: 18,
+            diverted: 120,
+            positive_right: false,
+            inverted: false,
+            mode: WheelMode::Diverted,
+        };
+        let mut t = Trial::new(Reports::new(2, 9, Some(8), Some(16)), info);
+        let n = Native::default();
+        for i in 0..426 {
+            let delta = match i {
+                0..=40 => 0,
+                41..=278 => -1,
+                _ => 1,
+            };
+            assert!(advance(&mut t, start + i * 10, Some(&wheel(delta)), n));
+        }
+        let last = start + 4250;
+        assert!(advance(&mut t, last + 20, None, n));
+        assert!(t.view().left && t.view().right);
+        assert_eq!(t.view().offset, 655);
+        assert!(!advance(&mut t, (last + 750).min(15_000), None, n));
+        assert_eq!(t.passed(), expected_pass);
+        let report = t.to_string();
+        assert!(report.contains("negative=238 positive=147 zero=41"));
+        assert!(report.contains("Windows horizontal: left=0 right=0"));
+        assert_eq!(report.contains("stopped=Deadline"), !expected_pass);
+    }
+}
