@@ -2,6 +2,15 @@
 //! record can outlive a connection and never authorizes device control.
 use std::fmt;
 
+/// Distinct consent and device access scopes for the Windows launcher.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Trial {
+    Metadata,
+    Pairing,
+    Mouse,
+    Buttons,
+}
+
 pub const VID: u16 = 0x046d;
 pub const PID: u16 = 0xc548;
 const SLOTS: u8 = 6;

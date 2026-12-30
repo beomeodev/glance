@@ -139,6 +139,33 @@ impl Summary {
         self.requests
     }
 
+    /// Passive input requires a verified live 1B04 v5 response for all three
+    /// physical buttons. A battery percentage is independent of button reports.
+    /// Never enable diversion to make a missing signal appear.
+    pub(crate) fn passive_index(&self) -> Option<u8> {
+        let controls = self.features[2]?;
+        if self.stop.is_some()
+            || self.protocol.is_none()
+            || controls.id != CONTROLS
+            || controls.version != 5
+            || !(1..0x80).contains(&controls.index)
+        {
+            return None;
+        }
+        for (button, cid) in self.buttons.iter().zip(TARGETS) {
+            let (reporting, mapped) = button.reporting?;
+            // Require mouse + divertable, reject virtual buttons. Allow only
+            // existing temporary diversion plus raw XY and analytics flags.
+            if button.flags? & 0xa1 != 0x21
+                || reporting & !0x0110 != 1
+                || !(mapped == 0 || mapped == cid)
+            {
+                return None;
+            }
+        }
+        Some(controls.index)
+    }
+
     pub fn complete(&self) -> bool {
         self.stop.is_none()
             && self.protocol.is_some()

@@ -23,6 +23,8 @@ pub mod mode;
 pub mod mx;
 #[cfg(any(windows, test))]
 pub mod mx_probe;
+#[cfg(any(windows, test))]
+mod mx_signals;
 pub mod output;
 pub mod probe;
 pub mod properties;

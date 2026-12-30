@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use glance::{
+    bolt::Trial as BoltTest,
     config::Config,
     devices,
     input::{Action, Foreground, Keyboard, Keys, Mouse, MouseButtons, volume},
@@ -10,13 +11,6 @@ use glance::{
     reachability::Reachability,
 };
 use std::process::ExitCode;
-
-#[derive(PartialEq, Eq)]
-enum BoltTest {
-    Metadata,
-    Pairing,
-    Mouse,
-}
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -40,6 +34,11 @@ fn main() -> ExitCode {
         }
         (Some("mx-live-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             bolt_scan(BoltTest::Mouse)
+        }
+        (Some("mx-buttons-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            bolt_scan(BoltTest::Buttons)
         }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
@@ -71,7 +70,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -155,9 +154,11 @@ fn mx_scan(prompt: bool) -> ExitCode {
 #[cfg(windows)]
 fn bolt_scan(test: BoltTest) -> ExitCode {
     use glance::{bolt_device::Status, windows};
-    let live = test == BoltTest::Mouse;
+    let live = matches!(test, BoltTest::Mouse | BoltTest::Buttons);
     let prompt = test != BoltTest::Metadata;
-    if live {
+    if test == BoltTest::Buttons {
+        println!("P4 MX buttons | Bolt C548 | passive 12s | no setting changes");
+    } else if live {
         println!("P4 MX live | Bolt C548 | ping + battery + button queries | no changes");
     } else {
         println!("P4 Bolt | Logi Bolt USB | receiver metadata | no button changes");
@@ -181,13 +182,28 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
             ExitCode::from(3)
         };
     }
-    match view.query(live) {
+    match view.query(test) {
         Ok(summary) => {
             if !check_attempts(windows::report_write_attempts(), summary.requests()) {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            let ok = if live {
+            let ok = if test == BoltTest::Buttons {
+                match summary.buttons_passed() {
+                    Some(passed) => {
+                        println!(
+                            "Observation only. Glance did not remap buttons, change volume or send Win+D."
+                        );
+                        passed
+                    }
+                    None => {
+                        println!(
+                            "Guide skipped. Expected three already diverted MX buttons with original mappings."
+                        );
+                        false
+                    }
+                }
+            } else if live {
                 if let Some(mouse) = &summary.mouse {
                     println!("Read-only trial. Charging accuracy and button behavior unverified.");
                     mouse.complete()

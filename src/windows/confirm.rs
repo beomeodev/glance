@@ -180,7 +180,7 @@ pub fn confirm_bolt() -> bool {
                 "MX Master 3S를 평소 쓰는 Logi Bolt 수신기에 그대로 연결해 두세요.\r\n\r\n\
                 Windows에 보이는 수신기 정보를 한 번 확인합니다.\r\n\
                 수신기에 직접 조회하기 전에는 따로 동의를 받습니다.\r\n\
-                키나 버튼을 시험하거나 복구 파일을 실행할 필요가 없습니다.\r\n\r\n\
+                이 단계에서는 버튼을 시험하거나 복구 파일을 실행할 필요가 없습니다.\r\n\r\n\
                 수신기 정보를 확인할까요?"
             ),
             w!("Glance · Logi Bolt 1/2 · 수신기 확인"),
@@ -251,6 +251,34 @@ pub(super) fn confirm_mouse_get() -> bool {
             null_mut(),
             prompt.as_ptr(),
             w!("Glance · Logi Bolt 2/2 · MX 연결과 배터리·버튼 조회"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
+pub(super) fn confirm_mouse_buttons() -> bool {
+    let prompt: Vec<u16> = format!(
+        "Logi Options+를 종료하고 마우스를 살짝 움직여 깨워 주세요.\r\n\
+        모든 버튼을 놓은 상태에서 시작하세요.\r\n\r\n\
+        수신기에 최대 6회, 마우스에 최대 {}회 연결 및 정보 조회 요청을 보냅니다.\r\n\
+        세 버튼의 입력 보고가 이미 켜진 경우에만 {}초간 신호를 확인합니다.\r\n\
+        안내창이 뜬 뒤에만 뒤로 → 앞으로 → 엄지 받침을 한 번씩 눌렀다 떼세요.\r\n\r\n\
+        Glance는 버튼을 재지정하거나 음량 조절, Win+D를 실행하지 않습니다.\r\n\
+        기존 버튼 동작이 실행될 수 있으니 중요한 작업은 먼저 저장하세요.\r\n\r\n\
+        버튼 신호 확인을 시작할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+        super::mouse_guide::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: prompt lives for this synchronous call. Only Yes authorizes
+    // the reads and the single foreground observation window.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 버튼 신호 확인"),
             CONFIRM,
         ) == IDYES
     }

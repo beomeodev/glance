@@ -10,6 +10,7 @@ mod events;
 mod ime_guide;
 mod ime_icon;
 mod io;
+mod mouse_guide;
 mod mx_cache;
 mod query;
 mod tsf;

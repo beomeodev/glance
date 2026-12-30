@@ -300,3 +300,68 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
         Err(Stop::Limit)
     ));
 }
+
+// 8c22084, Windows C548: observed 1004 v3 and 1B04 v5 readings. Other
+// control IDs and unobserved bytes in these synthetic responses are fixtures.
+fn observed_mouse() -> Summary {
+    let mut s = Script::ping(2, 4);
+    s.expect([0, 0, 0x10, 4], &[8, 0, 3]);
+    s.expect([8, 0, 0, 0], &[15, 3]);
+    s.expect([8, 1, 0, 0], &[100, 8, 0, 0]);
+    s.descriptors(9, &[0x50, 0x51, 0x52, 0x53, 0x56, 0xc3, 0xc4, 0xd7]);
+    for cid in [0x53, 0x56, 0xc3] {
+        let flags = if cid == 0xc3 { 0x11 } else { 1 };
+        s.expect([9, 2, 0, cid], &[0, cid, flags, 0, cid, 1]);
+    }
+    s.run()
+}
+
+#[test]
+fn windows_mx_readings_arm_an_observation_without_any_set_request() {
+    let mut report = observed_mouse();
+    assert!(report.complete());
+    assert_eq!(report.requests(), 17);
+    assert_eq!(report.passive_index(), Some(9));
+    let text = report.to_string();
+    for line in [
+        "Ping OK | HID++ 4.5",
+        "percent=100 status=0 hint=Discharging externalPower=0",
+        "reporting=0101 mapped=0053",
+        "reporting=0101 mapped=0056",
+        "reporting=0111 mapped=00C3",
+    ] {
+        assert!(text.contains(line));
+    }
+    report.battery = None;
+    report.features[2].as_mut().unwrap().index = 14;
+    assert_eq!(report.passive_index(), Some(14));
+    report.features[2].as_mut().unwrap().version = 4;
+    assert_eq!(report.passive_index(), None);
+}
+
+#[test]
+fn no_guide_for_missing_changed_or_undiverted_buttons() {
+    for (n, cid) in TARGETS.into_iter().enumerate() {
+        for flags in [0, 4, 5, 0x100, 0x110, 0x141, 0xffff] {
+            let mut report = observed_mouse();
+            report.buttons[n].reporting = Some((flags, cid));
+            assert_eq!(report.passive_index(), None);
+        }
+        for flags in [0x0001, 0x0011, 0x00a1] {
+            let mut report = observed_mouse();
+            report.buttons[n].flags = Some(flags);
+            assert_eq!(report.passive_index(), None);
+        }
+        let mut report = observed_mouse();
+        report.buttons[n].reporting = Some((1, 0x50));
+        assert_eq!(report.passive_index(), None);
+        report.buttons[n].reporting = None;
+        assert_eq!(report.passive_index(), None);
+    }
+    let mut report = observed_mouse();
+    report.stop = Some(Stop::Transport);
+    assert_eq!(report.passive_index(), None);
+    report.stop = None;
+    report.protocol = None;
+    assert_eq!(report.passive_index(), None);
+}
