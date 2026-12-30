@@ -165,3 +165,34 @@ fn native_messages_alone_do_not_prove_bolt_button_delivery() {
     assert!(!t.passed());
     assert_eq!(t.completed(), 0);
 }
+
+#[test]
+fn wheel_notifications_cannot_fill_in_for_missing_windows_scroll_in_9ea909f() {
+    // Reproduce the counts with synthetic rotations. The original trial
+    // did not capture rotation signs, phases, or individual times.
+    let mut t = trial();
+    let mut n = native();
+    n.horizontal = [0, 0];
+    n.vertical = [4, 3];
+    let mut event = side(0);
+    event[2] = 16;
+    event[8] = 2;
+    for i in 0..388 {
+        let delta: i16 = if i < 194 { 12 } else { -12 };
+        event[4..6].copy_from_slice(&delta.to_be_bytes());
+        assert!(t.advance(i / 5, Some(&event), n, true, true));
+    }
+    event[2] = 9;
+    event[3] = 0x20;
+    for i in 0..10 {
+        assert!(t.advance(80 + i, Some(&event), n, true, true));
+    }
+    pair(&mut t, n);
+    t.timeout();
+    assert!(!t.passed());
+    let log = t.to_string();
+    assert!(log.contains("sequence=MATCH"));
+    assert!(log.contains("thumbWheel=388 buttonAux=10"));
+    assert!(log.contains("left=0 right=0 up=3 down=4"));
+    assert!(log.contains("stopped=Deadline"));
+}

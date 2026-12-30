@@ -39,3 +39,17 @@ Windows 11 x64용 서명되지 않은 실기 시험 빌드다. **최대 30초 �
 Windows의 [가로 휠](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousehwheel)과 [세로 휠](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousewheel) 메시지는 부호별로 집계한다. 안내창에서 [추가 버튼 메시지](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-xbuttondown), [뒤로·앞으로 명령](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-appcommand)과 대응하는 브라우저 키 메시지가 오면 건수를 올리고 기본 탐색으로 전달하지 않는다. 전역 훅과 포인터 강제 이동은 없다. 포인터 좌표나 키 입력 내용, HID 보고서 본문을 기록하지 않는다.
 
 Windows 일반 메시지만으로 발신 물리 장치를 확정할 수 없다. 브라우저의 실제 페이지 이동, 스프레드시트의 스크롤 방향·거리, 휠 모드 전환, 다른 장치 보존과 절전 복귀 후 동작은 추가 확인 대상이다.
+
+## 9ea909f 실기 결과
+
+사용자는 엄지 가로 휠을 양방향으로 여러 번 돌렸고 안내창에서 반응이 없었다. 30초 후 `Guide input=CHECK stopped=Deadline`, 종료 코드 3이었다.
+
+| 관측 | 결과 |
+|---|---|
+| 세로 휠 | 위 3건, 아래 4건 |
+| 일반 클릭 | 왼쪽·오른쪽·가운데 각각 1회 |
+| 측면 버튼 | 뒤로·앞으로 각각 1/1, 엄지 받침 0/0, 안내창 탐색 메시지 0건 |
+| 가로 휠 | 2150 알림 388건, Windows 왼쪽 0건·오른쪽 0건 |
+| 기타 | 버튼 보조 알림 10건, 배터리 알림 0건 |
+
+이 빌드는 2150 v0의 인덱스 16을 조회했지만 보고 모드와 회전량을 확인하지 않았다. 388건 중 실제 회전 건수와 방향은 알 수 없다. 다음 시험은 가로 휠만 다룬다. 일반 클릭이나 측면 버튼 시험을 반복할 필요가 없다.
