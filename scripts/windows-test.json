@@ -1,8 +1,8 @@
 {
-  "build": "e029ca3",
-  "archive": "Glance-P4MXButtons-win-x64-e029ca3.zip",
-  "sha256": "0301b3d3ae09eda0703f0aa50194d44ab4bdfd798b9b4c35c263d3ac0581929b",
-  "exe": "7e84cd468a3aa743fd073cb46fddd782f37b69cc26c6ee98e887fbeb4728163a",
+  "build": "e2fb1ad",
+  "archive": "Glance-P4MXActions-win-x64-e2fb1ad.zip",
+  "sha256": "d56aef20cdec01764cc8337bdd0db9d8e5762bc8e15f47ae5567ae66e5e95e10",
+  "exe": "fd0bc880b8e619b4cbe91cbc6b1fdad5ce2bb44f2d1a1a5cdf7494c54a59074f",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "mx-buttons-test"
+  "test": "mx-actions-test"
 }
