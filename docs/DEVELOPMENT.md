@@ -231,3 +231,8 @@ cargo run --release --locked -- enumerate
 - `5dace49`에서 [실제 Windows 가로 입력과 브라우저 이동을 구분하는 시험](P4-MX-SCROLL.md)을 추가했다. 인덱스와 설정을 다시 조회하고 시험 탭의 상태를 확인한 뒤 한 번씩만 보낸다. 다른 앱에 적용되는 상주 기능은 아직 없다. 시험용 로컬 HTML은 빌드 때 포함한다. 시스템 브라우저를 사용하며 새 Rust 패키지나 웹 서버가 필요 없다.
 - macOS Rust 266건, fmt·Clippy, 데모, 격리 ZLE와 Release 모의 실행, PowerShell 실행기 20건 및 기준선 12건 통과. Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 통과. `node tests/mx-scroll.test.mjs`에서 시험 탭 상태 전이와 중복 입력 거부를 검사했다. Mac의 Chromium에서 세 화면 크기로 가로 휠 자동 입력, 양방향 이동, 750ms 정지와 Esc를 확인했다.
 - Windows의 HTML 연결 프로그램, 브라우저 제목과 포커스 판정, 실제 MX 회전에서 Windows 입력으로 이어지는 경로는 미검증이다. 다음은 공용 실행기로 이 경로를 한 번에 확인하는 것이다.
+
+### MX 브라우저 실기 확인
+
+- [`161a654` 실기](P4-MX-SCROLL.md)에서 가로 휠 알림 68건, 좌우 입력 각 1건, 시험 표의 양방향 이동, 표·장치 750ms 정지와 종료 코드 0을 확인했다. 연속 전달과 실제 앱별 동작은 별도 확인한다.
+- 같은 알림 건수에서 입력이 두 건으로 제한되는 회귀 테스트를 추가했다. 개별 보고 시각, 회전량과 순서는 합성했다. `cargo test --locked --lib mx_scroll::tests::browser_trial` 통과.

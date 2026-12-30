@@ -201,3 +201,31 @@ fn controller_errors_foreign_slots_and_button_activity_never_emit_wheel_input() 
         assert!(!t.passed());
     }
 }
+
+#[test]
+fn browser_trial_with_observed_report_count_sends_only_one_tick_each_way() {
+    // 161a654 reported the aggregate count only. These intervals, order,
+    // rotation amounts and browser acknowledgement times are synthetic.
+    let mut t = trial();
+    let mut sent = vec![];
+    assert!(tick(&mut t, 0, None, Some(0), &mut sent));
+    for i in 1..=68 {
+        let delta = if i <= 34 { 1 } else { -1 };
+        let mask = match i {
+            1..=8 => 0,
+            9..=42 => 1,
+            _ => 3,
+        };
+        assert!(tick(&mut t, 10 * i, Some(delta), Some(mask), &mut sent));
+    }
+    assert!(tick(&mut t, 1429, None, Some(7), &mut sent));
+    assert!(!tick(&mut t, 1430, None, Some(7), &mut sent));
+    assert!(t.passed());
+    assert_eq!(sent, [-120, 120]);
+    let result = t.to_string();
+    assert!(result.contains("battery=0 thumbWheel=68 buttonAux=0"));
+    assert!(result.contains("left=1 right=1 | armed=true"));
+    assert!(result.contains(
+        "left=true right=true | pageQuiet750ms=true wheelQuiet750ms=true | scroll=MATCH"
+    ));
+}
