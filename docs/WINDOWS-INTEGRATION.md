@@ -155,3 +155,12 @@ Windows Terminal은 PowerShell, 여러 SSH 세션, tmux, Codex, 편집기, 암�
 GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhaddenglishcounterw)와 [와일드카드 경로 확장](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhexpandwildcardpathw)을 따른다. 경로 목록은 최대 1MiB, 수집 대상은 4,096개까지다. [PowerToys의 GPU 인스턴스 표기](https://github.com/microsoft/PowerToys/blob/997649d1a9a3b01f0bad83d4f06e0de38f2cd53b/src/modules/cmdpal/ext/Microsoft.CmdPal.Ext.PerformanceMonitor/DevHome/Helpers/GPUStats.cs#L638-L675)와 [MIT 라이선스](https://github.com/microsoft/PowerToys/blob/997649d1a9a3b01f0bad83d4f06e0de38f2cd53b/LICENSE)를 확인하고 형식만 참고했다. 한국어 Windows의 실제 인스턴스 이름과 드라이버별 지원은 미확인이다. 장치·프로세스 식별값과 원시 경로는 출력하지 않는다.
 
 마우스는 충전 케이블 시험에서 관측한 두 상태를 이용한다. Bolt 조회를 마치고 핸들을 놓은 뒤 K100을 연다. 안내창 스레드가 전경에 있을 때 [GetKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeystate)로 Caps·Num·Scroll의 토글 비트만 한 번 읽는다. Insert는 미확인이다. 조명 변화 시점과 프레임은 소프트웨어 모드 진입 전에 계산한다. 조명 시험 중 별도 성능 조회와 마우스 조회는 없다.
+
+## 실시간 잠금 키와 유휴 조명 시험
+
+[실시간 시험](P3-LIVE.md)은 포커스를 가진 안내창의 잠금 키 메시지에서 Caps·Num·Scroll 상태만 갱신한다. 창을 전환하거나 Esc를 누르면 중단한다. 글자 입력 원문과 마우스 좌표를 기록하지 않는다. Caps 전환 뒤 세 토글이 모두 처음 값으로 돌아오면 유휴 시간을 잰다. 다른 창으로 잠금 키 입력을 보내지 않는다.
+
+- [GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)의 시각은 현재 세션 기준이며 항상 증가한다고 가정할 수 없다. [LASTINPUTINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-lastinputinfo)의 32비트 시각과 GetTickCount의 차이를 순환 연산으로 계산한다. 모호한 과거 시각은 대기 시간을 다시 세도록 하되 소등 후 새 입력 증거로 인정하지 않는다.
+- 토글 복귀와 감광 경계부터 현재 입력 시각을 비교한다. 감광·소등 중에는 약 100ms마다 확인한다. 시험 한도는 35초이고 4초와 7초는 시험에서만 적용한다. 마우스를 움직여도 입력 종류나 기기까지 식별할 수는 없다.
+- 별도 작업 스레드가 처음 연 PDH 쿼리를 유지하면서 약 3초마다 CPU·RAM·GPU를 갱신한다. 읽지 않은 중간 표본은 버리고 6초 이상 지난 표본은 새 값에 반영하지 않는다. 측정 스레드를 기다리느라 키보드 복귀가 지연되지 않도록 했다. 처음 연 GPU 인스턴스만 반영하므로 장기 상주용 목록 갱신은 별도 작업이다.
+- 게이지 단계가 바뀌지 않으면 같은 사용률 프레임을 다시 만들지 않는다. 소등 중에는 최신 값만 보관하고 점멸도 멈춘다. 점등 시 현재 논리 프레임을 마지막 성공 프레임과 대조한다. 마우스 배터리는 시작 전 한 번만 읽으며, 새로운 알림이나 케이블 변화는 감시하지 않는다.
