@@ -1,13 +1,16 @@
 //! Temporary foreground guides. Only the IME trial has a local edit control.
+mod live;
+
 use super::ime_guide;
 use crate::events::{LEFT_MS, WINDOW_MS};
 use crate::light_trial::STATIC_MS;
 use crate::lights::{Language, Locks};
+use crate::live_trial::Stage;
 use std::ptr::{null, null_mut};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
-    mpsc::{RecvTimeoutError, sync_channel},
+    mpsc::{Receiver, RecvTimeoutError, sync_channel},
 };
 use std::time::{Duration, Instant};
 use windows_sys::{
@@ -35,6 +38,7 @@ enum Trial {
     Hold,
     Ime(Arc<ime_guide::Observer>),
     Status,
+    Live,
 }
 
 impl Trial {
@@ -44,6 +48,7 @@ impl Trial {
             Self::Hold => HOLD_SECONDS,
             Self::Ime(_) => crate::ime_trial::WINDOW_MS / 1_000,
             Self::Status => crate::status_trial::WINDOW_MS / 1_000,
+            Self::Live => crate::live_trial::WINDOW_MS / 1_000,
         }
     }
 }
@@ -52,12 +57,14 @@ impl Trial {
 struct Signals {
     start: OnceLock<Instant>,
     closed: AtomicBool,
+    live: Option<live::Shared>,
 }
 
 pub(super) struct Guide {
     window: usize,
     signals: Arc<Signals>,
     locks: Locks,
+    changed: Option<Receiver<()>>,
 }
 
 impl Guide {
@@ -73,6 +80,33 @@ impl Guide {
         Self::launch(Trial::Status)
     }
 
+    pub(super) fn start_live() -> Result<Self, u32> {
+        Self::launch(Trial::Live)
+    }
+
+    pub(super) fn live_locks(&self) -> Locks {
+        self.signals
+            .live
+            .as_ref()
+            .map_or(self.locks, live::Shared::locks)
+    }
+
+    pub(super) fn show_live(&self, stage: Stage) {
+        if let Some(live) = &self.signals.live
+            && live.change_stage(stage)
+            && !self.wake()
+        {
+            self.signals.closed.store(true, Ordering::Release);
+            live.notify();
+        }
+    }
+
+    pub(super) fn wait_live(&self, ms: u64) {
+        if let Some(changed) = &self.changed {
+            let _ = changed.recv_timeout(Duration::from_millis(ms));
+        }
+    }
+
     pub(super) fn locks(&self) -> Locks {
         self.locks
     }
@@ -82,7 +116,11 @@ impl Guide {
     }
 
     fn launch(trial: Trial) -> Result<Self, u32> {
-        let signals = Arc::new(Signals::default());
+        let (live, changed) = matches!(trial, Trial::Live).then(live::Shared::new).unzip();
+        let signals = Arc::new(Signals {
+            live,
+            ..Default::default()
+        });
         let ui = signals.clone();
         // A rendezvous means the UI cannot be left waiting for begin() if
         // window creation outlives the caller's startup timeout.
@@ -90,15 +128,21 @@ impl Guide {
         std::thread::Builder::new()
             .spawn(move || match Window::open(&trial) {
                 Ok(window) => {
-                    let locks = if matches!(trial, Trial::Status) {
+                    let locks = if matches!(trial, Trial::Status | Trial::Live) {
                         window.lock_snapshot()
                     } else {
                         Locks::default()
                     };
+                    if let Some(live) = &ui.live {
+                        live.initial(locks);
+                    }
                     if ready.send(Ok((window.hwnd as usize, locks))).is_ok() {
                         window.run(&ui, &trial);
                     }
                     ui.closed.store(true, Ordering::Release);
+                    if let Some(live) = &ui.live {
+                        live.notify();
+                    }
                     if let Trial::Ime(observer) = trial {
                         observer.wake();
                     }
@@ -119,6 +163,7 @@ impl Guide {
             window,
             signals,
             locks,
+            changed,
         })
     }
 
@@ -151,7 +196,7 @@ impl Drop for Guide {
     }
 }
 
-fn instructions(trial: &Trial, seconds: u64, language: Language) -> String {
+fn instructions(trial: &Trial, seconds: u64, language: Language, stage: Stage) -> String {
     match (trial, seconds) {
         (Trial::Events, 0..LEFT_SECONDS) => format!(
             "1 / 2     G키와 왼쪽 다이얼     ·     이 단계 {}초 남음\r\n\r\n\
@@ -178,6 +223,9 @@ fn instructions(trial: &Trial, seconds: u64, language: Language) -> String {
         ),
         (Trial::Ime(_), elapsed) if elapsed < trial.duration_secs() => {
             ime_guide::instructions(trial.duration_secs() - elapsed, language)
+        }
+        (Trial::Live, elapsed) if elapsed < trial.duration_secs() => {
+            live::instructions(stage, trial.duration_secs() - elapsed)
         }
         (Trial::Status, elapsed) if elapsed < trial.duration_secs() => {
             let (title, detail) = match elapsed {
@@ -244,7 +292,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 impl Window {
     // GetKeyState reflects the calling thread's input queue. Sample the
-    // three toggle bits once on the foreground UI thread, before begin().
+    // three toggle bits on the foreground UI thread, never from HID code.
     fn lock_snapshot(&self) -> Locks {
         // SAFETY: handle comparison and read-only queries of fixed key IDs.
         unsafe {
@@ -297,6 +345,7 @@ impl Window {
                     Trial::Hold => w!("Glance  ·  K100 조명 유지 시험"),
                     Trial::Ime(_) => w!("Glance  ·  K100 날개셋 영문 복귀 시험"),
                     Trial::Status => w!("Glance  ·  K100과 MX Master 3S 상태 조명 시험"),
+                    Trial::Live => w!("Glance  ·  K100 잠금 키와 유휴 조명 시험"),
                 },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,
@@ -335,7 +384,7 @@ impl Window {
             let stop = CreateWindowExW(
                 0,
                 w!("BUTTON"),
-                if matches!(trial, Trial::Status) {
+                if matches!(trial, Trial::Status | Trial::Live) {
                     w!("시험 중단  (Esc)")
                 } else {
                     w!("시험 중단")
@@ -404,11 +453,20 @@ impl Window {
                 if signals.closed.load(Ordering::Acquire) || GetForegroundWindow() != self.hwnd {
                     break;
                 }
-                if matches!(trial, Trial::Status)
+                if matches!(trial, Trial::Status | Trial::Live)
                     && msg.message == WM_KEYDOWN
                     && msg.wParam == usize::from(VK_ESCAPE)
                 {
                     break;
+                }
+                if let Some(live) = &signals.live
+                    && matches!(
+                        msg.message,
+                        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+                    )
+                    && matches!(msg.wParam as u16, VK_CAPITAL | VK_NUMLOCK | VK_SCROLL)
+                {
+                    live.update(self.lock_snapshot());
                 }
                 if self.edit.is_some() {
                     TranslateMessage(&msg);
@@ -429,9 +487,13 @@ impl Window {
                 // observation window if a timer was delayed.
                 let elapsed = start.elapsed();
                 let second = elapsed.as_secs().min(duration);
-                if shown != Some((second, language)) {
-                    shown = Some((second, language));
-                    let text: Vec<u16> = instructions(trial, second, language)
+                let stage = signals
+                    .live
+                    .as_ref()
+                    .map_or(Stage::Flip, live::Shared::stage);
+                if shown != Some((second, language, stage)) {
+                    shown = Some((second, language, stage));
+                    let text: Vec<u16> = instructions(trial, second, language, stage)
                         .encode_utf16()
                         .chain([0])
                         .collect();
@@ -478,13 +540,13 @@ mod tests {
         assert_eq!(trial.duration_secs(), 15);
         for (phase, elapsed) in [(1, 0..5), (2, 5..8), (3, 8..10), (4, 10..11), (5, 11..15)] {
             for second in elapsed {
-                let text = instructions(&trial, second, Language::Unknown);
+                let text = instructions(&trial, second, Language::Unknown, Stage::Flip);
                 assert!(text.starts_with(&format!("{phase} / 5")));
                 assert!(text.contains(&format!("{}초 남음", 15 - second)));
                 assert!(text.contains("키를 누르거나 다른 창으로 이동하지 마세요."));
                 assert!(text.lines().count() <= 7);
             }
         }
-        assert!(instructions(&trial, 15, Language::Unknown).starts_with("복귀 중"));
+        assert!(instructions(&trial, 15, Language::Unknown, Stage::Flip).starts_with("복귀 중"));
     }
 }

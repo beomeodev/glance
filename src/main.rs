@@ -88,6 +88,9 @@ fn main() -> ExitCode {
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
+        (Some("live-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            live_test()
+        }
         (Some("status-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             status_test()
         }
@@ -103,7 +106,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | status-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | status-test | live-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -124,6 +127,8 @@ use windows_only as event_test;
 use windows_only as ime_test;
 #[cfg(not(windows))]
 use windows_only as status_test;
+#[cfg(not(windows))]
+use windows_only as live_test;
 #[cfg(not(windows))]
 use windows_only as mx_batch;
 #[cfg(not(windows))]
@@ -584,10 +589,33 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
 }
 
 #[cfg(windows)]
+fn live_test() -> ExitCode {
+    println!("P3 live | K100 1B7C + Bolt MX | Caps Lock + real idle + usage | up to 35s");
+    let result = glance::windows::live_trial();
+    let code = dashboard_result(result, |s| {
+        (s.expected_attempts(), s.already_hardware, s.passed())
+    });
+    println!("Verify the original profile and lock states. Restore changed toggles manually.");
+    code
+}
+
+#[cfg(windows)]
 fn status_test() -> ExitCode {
-    use glance::windows::{self, ProbeError};
     println!("P3+P4 | K100 1B7C + Bolt MX | 3s sample + 15s lights | keep this window open");
-    let result = windows::status_trial();
+    let result = glance::windows::status_trial();
+    let code = dashboard_result(result, |s| {
+        (s.expected_attempts(), s.already_hardware, s.passed())
+    });
+    println!("Verify visible positions, preview and original profile.");
+    code
+}
+
+#[cfg(windows)]
+fn dashboard_result<T: std::fmt::Display>(
+    result: Result<T, glance::windows::ProbeError>,
+    outcome: impl FnOnce(&T) -> (usize, bool, bool),
+) -> ExitCode {
+    use glance::windows::{self, ProbeError};
     let attempts = windows::report_write_attempts();
     let summary = match result {
         Ok(summary) => summary,
@@ -604,17 +632,17 @@ fn status_test() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if !check_attempts(attempts, summary.expected_attempts()) {
+    let (expected, already_hardware, passed) = outcome(&summary);
+    if !check_attempts(attempts, expected) {
         return ExitCode::FAILURE;
     }
     println!("{summary}");
-    if summary.already_hardware {
+    if already_hardware {
         println!("Mode before cleanup: Hardware | no new mode request");
     } else {
         println!("Mode before cleanup: Software | Hardware return verified");
     }
-    println!("Verify visible positions, preview and original profile.");
-    if summary.passed() {
+    if passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(3)

@@ -320,6 +320,88 @@ pub fn status_trial() -> Result<crate::status_trial::Summary, ProbeError> {
     })
 }
 
+struct Live {
+    guide: Guide,
+    meter: super::status_metrics::LiveMeter,
+}
+
+impl light_trial::HoldGuide for Live {
+    fn begin(&self) -> bool {
+        self.guide.begin().is_some()
+    }
+    fn cancelled(&self) -> bool {
+        console::interrupted() || self.guide.cancelled()
+    }
+}
+
+impl crate::live_trial::Observer for Live {
+    fn locks(&self) -> crate::lights::Locks {
+        self.guide.live_locks()
+    }
+    fn last_input(&self) -> Option<crate::live_trial::Input> {
+        use windows_sys::Win32::{
+            System::SystemInformation::GetTickCount,
+            UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        };
+        let mut data = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: the struct has the documented size and is live throughout.
+        // Both times are in the same wrapping Windows millisecond domain.
+        unsafe {
+            if GetLastInputInfo(&mut data) == 0 {
+                return None;
+            }
+            Some(crate::live_trial::Input {
+                tick: data.dwTime,
+                now: GetTickCount(),
+            })
+        }
+    }
+    fn metrics(&self) -> Option<[Option<f64>; 3]> {
+        self.meter.latest()
+    }
+    fn show(&self, stage: crate::live_trial::Stage) {
+        self.guide.show_live(stage);
+    }
+    fn wait(&self, ms: u64) {
+        self.guide.wait_live(ms);
+    }
+}
+
+pub fn live_trial() -> Result<crate::live_trial::Summary, ProbeError> {
+    use super::{bolt_probe, status_metrics::LiveMeter};
+    use crate::{live_trial, status_trial};
+    bolt_probe::clear_before_prompt().map_err(ProbeError::Bolt)?;
+    if !confirm::confirm_live() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    preflight()?;
+    let (meter, gauges) = LiveMeter::start().ok_or(ProbeError::Sampling)?;
+    if console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    let power = bolt_probe::power_snapshot().map_err(ProbeError::Bolt)?;
+    if console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    confirmed_trial(|io, _| {
+        let guide = Guide::start_live().map_err(ProbeError::Guide)?;
+        let initial = guide.locks();
+        if guide.cancelled() || [initial.caps, initial.num, initial.scroll].contains(&None) {
+            return Err(ProbeError::Cancelled);
+        }
+        let gauges = meter.latest().unwrap_or(gauges);
+        let live = Live { guide, meter };
+        live_trial::run(io, &live, power, gauges, initial).map_err(|error| match error {
+            status_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+            reason => ProbeError::Status(reason),
+        })
+    })
+}
+
 pub fn event_trial() -> Result<crate::events::Summary, ProbeError> {
     trial(confirm::confirm_events(), |io, view| {
         let input = open_input(&view.inputs[0])?;

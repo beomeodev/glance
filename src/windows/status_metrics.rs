@@ -1,7 +1,9 @@
-//! One sampling interval. Drop every PDH handle before opening the keyboard.
+//! One-shot or bounded live observations. The sampling thread owns PDH.
 //! Each source can fail independently and no process names or IDs escape.
 use crate::metrics::{CpuMeter, CpuTimes, GpuEngine, gpu_percent, ram_percent};
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 use windows_sys::{
     Win32::{
         Foundation::FILETIME,
@@ -20,6 +22,67 @@ use windows_sys::{
     w,
 };
 
+type Sample = [Option<f64>; 3];
+const PERIOD: Duration = Duration::from_secs(3);
+
+/// Drop disconnects the waiting worker. Never join a slow PDH provider
+/// on the thread responsible for returning the keyboard to Hardware mode.
+pub(super) struct LiveMeter {
+    _stop: Sender<()>,
+    updates: Receiver<(Instant, Sample)>,
+}
+
+impl LiveMeter {
+    /// Get the first complete interval before the keyboard is opened.
+    pub(super) fn start() -> Option<(Self, Sample)> {
+        let (stop, cancel) = channel();
+        let (send, updates) = channel();
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(60);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let mut sampler = Sampler::start();
+                // The 35s guide also needs time for device checks up front.
+                // At most 20 small observations can be outstanding. Wait a
+                // full interval after a stall instead of replaying a backlog.
+                for _ in 0..20 {
+                    if deadline.saturating_duration_since(Instant::now()) < PERIOD
+                        || cancel.recv_timeout(PERIOD) != Err(RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                    let at = Instant::now();
+                    if at >= deadline {
+                        break;
+                    }
+                    let values = sampler.sample();
+                    if Instant::now() >= deadline || send.send((at, values)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        let remaining = Duration::from_secs(10).saturating_sub(started.elapsed());
+        let (at, first) = updates.recv_timeout(remaining).ok()?;
+        if at.elapsed() >= 2 * PERIOD {
+            return None;
+        }
+        Some((
+            Self {
+                _stop: stop,
+                updates,
+            },
+            first,
+        ))
+    }
+
+    /// Consume each interval at most once, omitting superseded or stale data.
+    pub(super) fn latest(&self) -> Option<Sample> {
+        let (at, values) = self.updates.try_iter().last()?;
+        (at.elapsed() < 2 * PERIOD).then_some(values)
+    }
+}
+
 pub(super) struct Sampler {
     cpu: CpuMeter,
     gpu: Option<GpuQuery>,
@@ -33,11 +96,15 @@ impl Sampler {
         Self { cpu, gpu }
     }
 
-    pub(super) fn finish(mut self) -> [Option<f64>; 3] {
+    pub(super) fn finish(mut self) -> Sample {
+        self.sample()
+    }
+
+    fn sample(&mut self) -> Sample {
         [
             self.cpu.observe(times()),
             memory(),
-            self.gpu.and_then(GpuQuery::finish),
+            self.gpu.as_ref().and_then(GpuQuery::sample),
         ]
     }
 }
@@ -165,7 +232,7 @@ impl GpuQuery {
         }
     }
 
-    fn finish(self) -> Option<f64> {
+    fn sample(&self) -> Option<f64> {
         // SAFETY: query and all counters live until after aggregation.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return None;
@@ -189,5 +256,36 @@ impl GpuQuery {
                 (engine, sample)
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_delivery_coalesces_discards_stale_and_disconnects_on_drop() {
+        let (stop, cancel) = channel();
+        let (send, updates) = channel();
+        let meter = LiveMeter {
+            _stop: stop,
+            updates,
+        };
+        assert!(meter.latest().is_none());
+        let now = Instant::now();
+        let latest = [Some(6.1), Some(38.0), Some(14.3)];
+        send.send((now, [Some(0.0); 3])).unwrap();
+        send.send((now, latest)).unwrap();
+        assert_eq!(meter.latest(), Some(latest));
+        assert!(meter.latest().is_none());
+        send.send((now - 2 * PERIOD, latest)).unwrap();
+        assert!(meter.latest().is_none());
+        send.send((now, [None; 3])).unwrap();
+        assert_eq!(meter.latest(), Some([None; 3]));
+        drop(meter);
+        assert_eq!(
+            cancel.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Disconnected)
+        );
     }
 }

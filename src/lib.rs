@@ -16,6 +16,8 @@ pub mod ime_trial;
 pub mod input;
 pub mod light_trial;
 pub mod lights;
+#[cfg(any(windows, test))]
+pub mod live_trial;
 pub mod metrics;
 pub mod mocks;
 pub mod mode;

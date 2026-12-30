@@ -455,3 +455,26 @@ pub(super) fn confirm_status() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_live() -> bool {
+    // SAFETY: only fixed NUL-terminated UTF-16 text. Default to No.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("iCUE와 Logi Options+를 종료하고 마우스를 깨워 주세요.\r\n\
+                키보드 입력과 기존 프로필이 정상이고 복구 파일 Glance-Recover.cmd가\r\n\
+                있는 폴더가 열려 있을 때만 진행하세요.\r\n\r\n\
+                Bolt C548은 최대 6회, MX Master 3S는 최대 4회 조회합니다.\r\n\
+                CPU·RAM·GPU는 약 3초마다 읽습니다. K100 1B7C에서 최대 35초간\r\n\
+                소프트웨어 모드로 조명을 표시하고 하드웨어 모드로 복귀합니다.\r\n\r\n\
+                안내에 따라 Caps Lock을 두 번에 나누어 누른 뒤 손을 떼세요.\r\n\
+                조명이 꺼지고 안내가 뜨면 마우스를 살짝 움직이세요.\r\n\
+                잠금 키 상태와 마지막 입력 시각만 확인합니다. 중단하면 바뀐\r\n\
+                잠금 키는 직접 원래대로 돌려 주세요. 입력을 대신 보내지 않습니다.\r\n\r\n\
+                안내 중 Esc로 중단할 수 있습니다. USB를 분리하거나 터미널을 닫지\r\n\
+                마세요. 지금 시작할까요?"),
+            w!("Glance · K100 + MX 실시간 조명 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

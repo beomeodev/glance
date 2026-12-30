@@ -34,7 +34,7 @@ impl Power {
         }
     }
 
-    fn reading(self, preview: bool) -> Reading {
+    pub(crate) fn reading(self, preview: bool) -> Reading {
         Reading::Report {
             source: Source::Unified,
             percent: self.percent,
@@ -72,17 +72,21 @@ pub struct Summary {
     pub already_hardware: bool,
 }
 
+pub(crate) fn expected_attempts(sent: usize, already_hardware: bool) -> usize {
+    // Bolt slots + MX power, K100 properties, mode entry, OPEN, writes,
+    // mode readback and, only if still Software, CLOSE + return and verify.
+    6 + crate::mx_probe::POWER_REQUESTS
+        + 3
+        + 4
+        + 1
+        + sent
+        + 1
+        + if already_hardware { 0 } else { 3 }
+}
+
 impl Summary {
     pub fn expected_attempts(&self) -> usize {
-        // Bolt slots + MX power, K100 properties, mode entry, OPEN, writes,
-        // mode readback and, only if still Software, CLOSE + return and verify.
-        6 + crate::mx_probe::POWER_REQUESTS
-            + 3
-            + 4
-            + 1
-            + self.sent
-            + 1
-            + if self.already_hardware { 0 } else { 3 }
+        expected_attempts(self.sent, self.already_hardware)
     }
 
     pub fn passed(&self) -> bool {
@@ -251,6 +255,21 @@ pub(crate) fn run<T: Display>(
     locks: Locks,
 ) -> Result<Summary, Error<T::Error>> {
     let (mut summary, steps) = schedule(power, gauges, locks);
+    let already_hardware = with_display(io, guide, &mut summary, |io, state| {
+        display(io, guide, state, &steps)
+    })?;
+    summary.already_hardware = already_hardware;
+    Ok(summary)
+}
+
+/// Share the same K100 entry, terminal mode read, close and restoration
+/// policy for both the deterministic preview and the live observations.
+pub(crate) fn with_display<T: mode::Transport, S>(
+    io: &mut T,
+    guide: &impl HoldGuide,
+    state: &mut S,
+    observe: impl Fn(&mut T, &mut S) -> Result<(), Failure<T::Error>>,
+) -> Result<bool, Error<T::Error>> {
     let (result, already_hardware) = mode::with_idle_readback(
         io,
         || guide.cancelled(),
@@ -261,17 +280,16 @@ pub(crate) fn run<T: Display>(
             }
             let deadline = io.now_ms().saturating_add(REQUEST_MS);
             send(io, &rgb::open(), deadline).map_err(Error::Open)?;
-            Ok(&mut summary)
+            Ok(state)
         },
-        |io, state, _| mode::IdleRead::Terminal(display(io, guide, state, &steps)),
+        |io, state, _| mode::IdleRead::Terminal(observe(io, state)),
         |io| {
             let deadline = io.now_ms().saturating_add(REQUEST_MS);
             send(io, &rgb::close(), deadline).map_err(Error::Close)
         },
     )?;
     result.map_err(Error::Display)?;
-    summary.already_hardware = already_hardware;
-    Ok(summary)
+    Ok(already_hardware)
 }
 
 #[cfg(test)]
