@@ -125,19 +125,24 @@ pub(super) fn watch<const N: usize>(
     if cancelled() || console::interrupted() {
         return Err(Error::Cancelled);
     }
-    with_reader(handle, start + duration, |incoming, window| {
-        collect(incoming, start, window, interval, cancelled, observe)
-    })
+    with_reader(
+        handle,
+        start + duration,
+        |_| false,
+        |incoming, window| collect(incoming, start, window, interval, cancelled, observe),
+    )
 }
 
 /// The first call (None) initializes the guide, with writes disabled. Then
 /// deliver an input report or a requested wakeup, whichever comes first.
+/// Only confirmed unrelated reports may be ignored by the reader.
 /// Return the next absolute wakeup, or None to finish. Check the supplied
 /// predicate immediately before writing, after any potentially slow lookup.
 pub(super) fn watch_scheduled<const N: usize>(
     handle: &OwnedHandle,
     start: Instant,
     duration: Duration,
+    ignore: impl Fn(&[u8; N]) -> bool + Send + 'static,
     mut step: impl FnMut(Option<&[u8; N]>, &dyn Fn() -> bool) -> Option<Instant>,
 ) -> Result<(), Error> {
     if console::interrupted() {
@@ -150,7 +155,7 @@ pub(super) fn watch_scheduled<const N: usize>(
     let Some(next) = step(None, &|| false) else {
         return Ok(());
     };
-    with_reader(handle, deadline, |incoming, window| {
+    with_reader(handle, deadline, ignore, |incoming, window| {
         collect_scheduled(incoming, window, next, step)
     })
 }
@@ -158,6 +163,7 @@ pub(super) fn watch_scheduled<const N: usize>(
 fn with_reader<const N: usize>(
     handle: &OwnedHandle,
     deadline: Instant,
+    ignore: impl Fn(&[u8; N]) -> bool + Send + 'static,
     consume: impl FnOnce(Receiver<Update<N>>, &Window) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let window = Arc::new(Window::new(deadline)?);
@@ -169,7 +175,7 @@ fn with_reader<const N: usize>(
     let (sender, incoming) = sync_channel(0);
     std::thread::Builder::new()
         .spawn(move || {
-            let result = listen(&device, &worker, &sender);
+            let result = listen(&device, &worker, &sender, ignore);
             worker.announce(&sender, result.map(|()| None));
         })
         .map_err(setup)?;
@@ -265,6 +271,7 @@ fn listen<const N: usize>(
     device: &OwnedHandle,
     window: &Window,
     sender: &SyncSender<Update<N>>,
+    ignore: impl Fn(&[u8; N]) -> bool,
 ) -> Result<(), Error> {
     if window.stopped()? {
         return Err(Error::NotStarted);
@@ -274,11 +281,29 @@ fn listen<const N: usize>(
         return Err(Error::Flush(unsafe { GetLastError() }));
     }
     let ready = event()?;
+    forward_reports(window, sender, ignore, || read(device, window, &ready))
+}
+
+fn forward_reports<const N: usize>(
+    window: &Window,
+    sender: &SyncSender<Update<N>>,
+    ignore: impl Fn(&[u8; N]) -> bool,
+    mut receive: impl FnMut() -> Update<N>,
+) -> Result<(), Error> {
     for _ in 0..REPORT_LIMIT {
-        let Some(packet) = read(device, window, &ready)? else {
+        let Some(packet) = receive()? else {
             return Ok(());
         };
-        if Instant::now() >= window.deadline || !window.announce(sender, Ok(Some(packet))) {
+        if Instant::now() >= window.deadline {
+            return Ok(());
+        }
+        // Ignore before announcing so these packets cannot invalidate a
+        // pending write or delay the next read behind a rendezvous. They
+        // still consume the same report and wall-clock budgets.
+        if ignore(&packet) {
+            continue;
+        }
+        if !window.announce(sender, Ok(Some(packet))) {
             return Ok(());
         }
     }
@@ -349,6 +374,75 @@ mod tests {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OVERLAPPED,
     };
+
+    #[test]
+    fn ignored_packets_do_not_mask_a_release_or_read_error() {
+        for fail in [false, true] {
+            let window = Window::new(Instant::now() + Duration::from_secs(5)).unwrap();
+            window.submitted.store(true, Ordering::Release);
+            let (sender, incoming) = sync_channel(4);
+            let mut calls = 0;
+            let result = collect_scheduled(incoming, &window, Instant::now(), |packet, current| {
+                calls += 1;
+                if let Some(packet) = packet {
+                    assert_eq!(packet, &[0]); // release
+                    assert!(current());
+                    return None;
+                }
+                assert_eq!(calls, 1);
+                let last = if fail {
+                    Err(Error::Read(ERROR_BAD_LENGTH))
+                } else {
+                    Ok(Some([0]))
+                };
+                let mut reads = [Ok(Some([1])), Ok(Some([1])), last].into_iter();
+                let end = forward_reports(
+                    &window,
+                    &sender,
+                    |packet| packet == &[1],
+                    || {
+                        let Some(update) = reads.next() else {
+                            return Ok(None);
+                        };
+                        // Nothing may be pending until the last read.
+                        assert!(current());
+                        update
+                    },
+                );
+                if let Err(error) = end {
+                    assert!(window.announce(&sender, Err(error)));
+                }
+                assert!(!current());
+                Some(Instant::now())
+            });
+            if fail {
+                assert!(matches!(result, Err(Error::Read(ERROR_BAD_LENGTH))));
+                assert_eq!(calls, 1);
+            } else {
+                result.unwrap();
+                assert_eq!(calls, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn ignored_packets_still_consume_the_report_budget() {
+        let window = Window::new(Instant::now() + Duration::from_secs(5)).unwrap();
+        let (sender, _incoming) = sync_channel(1);
+        let mut reads = 0;
+        let result = forward_reports(
+            &window,
+            &sender,
+            |_| true,
+            || {
+                reads += 1;
+                Ok(Some([1]))
+            },
+        );
+        assert!(matches!(result, Err(Error::ReportLimit)));
+        assert_eq!(reads, REPORT_LIMIT);
+        assert!(!window.pending(0));
+    }
 
     #[test]
     fn newly_announced_release_invalidates_a_tick_even_during_a_lookup() {

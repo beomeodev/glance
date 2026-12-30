@@ -270,7 +270,9 @@ impl BoltSnapshot {
                     long,
                     deadline,
                 };
-                let result = receiver.run(live).map(|report| (report, receiver));
+                let result = receiver
+                    .run(live, trial == Trial::Repeat)
+                    .map(|report| (report, receiver));
                 let _ = tx.send(result);
             })
             .map_err(|_| BoltError::Worker)?;
@@ -295,8 +297,9 @@ impl BoltSnapshot {
                 Trial::Actions if let Some(index) = mouse.action_index() => {
                     super::mouse_actions::run(&receiver.long, slot, index, &mut report.actions)
                 }
-                Trial::Repeat if let Some(index) = mouse.action_index() => {
-                    super::mouse_repeat::run(&receiver.long, slot, index, &mut report.repeat)
+                Trial::Repeat if let Some((buttons, battery, wheel)) = mouse.repeat_indices() => {
+                    let reports = crate::mx_repeat::Reports::new(slot, buttons, battery, wheel);
+                    super::mouse_repeat::run(&receiver.long, reports, &mut report.repeat)
                 }
                 _ => Ok(()),
             };
@@ -340,7 +343,7 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn run(&mut self, live: bool) -> Result<BoltReport, BoltError> {
+    fn run(&mut self, live: bool, repeat: bool) -> Result<BoltReport, BoltError> {
         let pairing = bolt::scan(self).map_err(|(pairing, error)| {
             BoltError::Partial(
                 Box::new(BoltReport {
@@ -368,7 +371,7 @@ impl Receiver {
                 .subsec_nanos()
                 % 255
                 + 1) as u8;
-            match mx_probe::inspect(self, &report.pairing, marker) {
+            match mx_probe::inspect(self, &report.pairing, marker, repeat) {
                 Ok(mouse) => report.mouse = mouse,
                 Err((partial, error)) => {
                     report.mouse = Some(partial);

@@ -1,5 +1,10 @@
 //! Bounded, two-hold MX trial. Run the production Mouse policy, but limit
 //! physical volume changes and require a quiet readback after each release.
+mod reports;
+pub(crate) use reports::Reports;
+use reports::Route;
+use std::sync::Arc;
+
 use crate::{
     config::{Config, Mouse as Settings},
     input::{Action, Direction, Mouse, MouseButtons, volume},
@@ -53,7 +58,7 @@ struct Hold {
 
 pub(crate) struct Trial {
     capture: Capture,
-    index: u8,
+    reports: Arc<Reports>,
     mouse: Mouse,
     generation: u64,
     settings: Settings,
@@ -65,7 +70,8 @@ pub(crate) struct Trial {
 }
 
 impl Trial {
-    pub(crate) fn new(slot: u8, index: u8, initial: u8) -> Self {
+    pub(crate) fn new(reports: Arc<Reports>, initial: u8) -> Self {
+        let (slot, index) = reports.buttons();
         let mut mouse = Mouse::default();
         let generation = mouse.connect();
         let settings = Config::default().mouse;
@@ -75,7 +81,7 @@ impl Trial {
         mouse.buttons(generation, MouseButtons::default(), 0, &settings);
         Self {
             capture: Capture::for_repeat(slot, index),
-            index,
+            reports,
             mouse,
             generation,
             settings,
@@ -183,9 +189,10 @@ impl Trial {
     }
 
     fn edge<O: Output>(&mut self, now: u64, packet: &[u8], out: &O) -> Result<bool, O::Error> {
-        // Don't carry a repeat across an unclassified receiver notification.
-        if packet.get(2) != Some(&self.index) {
-            return Ok(self.reject(Stop::UnexpectedFeature));
+        match self.reports.route(packet) {
+            Route::Background => return Ok(true),
+            Route::Stop => return Ok(self.reject(Stop::UnexpectedFeature)),
+            Route::Button => {}
         }
         let old = self.capture.held();
         if !self.capture.feed(packet) {
@@ -276,7 +283,7 @@ impl Trial {
 
 impl fmt::Display for Trial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{}", self.capture)?;
+        writeln!(f, "{}\n{}", self.capture, self.reports)?;
         for (label, h) in ["Back", "Forward"].into_iter().zip(&self.holds) {
             let ms = |value: Option<u64>| value.map_or_else(|| "?".into(), |v| v.to_string());
             writeln!(

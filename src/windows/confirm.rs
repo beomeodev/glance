@@ -318,7 +318,7 @@ pub(super) fn confirm_mouse_actions() -> bool {
 pub(super) fn confirm_mouse_repeat() -> bool {
     let prompt: Vec<u16> = format!(
         "작업을 저장하고 미디어 재생을 멈춘 뒤 Logi Options+를 종료하세요.\r\n\
-        Bolt C548 수신기 최대 6회, 마우스 최대 {}회 조회 후 버튼 설정을 확인합니다.\r\n\
+        Bolt C548 수신기 최대 6회, 마우스 최대 {}회로 버튼 설정과 가로 휠 기능 번호를 조회합니다.\r\n\
         Glance는 마우스 설정을 바꾸거나 Win+D를 보내지 않습니다.\r\n\
         기존 버튼 동작이 실행될 수 있습니다. 시작 음량이 2 미만이면 시험을 건너뜁니다.\r\n\r\n\
         {}초 안내창이 뜨면 다른 키나 버튼을 누르거나 음량을 따로 바꾸지 마세요.\r\n\

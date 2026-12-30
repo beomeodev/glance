@@ -8,11 +8,12 @@ use super::{
     volume_osd::VolumeOsd,
 };
 use crate::{
-    mx_repeat::{Output, SECONDS, Trial},
+    mx_repeat::{Output, Reports, SECONDS, Trial},
     volume_feedback::Feedback,
 };
 use std::{
     os::windows::io::OwnedHandle,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
@@ -114,8 +115,7 @@ impl Output for Checked<'_> {
 
 pub(super) fn run(
     handle: &OwnedHandle,
-    slot: u8,
-    index: u8,
+    reports: Reports,
     report: &mut Option<Trial>,
 ) -> Result<(), BoltError> {
     check_controller()?;
@@ -124,7 +124,8 @@ pub(super) fn run(
     }
     let volume = EndpointVolume::open().map_err(BoltError::Audio)?;
     let initial = volume.read().map_err(BoltError::Audio)?;
-    let trial = report.insert(Trial::new(slot, index, initial));
+    let reports = Arc::new(reports);
+    let trial = report.insert(Trial::new(Arc::clone(&reports), initial));
     if trial.deadline_ms().is_none() {
         return Ok(());
     }
@@ -141,6 +142,7 @@ pub(super) fn run(
         handle,
         host.start,
         Duration::from_secs(SECONDS),
+        move |packet| reports.background(packet),
         |packet, current| match host.advance(trial, packet, current) {
             Ok(next) => next,
             Err(err) => {

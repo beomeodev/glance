@@ -9,10 +9,13 @@ use std::fmt;
 const UNIFIED: u16 = 0x1004;
 const LEGACY: u16 = 0x1000;
 const CONTROLS: u16 = 0x1b04;
+const THUMB_WHEEL: u16 = 0x2150;
 const TARGETS: [u16; 3] = [0x0053, 0x0056, 0x00c3];
 const MAX_CONTROLS: usize = 12;
 // Ping, two possible battery lookups, capabilities, status, controls lookup,
 // count, per-control descriptors and at most three current reporting flags.
+// The repeat-only wheel lookup requires exactly eight controls, so the
+// worst-case twelve-control budget is unchanged.
 pub(crate) const MAX_REQUESTS: usize = 7 + MAX_CONTROLS + TARGETS.len();
 
 pub(crate) enum Packet {
@@ -127,7 +130,7 @@ pub struct Summary {
     requests: usize,
     step: &'static str,
     protocol: Option<(u8, u8)>,
-    features: [Option<Feature>; 3],
+    features: [Option<Feature>; 4],
     battery: Option<Battery>,
     count: Option<u8>,
     buttons: [Button; 3],
@@ -186,6 +189,19 @@ impl Summary {
         Some(index)
     }
 
+    /// Only a completed repeat scan has a wheel lookup record. Index zero
+    /// means absent. Never use an absent or unfamiliar feature to skip input.
+    pub(crate) fn repeat_indices(&self) -> Option<(u8, Option<u8>, Option<u8>)> {
+        let controls = self.action_index()?;
+        let battery = self.features[0]?;
+        let wheel = self.features[3]?;
+        Some((
+            controls,
+            (battery.index != 0 && battery.version == 3).then_some(battery.index),
+            (wheel.index != 0 && wheel.version == 0).then_some(wheel.index),
+        ))
+    }
+
     pub fn complete(&self) -> bool {
         self.stop.is_none()
             && self.protocol.is_some()
@@ -238,6 +254,7 @@ impl fmt::Display for Summary {
 struct Probe<'a, T: Transport> {
     io: &'a mut T,
     slot: u8,
+    repeat: bool,
     result: Summary,
     transport_error: Option<T::Error>,
 }
@@ -259,15 +276,19 @@ impl<T: Transport> Probe<'_, T> {
     }
 
     fn feature(&mut self, id: u16) -> Result<Option<Feature>, Stop> {
-        let step = match id {
-            UNIFIED => "lookup 1004",
-            LEGACY => "lookup 1000",
-            _ => "lookup 1B04",
+        let (position, step) = match id {
+            UNIFIED => (0, "lookup 1004"),
+            LEGACY => (1, "lookup 1000"),
+            CONTROLS => (2, "lookup 1B04"),
+            THUMB_WHEEL => (3, "lookup 2150"),
+            _ => return Err(Stop::BadFeature),
         };
         let reply = self.read(step, Read::Feature(id))?;
         let data = &reply.bytes()[4..];
         let index = data[0];
-        if index >= 0x80
+        // Keep receiver notifications out of the repeat input namespace.
+        let limit = if self.repeat { 0x40 } else { 0x80 };
+        if index >= limit
             || (index != 0 && data[1] & 0xc0 != 0)
             || (index != 0
                 && self
@@ -283,11 +304,6 @@ impl<T: Transport> Probe<'_, T> {
             id,
             index,
             version: data[2],
-        };
-        let position = match id {
-            UNIFIED => 0,
-            LEGACY => 1,
-            _ => 2,
         };
         self.result.features[position] = Some(feature);
         Ok((index != 0).then_some(feature))
@@ -349,6 +365,9 @@ impl<T: Transport> Probe<'_, T> {
                 u16::from_be_bytes([data[3], data[4]]),
             ));
         }
+        if self.repeat && self.result.action_index().is_some() {
+            self.feature(THUMB_WHEEL)?;
+        }
         Ok(())
     }
 }
@@ -358,6 +377,7 @@ pub(crate) fn inspect<T: Transport>(
     io: &mut T,
     table: &bolt::Summary,
     nonce: u8,
+    repeat: bool,
 ) -> Result<Option<Summary>, (Summary, T::Error)> {
     let Some(slot) = table.observed_slot() else {
         return Ok(None);
@@ -365,6 +385,7 @@ pub(crate) fn inspect<T: Transport>(
     let mut probe = Probe {
         io,
         slot,
+        repeat,
         result: Summary::default(),
         transport_error: None,
     };

@@ -88,10 +88,14 @@ impl Script {
         }
     }
 
-    fn run(mut self) -> Summary {
+    fn run(self) -> Summary {
+        self.run_for(false)
+    }
+
+    fn run_for(mut self, repeat: bool) -> Summary {
         let expected = self.steps.len();
         let fresh = table(self.slot, EMPTY);
-        let result = inspect(&mut self, &fresh, NONCE).unwrap().unwrap();
+        let result = inspect(&mut self, &fresh, NONCE, repeat).unwrap().unwrap();
         assert!(self.steps.is_empty());
         assert_eq!(result.requests(), expected);
         assert!(expected <= MAX_REQUESTS);
@@ -178,7 +182,7 @@ fn no_ping_on_missing_ambiguous_or_unclassified_pairing() {
         let mut s = Script::ping(2, 4);
         s.steps.clear();
         assert!(
-            inspect(&mut s, &table(slot, other), NONCE)
+            inspect(&mut s, &table(slot, other), NONCE, false)
                 .unwrap()
                 .is_none()
         );
@@ -281,7 +285,7 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
     let mut s = Script::unified(2, 8);
     s.expect([0, 0, 0x1b, 4], &[9]);
     s.last = |_| Err("timeout");
-    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE).unwrap_err();
+    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE, false).unwrap_err();
     assert_eq!(err, "timeout");
     assert_eq!(report.stop, Some(Stop::Transport));
     assert!(report.battery.is_some() && !report.complete());
@@ -289,6 +293,7 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
     let mut probe = Probe {
         io: &mut s,
         slot: 2,
+        repeat: false,
         result: Summary {
             requests: MAX_REQUESTS,
             ..Default::default()
@@ -303,16 +308,20 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
 
 // 8c22084, Windows C548: observed 1004 v3 and 1B04 v5 readings. Other
 // control IDs and unobserved bytes in these synthetic responses are fixtures.
+fn observed_buttons(s: &mut Script, controls: u8) {
+    s.descriptors(controls, &[0x50, 0x51, 0x52, 0x53, 0x56, 0xc3, 0xc4, 0xd7]);
+    for cid in [0x53, 0x56, 0xc3] {
+        let flags = if cid == 0xc3 { 0x11 } else { 1 };
+        s.expect([controls, 2, 0, cid], &[0, cid, flags, 0, cid, 1]);
+    }
+}
+
 fn observed_mouse() -> Summary {
     let mut s = Script::ping(2, 4);
     s.expect([0, 0, 0x10, 4], &[8, 0, 3]);
     s.expect([8, 0, 0, 0], &[15, 3]);
     s.expect([8, 1, 0, 0], &[100, 8, 0, 0]);
-    s.descriptors(9, &[0x50, 0x51, 0x52, 0x53, 0x56, 0xc3, 0xc4, 0xd7]);
-    for cid in [0x53, 0x56, 0xc3] {
-        let flags = if cid == 0xc3 { 0x11 } else { 1 };
-        s.expect([9, 2, 0, cid], &[0, cid, flags, 0, cid, 1]);
-    }
+    observed_buttons(&mut s, 9);
     s.run()
 }
 
@@ -323,6 +332,7 @@ fn windows_mx_readings_arm_an_observation_without_any_set_request() {
     assert_eq!(report.requests(), 17);
     assert_eq!(report.passive_index(), Some(9));
     assert_eq!(report.action_index(), Some(9));
+    assert_eq!(report.repeat_indices(), None);
     let text = report.to_string();
     for line in [
         "Ping OK | HID++ 4.5",
@@ -340,6 +350,79 @@ fn windows_mx_readings_arm_an_observation_without_any_set_request() {
     report.features[2].as_mut().unwrap().version = 4;
     assert_eq!(report.passive_index(), None);
     assert_eq!(report.action_index(), None);
+}
+
+#[test]
+fn only_repeat_with_verified_buttons_reads_the_live_thumb_wheel_index() {
+    for (slot, battery, controls, wheel) in [(2, 8, 9, 14), (6, 13, 5, 0x3f)] {
+        let mut s = Script::unified(slot, battery);
+        observed_buttons(&mut s, controls);
+        s.expect([0, 0, 0x21, 0x50], &[wheel, 0, 0]);
+        let result = s.run_for(true);
+        assert_eq!(result.requests(), 18);
+        assert_eq!(
+            result.repeat_indices(),
+            Some((controls, Some(battery), Some(wheel)))
+        );
+        assert!(
+            result
+                .to_string()
+                .contains(&format!("Feature 2150 index={wheel} version=0"))
+        );
+    }
+    let mut s = Script::unified(2, 8);
+    observed_buttons(&mut s, 9);
+    // A changed reporting flag disables even the extra root lookup.
+    s.steps.back_mut().unwrap().1[2] = 0;
+    let result = s.run_for(true);
+    assert_eq!(result.requests(), 17);
+    assert_eq!(result.repeat_indices(), None);
+}
+
+#[test]
+fn absence_legacy_or_unknown_versions_do_not_authorize_ignored_events() {
+    let mut s = Script::ping(2, 4);
+    s.expect([0, 0, 0x10, 4], &[0]);
+    s.expect([0, 0, 0x10, 0], &[5, 0, 3]);
+    s.expect([5, 1, 0, 0], &[100, 6]);
+    s.expect([5, 0, 0, 0], &[95, 94, 0]);
+    observed_buttons(&mut s, 9);
+    s.expect([0, 0, 0x21, 0x50], &[0]);
+    let result = s.run_for(true);
+    assert_eq!(result.requests(), 19);
+    assert_eq!(result.repeat_indices(), Some((9, None, None)));
+    let mut s = Script::unified(2, 8);
+    s.steps[1].1[2] = 4;
+    observed_buttons(&mut s, 9);
+    s.expect([0, 0, 0x21, 0x50], &[12, 0, 1]);
+    assert_eq!(s.run_for(true).repeat_indices(), Some((9, None, None)));
+}
+
+#[test]
+fn repeat_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
+    let mut s = Script::ping(2, 4);
+    s.expect([0, 0, 0x10, 4], &[0x40, 0, 3]);
+    assert_eq!(s.run_for(true).stop, Some(Stop::BadFeature));
+    let mut s = Script::unified(2, 8);
+    s.expect([0, 0, 0x1b, 4], &[0x41, 0, 5]);
+    assert_eq!(s.run_for(true).stop, Some(Stop::BadFeature));
+    for reply in [[8, 0, 0], [9, 0, 0], [0x40, 0, 0], [13, 0x80, 0]] {
+        let mut s = Script::unified(2, 8);
+        observed_buttons(&mut s, 9);
+        s.expect([0, 0, 0x21, 0x50], &reply);
+        let report = s.run_for(true);
+        assert_eq!(report.stop, Some(Stop::BadFeature));
+        assert_eq!(report.repeat_indices(), None);
+    }
+    let mut s = Script::unified(2, 8);
+    observed_buttons(&mut s, 9);
+    s.expect([0, 0, 0x21, 0x50], &[14, 0, 0]);
+    s.last = |_| Err("timeout");
+    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE, true).unwrap_err();
+    assert!(s.steps.is_empty());
+    assert_eq!(err, "timeout");
+    assert_eq!(report.stop, Some(Stop::Transport));
+    assert_eq!(report.repeat_indices(), None);
 }
 
 #[test]
