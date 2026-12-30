@@ -13,6 +13,7 @@ use std::{
 pub(super) enum Route {
     Button,
     Background,
+    Wheel { rotation: i16, active: bool },
     Stop,
 }
 
@@ -31,8 +32,12 @@ enum Rejection {
 struct Count(AtomicUsize);
 
 impl Count {
-    fn skip(&self) -> Route {
+    fn increment(&self) {
         self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn skip(&self) -> Route {
+        self.increment();
         Route::Background
     }
 
@@ -71,7 +76,7 @@ impl Reports {
     }
 
     pub(crate) fn background(&self, bytes: &[u8; 20]) -> bool {
-        self.route(bytes) == Route::Background
+        matches!(self.route(bytes), Route::Background | Route::Wheel { .. })
     }
 
     pub(super) fn route(&self, bytes: &[u8]) -> Route {
@@ -123,10 +128,14 @@ impl Reports {
             return reject(Rejection::InvalidEvent(index, command));
         }
         if Some(index) == self.wheel {
-            // 2150 v0 status: validate the lifecycle and known flags only.
-            // Do not interpret rotation, time, location or gesture values.
+            // Decode rotation only after verifying the 2150 v0 event.
+            // Never interpret tap, proximity or touch as rotation.
             if command == 0 && rest[4] <= 3 && rest[5] & !0x0e == 0 {
-                return self.wheels.skip();
+                self.wheels.increment();
+                return Route::Wheel {
+                    rotation: i16::from_be_bytes([rest[0], rest[1]]),
+                    active: rest[4] != 0,
+                };
             }
             return reject(Rejection::InvalidEvent(index, command));
         }

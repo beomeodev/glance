@@ -374,3 +374,29 @@ pub(super) fn confirm_mouse_input() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_mouse_wheel() -> bool {
+    let prompt: Vec<u16> = format!(
+        "작업을 저장하고 Logi Options+를 종료하세요.\r\n\
+        수신기 최대 6회, 마우스 최대 {}회 조회로 가로 휠의 해상도와 현재 보고 모드를 확인합니다.\r\n\
+        마우스 설정을 변경하지 않고 다른 창으로 입력을 보내지 않습니다.\r\n\r\n\
+        {}초 동안 안내창 가운데에 포인터를 두고 엄지 가로 휠만 천천히 양방향으로 돌리세요.\r\n\
+        Windows 기본 입력 또는 HID++ 회전량으로 안내창의 숫자 띠가 움직입니다.\r\n\
+        클릭이나 다른 휠 조작은 필요 없습니다. Esc로 중단할 수 있습니다.\r\n\r\n\
+        가로 휠 시험을 시작할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+        crate::mx_wheel::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: The terminated buffer lives through the modal prompt.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 가로 휠 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

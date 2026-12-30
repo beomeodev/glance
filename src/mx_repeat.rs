@@ -188,7 +188,7 @@ impl Trial {
 
     fn edge<O: Output>(&mut self, now: u64, packet: &[u8], out: &O) -> Result<bool, O::Error> {
         match self.reports.route(packet) {
-            Route::Background => return Ok(true),
+            Route::Background | Route::Wheel { .. } => return Ok(true),
             Route::Stop => return Ok(self.reject(Stop::UnexpectedFeature)),
             Route::Button => {}
         }

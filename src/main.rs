@@ -55,6 +55,11 @@ fn main() -> ExitCode {
         {
             bolt_scan(BoltTest::Input)
         }
+        (Some("mx-wheel-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            bolt_scan(BoltTest::Wheel)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -85,7 +90,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -176,9 +181,12 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
             | BoltTest::Actions
             | BoltTest::Repeat
             | BoltTest::Input
+            | BoltTest::Wheel
     );
     let prompt = test != BoltTest::Metadata;
-    if test == BoltTest::Input {
+    if test == BoltTest::Wheel {
+        println!("P4 MX wheel | Bolt C548 | 15s | guide only | no setting changes");
+    } else if test == BoltTest::Input {
         println!("P4 MX input | Bolt C548 | passive 30s | guide window + receiver only");
     } else if test == BoltTest::Repeat {
         println!("P4 MX repeat | Bolt C548 | 20s | Windows volume only | no mouse remapping");
@@ -218,7 +226,22 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            let ok = if test == BoltTest::Input {
+            let ok = if test == BoltTest::Wheel {
+                match summary.wheel_passed() {
+                    Some(passed) => {
+                        println!(
+                            "Guide only. No wheel mode change or scrolling sent to other apps."
+                        );
+                        passed
+                    }
+                    None => {
+                        println!(
+                            "Wheel trial skipped. Check the B034 button settings and 2150 replies."
+                        );
+                        false
+                    }
+                }
+            } else if test == BoltTest::Input {
                 match summary.input_passed() {
                     Some(passed) => {
                         println!(

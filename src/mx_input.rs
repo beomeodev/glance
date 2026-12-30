@@ -14,6 +14,7 @@ const SETTLE_MS: u64 = 750;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Native {
     pub(crate) horizontal: [u16; 2],
+    pub(crate) horizontal_units: i64,
     pub(crate) vertical: [u16; 2],
     pub(crate) clicks: [u16; 3],
     pub(crate) navigation: u16,
@@ -27,6 +28,7 @@ impl Native {
             return;
         }
         let axis = if horizontal {
+            self.horizontal_units = self.horizontal_units.saturating_add(i64::from(delta));
             &mut self.horizontal
         } else {
             &mut self.vertical
@@ -127,7 +129,7 @@ impl Trial {
         }
         if let Some(bytes) = packet {
             match self.reports.route(bytes) {
-                Route::Background => {}
+                Route::Background | Route::Wheel { .. } => {}
                 Route::Stop => return self.finish(End::UnexpectedReport),
                 Route::Button => {
                     let previous = self.sides.held();

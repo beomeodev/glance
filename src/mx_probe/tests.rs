@@ -89,13 +89,13 @@ impl Script {
     }
 
     fn run(self) -> Summary {
-        self.run_for(false)
+        self.run_for(WheelQuery::None)
     }
 
-    fn run_for(mut self, with_wheel: bool) -> Summary {
+    fn run_for(mut self, wheel_query: WheelQuery) -> Summary {
         let expected = self.steps.len();
         let fresh = table(self.slot, EMPTY);
-        let result = inspect(&mut self, &fresh, NONCE, with_wheel)
+        let result = inspect(&mut self, &fresh, NONCE, wheel_query)
             .unwrap()
             .unwrap();
         assert!(self.steps.is_empty());
@@ -184,7 +184,7 @@ fn no_ping_on_missing_ambiguous_or_unclassified_pairing() {
         let mut s = Script::ping(2, 4);
         s.steps.clear();
         assert!(
-            inspect(&mut s, &table(slot, other), NONCE, false)
+            inspect(&mut s, &table(slot, other), NONCE, WheelQuery::None)
                 .unwrap()
                 .is_none()
         );
@@ -287,7 +287,7 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
     let mut s = Script::unified(2, 8);
     s.expect([0, 0, 0x1b, 4], &[9]);
     s.last = |_| Err("timeout");
-    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE, false).unwrap_err();
+    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE, WheelQuery::None).unwrap_err();
     assert_eq!(err, "timeout");
     assert_eq!(report.stop, Some(Stop::Transport));
     assert!(report.battery.is_some() && !report.complete());
@@ -295,7 +295,7 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
     let mut probe = Probe {
         io: &mut s,
         slot: 2,
-        with_wheel: false,
+        wheel_query: WheelQuery::None,
         result: Summary {
             requests: MAX_REQUESTS,
             ..Default::default()
@@ -360,7 +360,7 @@ fn wheel_scan_requires_verified_buttons_and_reads_the_live_index() {
         let mut s = Script::unified(slot, battery);
         observed_buttons(&mut s, controls);
         s.expect([0, 0, 0x21, 0x50], &[wheel, 0, 0]);
-        let result = s.run_for(true);
+        let result = s.run_for(WheelQuery::Index);
         assert_eq!(result.requests(), 18);
         assert_eq!(
             result.input_indices(),
@@ -376,7 +376,7 @@ fn wheel_scan_requires_verified_buttons_and_reads_the_live_index() {
     observed_buttons(&mut s, 9);
     // A changed reporting flag disables even the extra root lookup.
     s.steps.back_mut().unwrap().1[2] = 0;
-    let result = s.run_for(true);
+    let result = s.run_for(WheelQuery::Index);
     assert_eq!(result.requests(), 17);
     assert_eq!(result.input_indices(), None);
 }
@@ -390,29 +390,32 @@ fn absence_legacy_or_unknown_versions_do_not_authorize_ignored_events() {
     s.expect([5, 0, 0, 0], &[95, 94, 0]);
     observed_buttons(&mut s, 9);
     s.expect([0, 0, 0x21, 0x50], &[0]);
-    let result = s.run_for(true);
+    let result = s.run_for(WheelQuery::Index);
     assert_eq!(result.requests(), 19);
     assert_eq!(result.input_indices(), Some((9, None, None)));
     let mut s = Script::unified(2, 8);
     s.steps[1].1[2] = 4;
     observed_buttons(&mut s, 9);
     s.expect([0, 0, 0x21, 0x50], &[12, 0, 1]);
-    assert_eq!(s.run_for(true).input_indices(), Some((9, None, None)));
+    assert_eq!(
+        s.run_for(WheelQuery::Index).input_indices(),
+        Some((9, None, None))
+    );
 }
 
 #[test]
 fn wheel_scan_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
     let mut s = Script::ping(2, 4);
     s.expect([0, 0, 0x10, 4], &[0x40, 0, 3]);
-    assert_eq!(s.run_for(true).stop, Some(Stop::BadFeature));
+    assert_eq!(s.run_for(WheelQuery::Index).stop, Some(Stop::BadFeature));
     let mut s = Script::unified(2, 8);
     s.expect([0, 0, 0x1b, 4], &[0x41, 0, 5]);
-    assert_eq!(s.run_for(true).stop, Some(Stop::BadFeature));
+    assert_eq!(s.run_for(WheelQuery::Index).stop, Some(Stop::BadFeature));
     for reply in [[8, 0, 0], [9, 0, 0], [0x40, 0, 0], [13, 0x80, 0]] {
         let mut s = Script::unified(2, 8);
         observed_buttons(&mut s, 9);
         s.expect([0, 0, 0x21, 0x50], &reply);
-        let report = s.run_for(true);
+        let report = s.run_for(WheelQuery::Index);
         assert_eq!(report.stop, Some(Stop::BadFeature));
         assert_eq!(report.input_indices(), None);
     }
@@ -420,7 +423,7 @@ fn wheel_scan_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
     observed_buttons(&mut s, 9);
     s.expect([0, 0, 0x21, 0x50], &[14, 0, 0]);
     s.last = |_| Err("timeout");
-    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE, true).unwrap_err();
+    let (report, err) = inspect(&mut s, &table(2, EMPTY), NONCE, WheelQuery::Index).unwrap_err();
     assert!(s.steps.is_empty());
     assert_eq!(err, "timeout");
     assert_eq!(report.stop, Some(Stop::Transport));
@@ -476,4 +479,111 @@ fn no_guide_for_missing_changed_or_undiverted_buttons() {
     report.stop = None;
     report.protocol = None;
     assert_eq!(report.passive_index(), None);
+}
+
+// Synthetic 2150 v0 responses. Only the index 16 was observed on 9ea909f.
+fn wheel_script(slot: u8, index: u8, version: u8) -> Script {
+    let mut s = Script::unified(slot, 8);
+    observed_buttons(&mut s, 9);
+    s.expect([0, 0, 0x21, 0x50], &[index, 0, version]);
+    s
+}
+
+#[test]
+fn wheel_details_use_only_zero_parameter_getters_and_live_direction_bits() {
+    for (slot, index, direction, status, mode) in [
+        (2, 16, 1, [1, 6], WheelMode::Diverted),
+        (6, 23, 0, [0, 7], WheelMode::Native),
+    ] {
+        let mut s = wheel_script(slot, index, 0);
+        s.expect([index, 0, 0, 0], &[1, 2, 3, 4, direction, 0x0f, 0, 1]);
+        s.expect([index, 1, 0, 0], &status);
+        let result = s.run_for(WheelQuery::Details);
+        assert_eq!(result.requests(), 20);
+        assert_eq!(result.input_indices(), Some((9, Some(8), Some(index))));
+        assert_eq!(
+            result.wheel_info(),
+            Some(WheelInfo {
+                native: 258,
+                diverted: 772,
+                positive_right: direction == 1,
+                inverted: status[1] == 7,
+                mode,
+            })
+        );
+        let text = result.to_string();
+        assert!(text.contains(&format!(
+            "Wheel 2150 mode={mode:?} nativeResolution=258 divertedResolution=772"
+        )));
+        assert!(!text.contains("private"));
+    }
+}
+
+#[test]
+fn no_wheel_detail_gets_without_opt_in_verified_buttons_and_supported_version() {
+    let result = wheel_script(2, 16, 0).run_for(WheelQuery::Index);
+    assert!(result.wheel_info().is_none());
+    assert_eq!(result.requests(), 18);
+    assert!(!result.to_string().contains("Wheel 2150 mode="));
+    let mut changed = Script::unified(2, 8);
+    observed_buttons(&mut changed, 9);
+    changed.steps.back_mut().unwrap().1[2] = 0;
+    let result = changed.run_for(WheelQuery::Details);
+    assert_eq!(result.requests(), 17);
+    assert!(result.wheel_info().is_none());
+    for (index, version) in [(0, 0), (9, 0), (0x40, 0), (16, 1)] {
+        let result = wheel_script(2, index, version).run_for(WheelQuery::Details);
+        assert_eq!(result.stop, Some(Stop::BadFeature));
+        assert!(result.input_indices().is_none());
+        assert!(result.wheel_info().is_none());
+    }
+}
+
+#[test]
+fn bad_wheel_info_stops_before_status_query() {
+    for info in [[0, 0, 1, 2], [0, 24, 0, 0]] {
+        let mut s = wheel_script(2, 16, 0);
+        s.expect([16, 0, 0, 0], &info);
+        let result = s.run_for(WheelQuery::Details);
+        assert_eq!(result.stop, Some(Stop::BadWheel));
+        assert!(result.wheel_info().is_none());
+    }
+    let mut short = wheel_script(2, 16, 0);
+    short.expect([16, 0, 0, 0], &[0, 24, 2]);
+    short.last = |r| Ok(Packet::Short([0x10, r[1], r[2], r[3], r[4], r[5], r[6]]));
+    let result = short.run_for(WheelQuery::Details);
+    assert_eq!(result.stop, Some(Stop::BadWheel));
+    assert_eq!(result.requests(), 19);
+}
+
+#[test]
+fn invalid_mode_stale_status_and_transport_failure_do_not_publish_wheel_info() {
+    let status = |mode| {
+        let mut s = wheel_script(2, 16, 0);
+        s.expect([16, 0, 0, 0], &[0, 24, 1, 2, 1]);
+        s.expect([16, 1, 0, 0], &[mode, 1]);
+        s
+    };
+    for mode in [2, 0x81, 0xff] {
+        let result = status(mode).run_for(WheelQuery::Details);
+        assert_eq!(result.stop, Some(Stop::BadWheel));
+        assert!(result.wheel_info().is_none());
+        assert!(!result.to_string().contains("Wheel 2150 mode="));
+    }
+    let mut stale = status(1);
+    stale.last = |mut r| {
+        r[3] = 0;
+        Ok(Packet::Long(r))
+    };
+    let result = stale.run_for(WheelQuery::Details);
+    assert_eq!(result.stop, Some(Stop::Unexpected));
+    assert!(result.wheel_info().is_none());
+    let mut failed = status(1);
+    failed.last = |_| Err("timeout");
+    let (report, error) =
+        inspect(&mut failed, &table(2, EMPTY), NONCE, WheelQuery::Details).unwrap_err();
+    assert_eq!(error, "timeout");
+    assert_eq!(report.stop, Some(Stop::Transport));
+    assert!(report.wheel_info().is_none());
+    assert!(failed.steps.is_empty());
 }

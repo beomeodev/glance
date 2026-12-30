@@ -1,6 +1,7 @@
 //! A single client area receives ordinary Windows mouse messages. No child
 //! controls, global hooks, capture or raw device input. The caller owns time.
 use crate::mx_input::{Native, SECONDS};
+use crate::mx_wheel::{self, View};
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use windows_sys::{
@@ -38,10 +39,18 @@ struct Display {
     sides: usize,
     ready: bool,
     navigation: bool,
+    wheel: Option<View>,
 }
 
 impl Display {
-    fn new(n: Native, seconds: u64, sides: usize) -> Self {
+    fn new(n: Native, seconds: u64, sides: usize, wheel: Option<View>) -> Self {
+        // In the wheel guide the host owns the selected source and offset.
+        // Do not treat background activity as a second source of motion.
+        let n = if wheel.is_some() {
+            Native::default()
+        } else {
+            n
+        };
         Self {
             seconds,
             horizontal: n.horizontal.map(|v| v > 0),
@@ -50,6 +59,7 @@ impl Display {
             sides,
             ready: n.ready() && sides == 2,
             navigation: n.navigation > 0,
+            wheel,
         }
     }
 }
@@ -58,7 +68,7 @@ impl Display {
 // reference into the UI state is held during a reentrant Win32 call.
 thread_local! {
     static INPUT: Cell<Native> = Cell::new(Native::default());
-    static DISPLAY: Cell<Display> = Cell::new(Display::new(Native::default(), SECONDS, 0));
+    static DISPLAY: Cell<Display> = Cell::new(Display::new(Native::default(), SECONDS, 0, None));
     static PAINT_FAILED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -131,7 +141,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
-        if dc.is_null() || !draw(dc, DISPLAY.get()) {
+        if dc.is_null() || !paint(dc, DISPLAY.get()) {
             PAINT_FAILED.set(true);
         }
         EndPaint(hwnd, &ps);
@@ -147,6 +157,22 @@ pub(super) struct InputGuide {
 
 impl InputGuide {
     pub(super) fn open() -> Result<Self, u32> {
+        Self::create(None)
+    }
+
+    pub(super) fn open_wheel(view: View) -> Result<Self, u32> {
+        Self::create(Some(view))
+    }
+
+    fn create(wheel: Option<View>) -> Result<Self, u32> {
+        let (seconds, title) = if wheel.is_some() {
+            (
+                mx_wheel::SECONDS,
+                w!("Glance  ·  MX Master 3S 가로 휠 시험"),
+            )
+        } else {
+            (SECONDS, w!("Glance  ·  MX Master 3S 기본 입력 시험"))
+        };
         // SAFETY: static callback and names. Creation, pumping and teardown
         // stay on this thread. No pointers are stored in the window.
         unsafe {
@@ -166,7 +192,7 @@ impl InputGuide {
                 registered: false,
             };
             INPUT.set(Native::default());
-            DISPLAY.set(Display::new(INPUT.get(), SECONDS, 0));
+            DISPLAY.set(Display::new(INPUT.get(), seconds, 0, wheel));
             PAINT_FAILED.set(false);
             let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
@@ -190,7 +216,7 @@ impl InputGuide {
             guide.hwnd = CreateWindowExW(
                 WS_EX_TOPMOST,
                 guide.class.lpszClassName,
-                w!("Glance  ·  MX Master 3S 기본 입력 시험"),
+                title,
                 style,
                 area.left + (area.right - area.left - w) / 2,
                 area.top + (area.bottom - area.top - h) / 2,
@@ -210,7 +236,7 @@ impl InputGuide {
             ShowWindow(guide.hwnd, SW_SHOW);
             SetForegroundWindow(guide.hwnd);
             UpdateWindow(guide.hwnd);
-            if guide.update(SECONDS, 0)?.stopped {
+            if guide.pump(seconds, 0, wheel)?.stopped {
                 return Err(ERROR_NOT_READY);
             }
             Ok(guide)
@@ -232,6 +258,19 @@ impl InputGuide {
     }
 
     pub(super) fn update(&self, remaining_secs: u64, side_clicks: usize) -> Result<Native, u32> {
+        self.pump(remaining_secs, side_clicks, None)
+    }
+
+    pub(super) fn update_wheel(&self, remaining_secs: u64, view: View) -> Result<Native, u32> {
+        self.pump(remaining_secs, 0, Some(view))
+    }
+
+    fn pump(
+        &self,
+        remaining_secs: u64,
+        side_clicks: usize,
+        wheel: Option<View>,
+    ) -> Result<Native, u32> {
         // SAFETY: pump this thread's own guide. A sustained backlog must
         // neither hold up the deadline nor hide navigation or cancellation.
         unsafe {
@@ -253,7 +292,7 @@ impl InputGuide {
                 stop();
             }
             let native = INPUT.get();
-            let display = Display::new(native, remaining_secs, side_clicks);
+            let display = Display::new(native, remaining_secs, side_clicks, wheel);
             if !native.stopped
                 && DISPLAY.replace(display) != display
                 && (InvalidateRect(self.hwnd, null(), 0) == 0 || UpdateWindow(self.hwnd) == 0)
@@ -281,6 +320,114 @@ impl Drop for InputGuide {
             UnregisterClassW(self.class.lpszClassName, self.class.hInstance);
         }
     }
+}
+
+unsafe fn paint(dc: HDC, display: Display) -> bool {
+    // SAFETY: buffer the moving strip so the user never sees an erased
+    // frame. The bitmap is deselected before disposal, even on draw failure.
+    unsafe {
+        if display.wheel.is_none() {
+            return draw(dc, display);
+        }
+        let buffer = CreateCompatibleDC(dc);
+        if buffer.is_null() {
+            return false;
+        }
+        let bitmap = CreateCompatibleBitmap(dc, WIDTH, HEIGHT);
+        if bitmap.is_null() {
+            DeleteDC(buffer);
+            return false;
+        }
+        let old = SelectObject(buffer, bitmap);
+        let ok = !old.is_null()
+            && draw(buffer, display)
+            && BitBlt(dc, 0, 0, WIDTH, HEIGHT, buffer, 0, 0, SRCCOPY) != 0;
+        if !old.is_null() {
+            SelectObject(buffer, old);
+        }
+        DeleteDC(buffer);
+        DeleteObject(bitmap);
+        ok
+    }
+}
+
+fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+const CELL: i32 = 80;
+
+// Keep a column's absolute number stable as it moves past the center tick.
+// Positive scroll offsets expose columns to the right by moving content left.
+fn columns(offset: i32) -> impl Iterator<Item = (i32, i32)> {
+    let nearest = (offset + CELL / 2).div_euclid(CELL);
+    (nearest - 4..=nearest + 4)
+        .map(move |i| (100 + i, WIDTH / 2 + i * CELL - offset))
+        .filter(|&(_, center)| center + 38 > 24 && center - 38 < WIDTH - 24)
+}
+
+fn draw_wheel(
+    view: View,
+    seconds: u64,
+    fill: impl Fn(RECT, u32) -> bool,
+    text: impl Fn(RECT, &str, u32, u32) -> bool,
+) -> bool {
+    let title = if view.left && view.right {
+        "양방향 입력 확인 중입니다. 손을 떼세요."
+    } else {
+        "엄지 가로 휠을 양방향으로 천천히 돌리세요"
+    };
+    let source = if view.diverted {
+        "HID++ 변환  ·  안내창 전용"
+    } else {
+        "Windows 기본 입력"
+    };
+    let mut ok = fill(rect(0, 0, WIDTH, HEIGHT), 0xffffff)
+        && fill(rect(0, 0, WIDTH, 54), 0x423023)
+        && text(rect(24, 0, 476, 54), title, 0xffffff, DT_LEFT)
+        && text(
+            rect(476, 0, 616, 54),
+            &format!("{seconds}초 남음"),
+            0xffe3ae,
+            DT_RIGHT,
+        )
+        && text(
+            rect(24, 56, 616, 100),
+            "포인터를 창 가운데 두세요. 버튼은 누르지 마세요.",
+            0x544030,
+            DT_LEFT,
+        );
+    for (number, center) in columns(view.offset) {
+        let active = (-CELL / 2..CELL / 2).contains(&(WIDTH / 2 - center));
+        let cell = rect(center - 38, 120, center + 38, 182);
+        ok &= fill(cell, if active { 0x9b5622 } else { 0xfaf5f0 })
+            && text(
+                cell,
+                &number.to_string(),
+                if active { 0xffffff } else { 0x674f3b },
+                DT_CENTER,
+            );
+    }
+    // Mask the partially visible columns at the edges and leave the tick fixed.
+    ok &= fill(rect(0, 120, 24, 182), 0xffffff)
+        && fill(rect(616, 120, WIDTH, 182), 0xffffff)
+        && fill(rect(318, 103, 322, 117), 0x9b5622)
+        && fill(rect(318, 185, 322, 199), 0x9b5622);
+    for (x, label, seen) in [(24, "←  왼쪽", view.left), (324, "오른쪽  →", view.right)] {
+        let r = rect(x, 218, x + 292, 264);
+        ok &= if seen {
+            fill(r, 0xe5f5db) && text(r, &format!("{label}  확인"), 0x435706, DT_CENTER)
+        } else {
+            fill(r, 0xfaf5f0) && text(r, label, 0x674f3b, DT_CENTER)
+        };
+    }
+    ok && text(rect(24, 276, 500, HEIGHT), source, 0x674f3b, DT_LEFT)
+        && text(rect(505, 276, 616, HEIGHT), "Esc 중단", 0x674f3b, DT_RIGHT)
 }
 
 unsafe fn draw(dc: HDC, d: Display) -> bool {
@@ -324,12 +471,12 @@ unsafe fn draw(dc: HDC, d: Display) -> bool {
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | align,
             ) != 0
         };
-        let rect = |left, top, right, bottom| RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
+        if let Some(view) = d.wheel {
+            let ok = !old.is_null() && draw_wheel(view, d.seconds, fill, text);
+            SelectObject(dc, old);
+            DeleteObject(font);
+            return ok;
+        }
         let title = if d.navigation {
             "뒤로·앞으로 이동 신호 감지"
         } else if d.ready {
@@ -415,6 +562,19 @@ unsafe fn draw(dc: HDC, d: Display) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_strip_moves_left_with_positive_scroll_and_has_one_center_column() {
+        for offset in -4096..=4096 {
+            let cells: Vec<_> = columns(offset).collect();
+            let mut centered = 0;
+            for (number, x) in cells {
+                assert_eq!(x + offset, WIDTH / 2 + (number - 100) * CELL);
+                centered += usize::from((-CELL / 2..CELL / 2).contains(&(WIDTH / 2 - x)));
+            }
+            assert_eq!(centered, 1);
+        }
+    }
 
     #[test]
     fn wheel_sign_and_button_pairs_are_independent_of_modifiers() {

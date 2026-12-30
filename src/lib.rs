@@ -33,6 +33,8 @@ mod mx_repeat;
 mod mx_reports;
 #[cfg(any(windows, test))]
 mod mx_signals;
+#[cfg(any(windows, test))]
+mod mx_wheel;
 pub mod output;
 pub mod probe;
 pub mod properties;

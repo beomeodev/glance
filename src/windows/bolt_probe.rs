@@ -12,6 +12,7 @@ use crate::{
     mx_input, mx_probe,
     mx_reports::Reports,
     mx_signals::Capture,
+    mx_wheel,
 };
 use std::collections::BTreeMap;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -56,6 +57,7 @@ pub struct BoltReport {
     actions: Option<crate::mx_actions::Trial>,
     repeat: Option<crate::mx_repeat::Trial>,
     input: Option<mx_input::Trial>,
+    wheel: Option<mx_wheel::Trial>,
 }
 
 impl BoltReport {
@@ -73,6 +75,10 @@ impl BoltReport {
 
     pub fn input_passed(&self) -> Option<bool> {
         self.input.as_ref().map(mx_input::Trial::passed)
+    }
+
+    pub fn wheel_passed(&self) -> Option<bool> {
+        self.wheel.as_ref().map(mx_wheel::Trial::passed)
     }
 
     pub fn requests(&self) -> usize {
@@ -97,6 +103,9 @@ impl std::fmt::Display for BoltReport {
         }
         if let Some(input) = &self.input {
             write!(f, "\n{input}")?;
+        }
+        if let Some(wheel) = &self.wheel {
+            write!(f, "\n{wheel}")?;
         }
         Ok(())
     }
@@ -238,7 +247,12 @@ impl BoltSnapshot {
         }
         let live = matches!(
             trial,
-            Trial::Mouse | Trial::Buttons | Trial::Actions | Trial::Repeat | Trial::Input
+            Trial::Mouse
+                | Trial::Buttons
+                | Trial::Actions
+                | Trial::Repeat
+                | Trial::Input
+                | Trial::Wheel
         );
         self.pair()?;
         BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
@@ -251,6 +265,7 @@ impl BoltSnapshot {
             Trial::Actions => confirm::confirm_mouse_actions(),
             Trial::Repeat => confirm::confirm_mouse_repeat(),
             Trial::Input => confirm::confirm_mouse_input(),
+            Trial::Wheel => confirm::confirm_mouse_wheel(),
             Trial::Metadata => false,
         };
         if !confirmed {
@@ -281,7 +296,14 @@ impl BoltSnapshot {
                     deadline,
                 };
                 let result = receiver
-                    .run(live, matches!(trial, Trial::Repeat | Trial::Input))
+                    .run(
+                        live,
+                        match trial {
+                            Trial::Wheel => mx_probe::WheelQuery::Details,
+                            Trial::Repeat | Trial::Input => mx_probe::WheelQuery::Index,
+                            _ => mx_probe::WheelQuery::None,
+                        },
+                    )
                     .map(|report| (report, receiver));
                 let _ = tx.send(result);
             })
@@ -307,6 +329,14 @@ impl BoltSnapshot {
                 Trial::Actions if let Some(index) = mouse.action_index() => {
                     super::mouse_actions::run(&receiver.long, slot, index, &mut report.actions)
                 }
+                Trial::Wheel
+                    if let Some((buttons, battery, Some(wheel))) = mouse.input_indices()
+                        && let Some(info) = mouse.wheel_info() =>
+                {
+                    let reports = Reports::new(slot, buttons, battery, Some(wheel));
+                    let wheel = report.wheel.insert(mx_wheel::Trial::new(reports, info));
+                    observe_wheel(&receiver.long, wheel)
+                }
                 Trial::Repeat | Trial::Input
                     if let Some((buttons, battery, wheel)) = mouse.input_indices() =>
                 {
@@ -326,6 +356,59 @@ impl BoltSnapshot {
         }
         Ok(report)
     }
+}
+
+fn observe_wheel(handle: &OwnedHandle, trial: &mut mx_wheel::Trial) -> Result<(), BoltError> {
+    check_controller()?;
+    if console::interrupted() {
+        return Err(BoltError::Cancelled);
+    }
+    let mut shown = trial.view();
+    let guide = super::input_guide::InputGuide::open_wheel(shown).map_err(BoltError::Guide)?;
+    let start = Instant::now();
+    let mut next_paint = start;
+    let mut error = None;
+    let result = events::watch_scheduled::<20>(
+        handle,
+        start,
+        Duration::from_secs(mx_wheel::SECONDS),
+        |_| false,
+        |packet, current| {
+            let remaining = mx_wheel::SECONDS.saturating_sub(start.elapsed().as_secs());
+            // Coalesce a burst of rotations, but keep draining the guide
+            // messages for each report to catch cancellation and native input.
+            if Instant::now() >= next_paint && shown != trial.view() {
+                shown = trial.view();
+                next_paint = Instant::now() + Duration::from_millis(20);
+            }
+            let native = match guide.update_wheel(remaining, shown) {
+                Ok(native) => native,
+                Err(code) => {
+                    error = Some(code);
+                    return None;
+                }
+            };
+            trial.displayed(shown);
+            let inside = guide.pointer_inside();
+            let elapsed = start.elapsed().as_millis() as u64;
+            if !trial.advance(elapsed, packet, native, inside, current()) {
+                return None;
+            }
+            let now = Instant::now();
+            Some(if shown != trial.view() {
+                next_paint.max(now)
+            } else {
+                now + Duration::from_millis(40)
+            })
+        },
+    );
+    drop(guide);
+    if let Some(code) = error {
+        return Err(BoltError::Guide(code));
+    }
+    result.map_err(BoltError::Capture)?;
+    trial.timeout();
+    check_controller()
 }
 
 fn observe_input(handle: &OwnedHandle, trial: &mut mx_input::Trial) -> Result<(), BoltError> {
@@ -399,7 +482,7 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn run(&mut self, live: bool, with_wheel: bool) -> Result<BoltReport, BoltError> {
+    fn run(&mut self, live: bool, wheel: mx_probe::WheelQuery) -> Result<BoltReport, BoltError> {
         let pairing = bolt::scan(self).map_err(|(pairing, error)| {
             BoltError::Partial(
                 Box::new(BoltReport {
@@ -409,6 +492,7 @@ impl Receiver {
                     actions: None,
                     repeat: None,
                     input: None,
+                    wheel: None,
                 }),
                 Box::new(error),
             )
@@ -420,6 +504,7 @@ impl Receiver {
             actions: None,
             repeat: None,
             input: None,
+            wheel: None,
         };
         if live {
             // A per-trial nonzero echo marker to reject stale ping replies.
@@ -429,7 +514,7 @@ impl Receiver {
                 .subsec_nanos()
                 % 255
                 + 1) as u8;
-            match mx_probe::inspect(self, &report.pairing, marker, with_wheel) {
+            match mx_probe::inspect(self, &report.pairing, marker, wheel) {
                 Ok(mouse) => report.mouse = mouse,
                 Err((partial, error)) => {
                     report.mouse = Some(partial);

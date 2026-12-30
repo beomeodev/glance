@@ -14,9 +14,31 @@ const TARGETS: [u16; 3] = [0x0053, 0x0056, 0x00c3];
 const MAX_CONTROLS: usize = 12;
 // Ping, two possible battery lookups, capabilities, status, controls lookup,
 // count, per-control descriptors and at most three current reporting flags.
-// The additional wheel lookup requires exactly eight controls, so the
-// worst-case twelve-control budget is unchanged.
+// The wheel lookup and up to two wheel GETs require exactly eight controls,
+// so the worst-case twelve-control budget is unchanged.
 pub(crate) const MAX_REQUESTS: usize = 7 + MAX_CONTROLS + TARGETS.len();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WheelQuery {
+    None,
+    Index,
+    Details,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WheelMode {
+    Native,
+    Diverted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WheelInfo {
+    pub(crate) native: u16,
+    pub(crate) diverted: u16,
+    pub(crate) positive_right: bool,
+    pub(crate) inverted: bool,
+    pub(crate) mode: WheelMode,
+}
 
 pub(crate) enum Packet {
     Short([u8; 7]),
@@ -74,6 +96,8 @@ enum Read {
     Count(u8),
     Info(u8, u8),
     Reporting(u8, u16),
+    WheelInfo(u8),
+    WheelStatus(u8),
 }
 
 impl Read {
@@ -91,6 +115,8 @@ impl Read {
             Self::Count(index) => (index, 0, 0),
             Self::Info(index, ordinal) => (index, 1, u16::from(ordinal) << 8),
             Self::Reporting(index, cid) => (index, 2, cid),
+            Self::WheelInfo(index) => (index, 0, 0),
+            Self::WheelStatus(index) => (index, 1, 0),
         };
         let mut bytes = [0u8; 20];
         bytes[..4].copy_from_slice(&[0x11, slot, index, function << 4 | id]);
@@ -121,6 +147,7 @@ enum Stop {
     BadFeature,
     BadCount,
     BadControl,
+    BadWheel,
     Transport,
     Limit,
 }
@@ -134,6 +161,7 @@ pub struct Summary {
     battery: Option<Battery>,
     count: Option<u8>,
     buttons: [Button; 3],
+    wheel: Option<WheelInfo>,
     stop: Option<Stop>,
 }
 
@@ -202,6 +230,13 @@ impl Summary {
         ))
     }
 
+    pub(crate) fn wheel_info(&self) -> Option<WheelInfo> {
+        let (_, _, Some(_)) = self.input_indices()? else {
+            return None;
+        };
+        self.wheel
+    }
+
     pub fn complete(&self) -> bool {
         self.stop.is_none()
             && self.protocol.is_some()
@@ -223,6 +258,13 @@ impl fmt::Display for Summary {
                 f,
                 "\n  Feature {:04X} index={} version={}",
                 feature.id, feature.index, feature.version
+            )?;
+        }
+        if let Some(wheel) = self.wheel_info() {
+            write!(
+                f,
+                "\nWheel 2150 mode={:?} nativeResolution={} divertedResolution={} positiveRight={} inverted={}",
+                wheel.mode, wheel.native, wheel.diverted, wheel.positive_right, wheel.inverted
             )?;
         }
         if let Some(battery) = &self.battery {
@@ -254,7 +296,7 @@ impl fmt::Display for Summary {
 struct Probe<'a, T: Transport> {
     io: &'a mut T,
     slot: u8,
-    with_wheel: bool,
+    wheel_query: WheelQuery,
     result: Summary,
     transport_error: Option<T::Error>,
 }
@@ -287,7 +329,11 @@ impl<T: Transport> Probe<'_, T> {
         let data = &reply.bytes()[4..];
         let index = data[0];
         // Keep receiver notifications out of the button input namespace.
-        let limit = if self.with_wheel { 0x40 } else { 0x80 };
+        let limit = if self.wheel_query == WheelQuery::None {
+            0x80
+        } else {
+            0x40
+        };
         if index >= limit
             || (index != 0 && data[1] & 0xc0 != 0)
             || (index != 0
@@ -307,6 +353,33 @@ impl<T: Transport> Probe<'_, T> {
         };
         self.result.features[position] = Some(feature);
         Ok((index != 0).then_some(feature))
+    }
+
+    fn wheel_details(&mut self, index: u8) -> Result<WheelInfo, Stop> {
+        // 2150 v0 info requires the long reply. Both resolutions are counts
+        // per revolution. Never guess a ratio when either one is missing.
+        let Packet::Long(info) = self.read("wheel info", Read::WheelInfo(index))? else {
+            return Err(Stop::BadWheel);
+        };
+        let native = u16::from_be_bytes([info[4], info[5]]);
+        let diverted = u16::from_be_bytes([info[6], info[7]]);
+        if native == 0 || diverted == 0 {
+            return Err(Stop::BadWheel);
+        }
+        let status = self.read("wheel status", Read::WheelStatus(index))?;
+        let mode = match status.bytes()[4] {
+            0 => WheelMode::Native,
+            1 => WheelMode::Diverted,
+            _ => return Err(Stop::BadWheel),
+        };
+        Ok(WheelInfo {
+            native,
+            diverted,
+            positive_right: info[8] & 1 != 0,
+            // Current touch and proximity flags are independent of inversion.
+            inverted: status.bytes()[5] & 1 != 0,
+            mode,
+        })
     }
 
     fn run(&mut self, nonce: u8) -> Result<(), Stop> {
@@ -365,8 +438,12 @@ impl<T: Transport> Probe<'_, T> {
                 u16::from_be_bytes([data[3], data[4]]),
             ));
         }
-        if self.with_wheel && self.result.action_index().is_some() {
-            self.feature(THUMB_WHEEL)?;
+        if self.wheel_query != WheelQuery::None && self.result.action_index().is_some() {
+            let wheel = self.feature(THUMB_WHEEL)?;
+            if self.wheel_query == WheelQuery::Details {
+                let wheel = wheel.filter(|f| f.version == 0).ok_or(Stop::BadFeature)?;
+                self.result.wheel = Some(self.wheel_details(wheel.index)?);
+            }
         }
         Ok(())
     }
@@ -377,7 +454,7 @@ pub(crate) fn inspect<T: Transport>(
     io: &mut T,
     table: &bolt::Summary,
     nonce: u8,
-    with_wheel: bool,
+    wheel_query: WheelQuery,
 ) -> Result<Option<Summary>, (Summary, T::Error)> {
     let Some(slot) = table.observed_slot() else {
         return Ok(None);
@@ -385,7 +462,7 @@ pub(crate) fn inspect<T: Transport>(
     let mut probe = Probe {
         io,
         slot,
-        with_wheel,
+        wheel_query,
         result: Summary::default(),
         transport_error: None,
     };
