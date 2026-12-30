@@ -113,3 +113,13 @@ ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmo
 ## 11. 가로 휠과 기본 입력의 확인 범위
 
 `012d761` 실기에서 측면 버튼을 길게 누르는 동안 2150 알림 3건을 관찰했다. 의도한 회전과 Windows 가로 스크롤 전달 여부는 이 숫자로 알 수 없다. [기본 입력 시험](P4-MX-INPUT.md)은 두 휠의 양방향 Windows 메시지와 일반 클릭을 확인한다. 측면 버튼은 같은 Bolt 핸들에서 눌림과 해제를 확인하며, 안내창에 도착한 탐색 메시지는 따로 집계한다. 창 밖의 동작과 각 일반 메시지의 발신 장치는 별도 검증 대상이다.
+
+## 12. 가로 휠 보고 모드와 회전량
+
+`9ea909f`에서 2150 알림 388건과 Windows 가로 메시지 0건을 확인했다. 알림에는 회전량이 0인 상태 갱신도 있을 수 있다. [가로 휠 시험](P4-MX-WHEEL.md)은 2150 v0 함수 0과 1로 가로 휠 정보와 상태를 읽고 설정 함수 2는 보내지 않는다.
+
+- [OpenLogi의 2150 형식](https://openlogi.org/hidpp/features/x2150-thumbwheel#wire-format)과 [logiops의 GET 해석](https://github.com/PixlOne/logiops/blob/d3a6685e67415657dba2183685abcdbefaf6e7be/src/logid/backend/hidpp20/features/ThumbWheel.cpp#L25-L50)을 대조했다. 두 해상도는 빅엔디언 16비트다. 장치의 모드가 0이면 Windows 기본 입력만, 1이면 HID++ 회전량만 안내창에 적용한다. 모드가 불명확하거나 두 종류가 섞이면 중단한다.
+- [logiops의 방향 처리](https://github.com/PixlOne/logiops/blob/d3a6685e67415657dba2183685abcdbefaf6e7be/src/logid/features/ThumbWheel.cpp#L166-L189)를 참고했다. 알림에서 부호가 있는 16비트 회전량을 읽고 활성 회전의 기본 양수 방향만 한 번 적용한다. 반전 플래그는 표시만 한다. 실제로 장치가 반전을 적용하는지는 실기로 확인한다. GPL-3.0-or-later 소스나 의존성은 가져오지 않았다.
+- [Windows 가로 휠 단위](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousehwheel)에 맞춰 오른쪽을 양수로 두며 한 칸은 120이다. HID++에서는 회전량에 기본 해상도와 120을 곱하고 전용 해상도로 나눈다. 나머지는 다음 보고에 반영한다. 안내창 렌더링에만 한 칸당 48픽셀을 적용한다. 시스템 설정이나 상주 앱의 감도를 결정하는 값은 아니다.
+
+전역 훅, 입력 합성, 다른 창으로의 전달은 없다. 안내창 결과가 좋아도 실제 외부 앱의 중복 방지와 스크롤 지원까지 통과한 것으로 기록하지 않는다.
