@@ -252,3 +252,13 @@ fn early_hardware_reversion_and_failed_frames_cannot_pass() {
         }
     }
 }
+
+#[test]
+fn ab8162d_native_for_all_72_observations_does_not_pass() {
+    let stuck = exercise(|ms| Some(((ms / 6000) as u8, Mode(OpenNative))));
+    assert!(!stuck.passed());
+    assert_eq!(stuck.expected_attempts(), 13);
+    assert_eq!(stuck.samples, [24; 3]);
+    assert_eq!(stuck.settled, [OpenNative; 3]);
+    assert_eq!(stuck.frames[..stuck.sent], [Language::Korean]);
+}
