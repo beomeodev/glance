@@ -1,8 +1,8 @@
 {
-  "build": "161a654",
-  "archive": "Glance-P4MXScroll-win-x64-161a654.zip",
-  "sha256": "c77e17172fe3e534d834a149eb81676cf8a504f45bc967442289be0bbcc9b44b",
-  "exe": "6664be2556f6e288a2947b20b6b75785936484b3000cc3fa512ecf5a816abad5",
+  "build": "186a503",
+  "archive": "Glance-P4MXBatch-win-x64-186a503.zip",
+  "sha256": "d0958cc0bda9a3ea3991b812fec2b7089a612d77a14b706b513a2eba561fd8d1",
+  "exe": "81b82ae2fc0925902c09f8575f1c8277273ae700eb4ab0918f8d5d42b3743158",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "mx-scroll-test"
+  "test": "mx-batch-test"
 }
