@@ -164,3 +164,12 @@ GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/
 - 토글 복귀와 감광 경계부터 현재 입력 시각을 비교한다. 감광·소등 중에는 약 100ms마다 확인한다. 시험 한도는 35초이고 4초와 7초는 시험에서만 적용한다. 마우스를 움직여도 입력 종류나 기기까지 식별할 수는 없다.
 - 별도 작업 스레드가 처음 연 PDH 쿼리를 유지하면서 약 3초마다 CPU·RAM·GPU를 갱신한다. 읽지 않은 중간 표본은 버리고 6초 이상 지난 표본은 새 값에 반영하지 않는다. 측정 스레드를 기다리느라 키보드 복귀가 지연되지 않도록 했다. 처음 연 GPU 인스턴스만 반영하므로 장기 상주용 목록 갱신은 별도 작업이다.
 - 게이지 단계가 바뀌지 않으면 같은 사용률 프레임을 다시 만들지 않는다. 소등 중에는 최신 값만 보관하고 점멸도 멈춘다. 점등 시 현재 논리 프레임을 마지막 성공 프레임과 대조한다. 마우스 배터리는 시작 전 한 번만 읽으며, 새로운 알림이나 케이블 변화는 감시하지 않는다.
+
+## 브라우저 한영 상태 비교
+
+[브라우저 시험](P3-FOCUS.md)은 공용 실행기가 연 로컬 시험 페이지 한 곳에서 전경 앱 관측을 검증한다. 기존 가로 휠 시험과 임시 파일 잠금·세션 감시·일회성 표식 대조를 공유한다. 창 클래스와 실행 파일명, 프로세스 생존, 포커스 창 및 스레드, 한국어 배열을 대조한다. IME 상태를 조회하는 동안에도 다시 확인한다. 시험 단계 변경과 입력기 모드 전환은 별개로 기록한다.
+
+- [ImmGetDefaultIMEWnd](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetdefaultimewnd)로 포커스 창의 기본 입력기 창을 찾는다. 같은 브라우저 프로세스와 스레드에 속해야 한다. [SendMessageTimeoutW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw)의 호출별 제한 시간을 40ms로 두고 [WM_IME_CONTROL](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-control)로 열림·변환·열림 순서로 조회한다. 전송 실패와 값 0을 구분한다.
+- 두 레거시 GET 번호는 [ReactOS immdev.h](https://doxygen.reactos.org/d1/d7d/immdev_8h_source.html)의 정의와 대조했다. 번호만 확인했고 구현이나 의존성을 가져오지 않았다. Microsoft의 공개 메시지 설명은 이 두 조회의 동작을 보장하지 않는다. 응답이 0으로 고정되거나 과거 값이 남을 수 있다. 날개셋 표시와 눈으로 비교해야 한다.
+- Glance 자체 시험창에서 관측한 세 번째 아이콘 규칙은 적용하지 않는다. 다른 스레드의 언어 표시 관리자 조회도 사용하지 않는다. Microsoft는 [GetThreadLangBarItemMgr](https://learn.microsoft.com/en-us/windows/win32/api/ctfutb/nf-ctfutb-itflangbarmgr-getthreadlangbaritemmgr) 사용을 권장하지 않는다.
+- 같은 상태를 연속 두 번 확인한 뒤 바뀐 프레임만 보낸다. 약 250ms 간격이고 관측 공백이 1.5초를 넘거나 단계를 건너뛰면 중단한다. 페이지가 안내한 18초에 준비 지연 등을 고려해 대상 확인 후 관측 한도를 21초로 둔다. 프레임 전송과 모드 복귀를 분리한다. 실제 상주 앱의 지연 시간·부하·다른 포커스 지원은 미확인이다.

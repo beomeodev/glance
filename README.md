@@ -25,6 +25,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node tests/demo.test.mjs
 node tests/mx-scroll.test.mjs
+node tests/focus.test.mjs
 ~~~
 
 `mock`은 빌드에 포함된 [기본값](config.example.toml)을 읽고 합성 장치, 가상 시계와 출력 기록기로 한 번 실행한 뒤 종료한다. 실제 입력·장치·네트워크·로그인 설정에 접근하지 않는다. `enumeration sends=0`, `SSH probes=0`, `static writes=1`을 확인한다. macOS에서는 `python3 tests/zle_smoke.py`로 [격리된 셸 실험](docs/SHELL.md)도 실행할 수 있다.
@@ -50,6 +51,8 @@ cargo run --release --locked -- enumerate
 [P2 정적 조명 유지 시험](docs/P2-HOLD.md)에서 사용자의 1B7C는 G1 파란색을 75초간 유지했다. 종료 직전 조회 결과는 이미 하드웨어 모드였으며 기존 프로필과 일반 입력이 정상으로 돌아왔다. 조명을 재전송하지 않고 [모드만 세 번 더 조회한 비교 시험](docs/P2-CHECK-MODE.md)에서는 세 번 모두, 그리고 75초 뒤 정리 직전에도 소프트웨어 모드였다. G1 점등과 복귀도 정상이었다.
 
 [P3 한영 조명 시험](docs/P3-IME.md)에서 날개셋 세벌식의 영문 → 한글 → 영문 조명 전환과 하드웨어 모드 복귀를 확인했다. Glance 시험 입력칸에서 두 상태만 전환하는 경우에 한정한 결과다. RGB 채널 최댓값을 204로 높인 시험에서 밝기와 색감도 확인했다. 다른 앱의 입력 상태 감지는 미검증이다.
+
+[브라우저 한영 시험](docs/P3-FOCUS.md)은 로컬 페이지에서 전경 입력기의 영문·한글·영문 응답과 K100 조명을 대조한다. Glance 자체 입력칸에서 썼던 영문 복귀 추정은 적용하지 않는다. Windows 실기 확인 전이다.
 
 [P4 A 마우스 정보 확인](docs/P4-A.md)에서 Bluetooth 직결 후보는 없었고 Logitech `046D:C548`이 관측됐다. 사용자가 USB 수신기 연결을 확인했다. 이 번호로는 수신기에 연결된 마우스 모델까지 알 수 없다.
 
