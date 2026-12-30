@@ -13,6 +13,7 @@ mod ime_icon;
 mod io;
 mod mouse_actions;
 mod mouse_guide;
+mod mouse_repeat;
 mod mx_cache;
 mod query;
 mod tsf;

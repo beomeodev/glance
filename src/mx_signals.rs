@@ -49,6 +49,13 @@ impl Capture {
         }
     }
 
+    pub(crate) fn for_repeat(slot: u8, index: u8) -> Self {
+        Self {
+            clicks: &[0, 1],
+            ..Self::new(slot, index)
+        }
+    }
+
     pub(crate) fn held(&self) -> bool {
         self.held.is_some()
     }

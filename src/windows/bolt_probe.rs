@@ -53,6 +53,7 @@ pub struct BoltReport {
     pub mouse: Option<mx_probe::Summary>,
     signals: Option<Capture>,
     actions: Option<crate::mx_actions::Trial>,
+    repeat: Option<crate::mx_repeat::Trial>,
 }
 
 impl BoltReport {
@@ -62,6 +63,10 @@ impl BoltReport {
 
     pub fn actions_passed(&self) -> Option<bool> {
         self.actions.as_ref().map(crate::mx_actions::Trial::passed)
+    }
+
+    pub fn repeat_passed(&self) -> Option<bool> {
+        self.repeat.as_ref().map(crate::mx_repeat::Trial::passed)
     }
 
     pub fn requests(&self) -> usize {
@@ -80,6 +85,9 @@ impl std::fmt::Display for BoltReport {
         }
         if let Some(actions) = &self.actions {
             write!(f, "\n{actions}")?;
+        }
+        if let Some(repeat) = &self.repeat {
+            write!(f, "\n{repeat}")?;
         }
         Ok(())
     }
@@ -219,7 +227,10 @@ impl BoltSnapshot {
         if trial == Trial::Metadata {
             return Err(BoltError::Cancelled);
         }
-        let live = matches!(trial, Trial::Mouse | Trial::Buttons | Trial::Actions);
+        let live = matches!(
+            trial,
+            Trial::Mouse | Trial::Buttons | Trial::Actions | Trial::Repeat
+        );
         self.pair()?;
         BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
             .map_err(BoltError::Controller)?;
@@ -229,6 +240,7 @@ impl BoltSnapshot {
             Trial::Mouse => confirm::confirm_mouse_get(),
             Trial::Buttons => confirm::confirm_mouse_buttons(),
             Trial::Actions => confirm::confirm_mouse_actions(),
+            Trial::Repeat => confirm::confirm_mouse_repeat(),
             Trial::Metadata => false,
         };
         if !confirmed {
@@ -269,7 +281,7 @@ impl BoltSnapshot {
                 std::sync::mpsc::RecvTimeoutError::Disconnected => BoltError::Worker,
             })??;
         // Use the exact same two exclusive handles as the completed scan.
-        // No additional HID sends during either input trial.
+        // No additional HID sends during the input trials.
         if let Some(slot) = report.pairing.observed_slot()
             && let Some(mouse) = report.mouse.as_ref()
         {
@@ -282,6 +294,9 @@ impl BoltSnapshot {
                 }
                 Trial::Actions if let Some(index) = mouse.action_index() => {
                     super::mouse_actions::run(&receiver.long, slot, index, &mut report.actions)
+                }
+                Trial::Repeat if let Some(index) = mouse.action_index() => {
+                    super::mouse_repeat::run(&receiver.long, slot, index, &mut report.repeat)
                 }
                 _ => Ok(()),
             };
@@ -333,6 +348,7 @@ impl Receiver {
                     mouse: None,
                     signals: None,
                     actions: None,
+                    repeat: None,
                 }),
                 Box::new(error),
             )
@@ -342,6 +358,7 @@ impl Receiver {
             mouse: None,
             signals: None,
             actions: None,
+            repeat: None,
         };
         if live {
             // A per-trial nonzero echo marker to reject stale ping replies.

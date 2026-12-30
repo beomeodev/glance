@@ -10,6 +10,7 @@ pub enum Trial {
     Mouse,
     Buttons,
     Actions,
+    Repeat,
 }
 
 pub const VID: u16 = 0x046d;

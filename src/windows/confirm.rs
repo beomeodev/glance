@@ -314,3 +314,34 @@ pub(super) fn confirm_mouse_actions() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_mouse_repeat() -> bool {
+    let prompt: Vec<u16> = format!(
+        "작업을 저장하고 미디어 재생을 멈춘 뒤 Logi Options+를 종료하세요.\r\n\
+        Bolt C548 수신기 최대 6회, 마우스 최대 {}회 조회 후 버튼 설정을 확인합니다.\r\n\
+        Glance는 마우스 설정을 바꾸거나 Win+D를 보내지 않습니다.\r\n\
+        기존 버튼 동작이 실행될 수 있습니다. 시작 음량이 2 미만이면 시험을 건너뜁니다.\r\n\r\n\
+        {}초 안내창이 뜨면 다른 키나 버튼을 누르거나 음량을 따로 바꾸지 마세요.\r\n\
+        1. 뒤로(손목 쪽)를 약 1초간 누른 뒤 떼세요. 음량이 최대 6 내려갑니다(최저 0).\r\n\
+        2. ‘앞으로’ 안내가 나오면 앞으로(손끝 쪽)를 약 1초간 누른 뒤 떼세요.\r\n\
+        시작 음량까지만 올립니다. 한 번 누를 때 최대 3단계까지 조절합니다.\r\n\
+        누르는 즉시 한 번, 350ms 뒤부터 95ms 간격으로 반복합니다.\r\n\r\n\
+        중단 후 음량이 낮아진 채라면 직접 원래 값으로 맞추세요.\r\n\
+        실제 Windows 전체 음량을 조절하는 반복 시험을 시작할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+        crate::mx_repeat::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: prompt lives through the synchronous dialog. Consent applies
+    // only to the bounded repeat trial and its receiver and mouse reads.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 음량 반복 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

@@ -45,6 +45,11 @@ fn main() -> ExitCode {
         {
             bolt_scan(BoltTest::Actions)
         }
+        (Some("mx-repeat-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            bolt_scan(BoltTest::Repeat)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -75,7 +80,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -161,10 +166,12 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
     use glance::{bolt_device::Status, windows};
     let live = matches!(
         test,
-        BoltTest::Mouse | BoltTest::Buttons | BoltTest::Actions
+        BoltTest::Mouse | BoltTest::Buttons | BoltTest::Actions | BoltTest::Repeat
     );
     let prompt = test != BoltTest::Metadata;
-    if test == BoltTest::Actions {
+    if test == BoltTest::Repeat {
+        println!("P4 MX repeat | Bolt C548 | 20s | Windows volume only | no mouse remapping");
+    } else if test == BoltTest::Actions {
         println!(
             "P4 MX actions | Bolt C548 | 24s | Glance volume bar + Win+D | no mouse remapping"
         );
@@ -200,7 +207,22 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            let ok = if test == BoltTest::Actions {
+            let ok = if test == BoltTest::Repeat {
+                match summary.repeat_passed() {
+                    Some(passed) => {
+                        println!(
+                            "Check that volume stopped on release and returned to its starting level. Restore it manually if needed."
+                        );
+                        passed
+                    }
+                    None => {
+                        println!(
+                            "Repeat skipped. Requires the observed B034 button settings and starting volume of at least 2."
+                        );
+                        false
+                    }
+                }
+            } else if test == BoltTest::Actions {
                 match summary.actions_passed() {
                     Some(passed) => {
                         println!(
@@ -250,7 +272,12 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 ExitCode::from(3)
             }
         }
-        Err(error) => bolt_error(error),
+        Err(error) => {
+            if test == BoltTest::Repeat && matches!(&error, windows::BoltError::Partial(..)) {
+                println!("Check the volume. Restore the starting level manually if needed.");
+            }
+            bolt_error(error)
+        }
     }
 }
 

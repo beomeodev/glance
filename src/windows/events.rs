@@ -5,7 +5,7 @@ use crate::events::{REPORT_LEN, Summary, WINDOW_MS};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
@@ -39,9 +39,40 @@ struct Window {
     deadline: Instant,
     stop: OwnedHandle,
     submitted: AtomicBool,
+    announced: AtomicUsize,
 }
 
 impl Window {
+    fn new(deadline: Instant) -> Result<Self, Error> {
+        Ok(Self {
+            deadline,
+            stop: event()?,
+            submitted: AtomicBool::new(false),
+            announced: AtomicUsize::new(0),
+        })
+    }
+
+    fn announce<const N: usize>(&self, sender: &SyncSender<Update<N>>, update: Update<N>) -> bool {
+        // Publish before the rendezvous. The reader can be blocked sending a
+        // release while the guide is inside an endpoint lookup. Include the
+        // final status (including failure) in the same sequence.
+        self.announced.fetch_add(1, Ordering::Release);
+        sender.send(update).is_ok()
+    }
+
+    fn pending(&self, consumed: usize) -> bool {
+        self.announced.load(Ordering::Acquire) != consumed
+    }
+
+    fn check_started(&self) -> Result<(), Error> {
+        // A silent collection is valid only after a read was actually submitted.
+        if self.submitted.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(Error::NotStarted)
+        }
+    }
+
     fn stopped(&self) -> Result<bool, Error> {
         // SAFETY: borrow the stop event for a nonblocking check before I/O.
         match unsafe { WaitForSingleObject(self.stop.as_raw_handle(), 0) } {
@@ -94,11 +125,42 @@ pub(super) fn watch<const N: usize>(
     if cancelled() || console::interrupted() {
         return Err(Error::Cancelled);
     }
-    let window = Arc::new(Window {
-        deadline: start + duration,
-        stop: event()?,
-        submitted: AtomicBool::new(false),
-    });
+    with_reader(handle, start + duration, |incoming, window| {
+        collect(incoming, start, window, interval, cancelled, observe)
+    })
+}
+
+/// The first call (None) initializes the guide, with writes disabled. Then
+/// deliver an input report or a requested wakeup, whichever comes first.
+/// Return the next absolute wakeup, or None to finish. Check the supplied
+/// predicate immediately before writing, after any potentially slow lookup.
+pub(super) fn watch_scheduled<const N: usize>(
+    handle: &OwnedHandle,
+    start: Instant,
+    duration: Duration,
+    mut step: impl FnMut(Option<&[u8; N]>, &dyn Fn() -> bool) -> Option<Instant>,
+) -> Result<(), Error> {
+    if console::interrupted() {
+        return Err(Error::Cancelled);
+    }
+    let deadline = start + duration;
+    if Instant::now() >= deadline {
+        return Err(Error::NotStarted);
+    }
+    let Some(next) = step(None, &|| false) else {
+        return Ok(());
+    };
+    with_reader(handle, deadline, |incoming, window| {
+        collect_scheduled(incoming, window, next, step)
+    })
+}
+
+fn with_reader<const N: usize>(
+    handle: &OwnedHandle,
+    deadline: Instant,
+    consume: impl FnOnce(Receiver<Update<N>>, &Window) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let window = Arc::new(Window::new(deadline)?);
     let setup =
         |e: std::io::Error| Error::Setup(e.raw_os_error().map_or(ERROR_GEN_FAILURE, |n| n as u32));
     let device = handle.try_clone().map_err(setup)?;
@@ -108,10 +170,10 @@ pub(super) fn watch<const N: usize>(
     std::thread::Builder::new()
         .spawn(move || {
             let result = listen(&device, &worker, &sender);
-            let _ = sender.send(result.map(|()| None));
+            worker.announce(&sender, result.map(|()| None));
         })
         .map_err(setup)?;
-    let result = collect(incoming, start, &window, interval, cancelled, observe);
+    let result = consume(incoming, &window);
     // SAFETY: the shared event remains live even if the worker is stuck in
     // ReadFile or draining cancellation. Never join on the restoration path.
     unsafe { SetEvent(window.stop.as_raw_handle()) };
@@ -145,12 +207,58 @@ fn collect<const N: usize>(
             Err(RecvTimeoutError::Timeout) => continue,
         }
     }
-    // A silent collection is valid only after a read was actually submitted.
-    if window.submitted.load(Ordering::Acquire) {
-        Ok(())
-    } else {
-        Err(Error::NotStarted)
+    window.check_started()
+}
+
+fn collect_scheduled<const N: usize>(
+    incoming: Receiver<Update<N>>,
+    window: &Window,
+    mut next: Instant,
+    mut step: impl FnMut(Option<&[u8; N]>, &dyn Fn() -> bool) -> Option<Instant>,
+) -> Result<(), Error> {
+    let mut consumed = 0;
+    loop {
+        // A sender that already announced its result can be descheduled
+        // before send(). Block for it instead of spinning on a past timer.
+        let now = Instant::now();
+        let wake = if window.pending(consumed) {
+            now + CANCEL_INTERVAL
+        } else {
+            next
+        };
+        let update =
+            incoming.recv_timeout(wake.min(window.deadline).saturating_duration_since(now));
+        if console::interrupted() {
+            return Err(Error::Cancelled);
+        }
+        let packet = match update {
+            Ok(Err(error)) => return Err(error),
+            Err(RecvTimeoutError::Disconnected) => return Err(Error::Read(ERROR_GEN_FAILURE)),
+            Ok(Ok(None)) => break,
+            _ if Instant::now() >= window.deadline => break,
+            Ok(Ok(Some(packet))) => {
+                consumed += 1;
+                Some(packet)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if Instant::now() < next || window.pending(consumed) {
+                    continue;
+                }
+                None
+            }
+        };
+        let current = || {
+            window.submitted.load(Ordering::Acquire)
+                && !console::interrupted()
+                && Instant::now() < window.deadline
+                && !window.pending(consumed)
+        };
+        let Some(wakeup) = step(packet.as_ref(), &current) else {
+            break;
+        };
+        next = wakeup;
     }
+    window.check_started()
 }
 
 fn listen<const N: usize>(
@@ -170,7 +278,7 @@ fn listen<const N: usize>(
         let Some(packet) = read(device, window, &ready)? else {
             return Ok(());
         };
-        if Instant::now() >= window.deadline || sender.send(Ok(Some(packet))).is_err() {
+        if Instant::now() >= window.deadline || !window.announce(sender, Ok(Some(packet))) {
             return Ok(());
         }
     }
@@ -243,13 +351,90 @@ mod tests {
     };
 
     #[test]
+    fn newly_announced_release_invalidates_a_tick_even_during_a_lookup() {
+        let window = Window::new(Instant::now() + Duration::from_secs(5)).unwrap();
+        window.submitted.store(true, Ordering::Release);
+        // One test-only slot lets the callback simulate the worker publishing
+        // an update without relying on relative thread timing.
+        let (sender, incoming) = sync_channel(1);
+        let mut calls = 0;
+        collect_scheduled(incoming, &window, Instant::now(), |packet, current| {
+            calls += 1;
+            assert!(current());
+            match calls {
+                1 => {
+                    assert!(packet.is_none());
+                    assert!(window.announce(&sender, Ok(Some([0]))));
+                    assert!(!current());
+                    Some(Instant::now())
+                }
+                2 => {
+                    assert_eq!(packet, Some(&[0]));
+                    None
+                }
+                _ => unreachable!(),
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_later_error_or_end_prevents_writes_for_the_consumed_report() {
+        for fail in [false, true] {
+            let window = Window::new(Instant::now() + Duration::from_secs(5)).unwrap();
+            window.submitted.store(true, Ordering::Release);
+            let (sender, incoming) = sync_channel(2);
+            assert!(window.announce(&sender, Ok(Some([1]))));
+            let result = if fail {
+                Err(Error::ReportLimit)
+            } else {
+                Ok(None)
+            };
+            assert!(window.announce(&sender, result));
+            let mut calls = 0;
+            let result = collect_scheduled(incoming, &window, Instant::now(), |packet, current| {
+                calls += 1;
+                assert_eq!(packet, Some(&[1]));
+                assert!(!current());
+                Some(Instant::now())
+            });
+            assert_eq!(calls, 1);
+            if fail {
+                assert!(matches!(result, Err(Error::ReportLimit)));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_reader_or_expired_trial_never_dispatches_a_tick() {
+        for expired in [false, true] {
+            let start = Instant::now();
+            let deadline = if expired {
+                start
+            } else {
+                start + Duration::from_secs(5)
+            };
+            let window = Window::new(deadline).unwrap();
+            window.submitted.store(true, Ordering::Release);
+            let (sender, incoming) = sync_channel(0);
+            let sender = expired.then_some(sender);
+            let result = collect_scheduled::<1>(incoming, &window, start, |_, _| unreachable!());
+            drop(sender);
+            if expired {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(Error::Read(ERROR_GEN_FAILURE))));
+            }
+        }
+    }
+
+    #[test]
     fn no_input_is_distinct_from_stalled_setup_or_cancellation() {
         let start = Instant::now();
-        let window = Window {
-            deadline: start,
-            stop: event().unwrap(),
-            submitted: AtomicBool::new(false),
-        };
+        let window = Window::new(start).unwrap();
         let quiet = |cancel| {
             let (_sender, incoming) = sync_channel(0);
             collect::<REPORT_LEN>(
@@ -278,11 +463,7 @@ mod tests {
             .open(path)
             .unwrap();
         let handle = file.try_clone().unwrap().into();
-        let window = Window {
-            deadline: Instant::now() + Duration::from_secs(5),
-            stop: event().unwrap(),
-            submitted: AtomicBool::new(false),
-        };
+        let window = Window::new(Instant::now() + Duration::from_secs(5)).unwrap();
         let ready = event().unwrap();
         file.set_len(REPORT_LEN as u64 - 1).unwrap();
         assert!(matches!(

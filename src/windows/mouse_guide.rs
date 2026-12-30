@@ -1,5 +1,6 @@
 //! MX guide. Only the explicitly armed Win+D phase permits deactivation. The caller owns the
 //! deadline and pumps this window on the same thread as open and drop.
+use crate::mx_repeat::Stage;
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use windows_sys::{
@@ -8,7 +9,13 @@ use windows_sys::{
             ERROR_GEN_FAILURE, ERROR_NOT_READY, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
         },
         Graphics::Gdi::{COLOR_BTNFACE, CreateFontW, DeleteObject, HFONT, UpdateWindow},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
+        },
         UI::{Input::KeyboardAndMouse::VK_ESCAPE, WindowsAndMessaging::*},
     },
     w,
@@ -19,12 +26,26 @@ const STOP: usize = 1;
 const STOPPED: isize = 1;
 const SHELL_TRANSITION: isize = 2;
 
+enum Trial {
+    Buttons,
+    Actions(u8),
+    Repeat(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Clicks(u64, usize),
+    Repeat(u64, u8, Stage),
+}
+
 pub(super) struct MouseGuide {
     class: WNDCLASSW,
     hwnd: HWND,
     countdown: HWND,
     font: HFONT,
-    shown: Cell<(u64, usize)>,
+    heading_font: HFONT,
+    session_notifications: bool,
+    shown: Cell<Option<Shown>>,
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -33,6 +54,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         match msg {
             WM_CLOSE => {}
+            WM_WTSSESSION_CHANGE => {}
+            WM_ENDSESSION if wp != 0 => {}
             WM_COMMAND if wp == STOP => {}
             WM_ACTIVATE
                 if wp as u16 == WA_INACTIVE as u16
@@ -54,7 +77,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 impl MouseGuide {
     pub(super) fn open(initial: Option<u8>) -> Result<Self, u32> {
-        let actions = initial.is_some();
+        Self::create(initial.map_or(Trial::Buttons, Trial::Actions))
+    }
+
+    pub(super) fn open_repeat(initial: u8) -> Result<Self, u32> {
+        Self::create(Trial::Repeat(initial))
+    }
+
+    fn create(trial: Trial) -> Result<Self, u32> {
+        let actions = matches!(trial, Trial::Actions(_));
+        let repeat = matches!(trial, Trial::Repeat(_));
         // SAFETY: static UTF-16 literals, a process-lifetime callback and
         // thread-local ownership of all windows and the shared control font.
         unsafe {
@@ -74,7 +106,9 @@ impl MouseGuide {
                 hwnd: null_mut(),
                 countdown: null_mut(),
                 font: null_mut(),
-                shown: Cell::new((0, 0)),
+                heading_font: null_mut(),
+                session_notifications: false,
+                shown: Cell::new(None),
             };
             let instance = view.class.hInstance;
             view.hwnd = CreateWindowExW(
@@ -84,10 +118,10 @@ impl MouseGuide {
                     WS_EX_TOPMOST
                 },
                 view.class.lpszClassName,
-                if actions {
-                    w!("Glance  ·  MX Master 3S 음량과 바탕화면")
-                } else {
-                    w!("Glance  ·  MX Master 3S 버튼 신호 확인")
+                match trial {
+                    Trial::Buttons => w!("Glance  ·  MX Master 3S 버튼 신호 확인"),
+                    Trial::Actions(_) => w!("Glance  ·  MX Master 3S 음량과 바탕화면"),
+                    Trial::Repeat(_) => w!("Glance  ·  MX Master 3S 음량 버튼 길게 누르기"),
                 },
                 WS_CAPTION
                     | WS_SYSMENU
@@ -107,6 +141,13 @@ impl MouseGuide {
             );
             if view.hwnd.is_null() {
                 return Err(GetLastError());
+            }
+            if repeat {
+                // Do not start repeat input without lock/disconnect notifications.
+                if WTSRegisterSessionNotification(view.hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
+                    return Err(GetLastError());
+                }
+                view.session_notifications = true;
             }
             let child = |kind, text, x, y, width, height, id| {
                 let control = CreateWindowExW(
@@ -129,10 +170,26 @@ impl MouseGuide {
                     Ok(control)
                 }
             };
-            view.countdown = child(w!("STATIC"), w!(""), 26, 18, 570, 30, 0usize)?;
+            view.countdown = child(
+                w!("STATIC"),
+                w!(""),
+                26,
+                18,
+                580,
+                if repeat { 80 } else { 30 },
+                0usize,
+            )?;
             let label = child(
                 w!("STATIC"),
-                if actions {
+                if repeat {
+                    w!(
+                        "포인터를 창 안에 두고 위 안내에 맞춰 한 번씩만 누르세요.\r\n\
+                        ‘앞으로’ 안내가 뜰 때까지 다음 버튼을 누르지 마세요.\r\n\r\n\
+                        음량은 최대 3단계(6%p) 내려가며 0이 될 수 있습니다.\r\n\
+                        올릴 때는 시작 음량에서 멈춥니다.\r\n\
+                        숫자가 멈춰도 1초쯤 지나면 버튼을 놓으세요."
+                    )
+                } else if actions {
                     w!("포인터를 창 안에 두고 1초 간격으로 짧게 눌렀다 떼세요.\r\n\
                         화면 하단의 Glance 음량 막대와 숫자를 확인하세요.\r\n\r\n\
                         1.  뒤로  (손목 쪽)    →    음량 내리기\r\n\
@@ -150,9 +207,9 @@ impl MouseGuide {
                     Glance는 버튼 재지정, 음량 조절, Win+D를 실행하지 않습니다.")
                 },
                 26,
-                52,
+                if repeat { 104 } else { 52 },
                 580,
-                222,
+                if repeat { 168 } else { 222 },
                 0,
             )?;
             let stop = child(
@@ -164,31 +221,50 @@ impl MouseGuide {
                 40,
                 STOP,
             )?;
-            view.font = CreateFontW(
-                -18,
-                0,
-                0,
-                0,
-                500,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                0,
-                0,
-                w!("Malgun Gothic"),
-            );
+            let font = |height, weight| {
+                CreateFontW(
+                    height,
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    w!("Malgun Gothic"),
+                )
+            };
+            view.font = font(-18, 500);
             if view.font.is_null() {
                 return Err(ERROR_GEN_FAILURE);
             }
-            for control in [view.countdown, label, stop] {
+            let heading = if repeat {
+                view.heading_font = font(-26, 600);
+                if view.heading_font.is_null() {
+                    return Err(ERROR_GEN_FAILURE);
+                }
+                view.heading_font
+            } else {
+                view.font
+            };
+            SendMessageW(view.countdown, WM_SETFONT, heading as usize, 0);
+            for control in [label, stop] {
                 SendMessageW(control, WM_SETFONT, view.font as usize, 0);
             }
             ShowWindow(view.hwnd, SW_SHOW);
             SetForegroundWindow(view.hwnd);
-            if GetForegroundWindow() != view.hwnd || !view.update(0, 0, initial) {
+            if GetForegroundWindow() != view.hwnd
+                || !match trial {
+                    Trial::Buttons => view.update(0, 0, None),
+                    Trial::Actions(initial) => view.update(0, 0, Some(initial)),
+                    Trial::Repeat(initial) => view.update_repeat(0, initial, Stage::Back),
+                }
+            {
                 return Err(ERROR_NOT_READY);
             }
             UpdateWindow(view.hwnd);
@@ -249,18 +325,43 @@ impl MouseGuide {
                 SECONDS
             };
             let left = duration.saturating_sub(elapsed_ms / 1000);
-            if (left, completed) != self.shown.get() {
-                let title = match level {
-                    Some(v) => format!("음량 {v}%     ·     {completed}/4     ·     {left}초 남음"),
-                    None => format!("버튼 신호 확인     {completed}/3     ·     {left}초 남음"),
-                };
-                let text: Vec<u16> = title.encode_utf16().chain([0]).collect();
-                if SetWindowTextW(self.countdown, text.as_ptr()) == 0 {
-                    return false;
-                }
-                self.shown.set((left, completed));
-            }
+            self.set_heading(Shown::Clicks(left, completed), || match level {
+                Some(v) => format!("음량 {v}%     ·     {completed}/4     ·     {left}초 남음"),
+                None => format!("버튼 신호 확인     {completed}/3     ·     {left}초 남음"),
+            })
         }
+    }
+
+    pub(super) fn update_repeat(&self, elapsed_ms: u64, level: u8, stage: Stage) -> bool {
+        // SAFETY: only the owning guide thread can accept repeat input.
+        if !self.pump() || unsafe { GetForegroundWindow() } != self.hwnd {
+            return false;
+        }
+        let left = crate::mx_repeat::SECONDS.saturating_sub(elapsed_ms / 1000);
+        self.set_heading(Shown::Repeat(left, level, stage), || {
+            let action = match stage {
+                Stage::Back => "뒤로 버튼(손목 쪽)을 1초간 누르세요",
+                Stage::Lowering => "1초가 지나면 뒤로 버튼을 놓으세요",
+                Stage::Wait => "버튼을 모두 놓고 기다리세요",
+                Stage::Forward => "앞으로 버튼(손끝 쪽)을 1초간 누르세요",
+                Stage::Raising => "1초가 지나면 앞으로 버튼을 놓으세요",
+                Stage::Checking => "반복이 멈췄는지 확인 중입니다",
+                Stage::Done => "시험을 마쳤습니다",
+            };
+            format!("음량 {level}%     ·     {left}초 남음\r\n{action}")
+        })
+    }
+
+    fn set_heading(&self, state: Shown, title: impl FnOnce() -> String) -> bool {
+        if self.shown.get() == Some(state) {
+            return true;
+        }
+        let text: Vec<u16> = title().encode_utf16().chain([0]).collect();
+        // SAFETY: the child control and terminated text live through the call.
+        if unsafe { SetWindowTextW(self.countdown, text.as_ptr()) } == 0 {
+            return false;
+        }
+        self.shown.set(Some(state));
         true
     }
 }
@@ -269,8 +370,14 @@ impl Drop for MouseGuide {
     fn drop(&mut self) {
         // SAFETY: destroy children before their font; includes partial setup.
         unsafe {
+            if self.session_notifications {
+                WTSUnRegisterSessionNotification(self.hwnd);
+            }
             if !self.hwnd.is_null() {
                 DestroyWindow(self.hwnd);
+            }
+            if !self.heading_font.is_null() {
+                DeleteObject(self.heading_font);
             }
             if !self.font.is_null() {
                 DeleteObject(self.font);
