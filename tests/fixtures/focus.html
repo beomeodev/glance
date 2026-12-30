@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="ko" data-glance="__GLANCE_NONCE__" data-state="W0">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ePsnxhNmfp7x03ZkzNVbZYBwDGQSl1Ws5zTkvKYAgqM='; style-src 'sha256-fwxbqFwVtld/CbDhEsraY/UynBpFnQqK57SnzuaU2eU='; base-uri 'none'; form-action 'none'">
+<title>Glance · 브라우저 한영 시험</title>
+<style>
+* { box-sizing: border-box }
+body {
+  margin: auto;
+  max-width: 920px;
+  padding: clamp(16px, 6vh, 68px) clamp(16px, 4vw, 52px);
+  background: #f2f6fa;
+  color: #182d43;
+  font: 16px/1.55 system-ui, "Malgun Gothic", sans-serif;
+  letter-spacing: -.02em;
+  word-break: keep-all;
+}
+header, .brand, .guide, footer, aside, aside span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+header, footer { font-size: 14px; color: #4b6178 }
+.brand { color: #102942; font-size: 22px; font-weight: 750; letter-spacing: -.04em }
+.brand::before {
+  content: "";
+  width: 23px;
+  height: 23px;
+  border-radius: 5px 50% 50% 50%;
+  border: 6px solid #098577;
+  transform: rotate(45deg);
+  box-sizing: border-box;
+}
+main {
+  background: white;
+  border: 1px solid #d9e4ee;
+  border-radius: 24px;
+  box-shadow: 0 10px 32px #1b375709;
+  padding: clamp(18px, 4vw, 42px);
+  margin: clamp(16px, 4vh, 36px) 0 20px;
+}
+ol {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  font-size: 14px;
+  font-weight: 650;
+  color: #52667c;
+}
+li { border-top: 5px solid #e4ebf2; padding-top: 10px }
+li b { font-variant-numeric: tabular-nums; margin-right: .55em }
+[data-state="A0"] li:nth-child(1), [data-state="A2"] li:nth-child(3) {
+  border-color: #df8108; color: #994500;
+}
+[data-state="A1"] li:nth-child(2) { border-color: #2965ec; color: #1e4fb0 }
+[data-state="A3"] li { border-color: #098577 }
+.guide { margin: clamp(20px, 5vh, 50px) 0 clamp(18px, 4vh, 36px) }
+h1 { margin: 0; font-size: clamp(22px, 3.1vw, 34px); letter-spacing: -.05em; line-height: 1.32 }
+p { margin: 10px 0 0; color: #455e75; font-size: clamp(15px, 1.6vw, 18px) }
+#clock {
+  flex: none;
+  font-size: clamp(20px, 3.2vw, 38px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #067364;
+}
+textarea {
+  display: block;
+  width: 100%;
+  height: clamp(90px, 16vh, 144px);
+  resize: none;
+  border: 2px dashed #168674;
+  border-radius: 14px;
+  padding: 0 12px;
+  background: #effbf8;
+  color: #182d43;
+  font: 650 clamp(15px, 1.9vw, 21px)/1.45 system-ui, "Malgun Gothic", sans-serif;
+  text-align: center;
+  align-content: center;
+  cursor: pointer;
+}
+textarea::placeholder { color: #066556; opacity: 1 }
+textarea:focus {
+  outline: 4px solid #d2ebfa;
+  border: 2px solid #3985b4;
+  background: #f7fbff;
+  cursor: text;
+}
+textarea:focus::placeholder, textarea:disabled::placeholder { color: #425d77 }
+textarea:disabled { background: #f4f6f9; border-color: #b8c5d1; cursor: default }
+aside {
+  margin-top: clamp(18px, 3.5vh, 32px);
+  font-size: clamp(13px, 1.4vw, 16px);
+  color: #485f75;
+  flex-wrap: wrap;
+}
+aside span { gap: 8px }
+aside b { color: #233d56 }
+aside span::before { content: ""; width: .8em; height: .8em; border-radius: 50%; background: #ed8900 }
+aside span:nth-child(2)::before { background: #265ce0 }
+aside span:nth-child(3)::before { background: #8736dc }
+footer span:last-child { flex: none }
+kbd { font: inherit; border: 1px solid #b9c7d6; background: #fff; padding: 2px 7px; border-radius: 5px }
+@media (max-width: 620px) {
+  li b { display: block }
+  ol, footer, header { font-size: 13px }
+  .guide { align-items: start; flex-direction: column-reverse; gap: 6px }
+}
+@media (max-height: 630px) {
+  body { padding-block: 10px }
+  main { padding-block: 18px; margin-block: 12px }
+  .guide, aside { margin-block: 14px }
+  aside { margin-bottom: 0 }
+}
+</style>
+</head>
+<body>
+<header><span class="brand">Glance</span><span>K100　/　브라우저 한영 시험　·　18초</span></header>
+<main>
+  <ol aria-label="시험 순서">
+    <li><b>01</b>영문 유지</li>
+    <li><b>02</b>한글로 전환</li>
+    <li><b>03</b>영문으로 복귀</li>
+  </ol>
+  <div class="guide">
+    <div role="status">
+      <h1 id="heading">날개셋 표시가 영문 A인지 확인하세요</h1>
+      <p id="hint">영문으로 맞춘 뒤 아래 입력칸을 한 번 클릭하세요. 글자는 입력하지 마세요.</p>
+    </div>
+    <span id="clock" role="timer" aria-label="이번 단계 남은 시간"></span>
+  </div>
+  <textarea id="editor" lang="ko" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+    aria-label="한영 시험 입력칸" aria-describedby="hint" placeholder="여기를 클릭하면 시작해요" disabled></textarea>
+  <aside aria-label="키보드에서 비교할 조명">
+    <span><b>주황</b>영문 · A 키</span>
+    <span><b>파랑</b>한글 · A 키와 상단 3 키</span>
+    <span><b>보라</b>상태 미확인</span>
+  </aside>
+</main>
+<footer><span id="note">시험 중 입력칸에 초점을 유지하세요. 다른 곳을 클릭하면 중단돼요.</span><span><kbd>Esc</kbd> 중단</span></footer>
+<script>
+'use strict'
+const root = document.documentElement
+const nonce = root.dataset.glance
+const byId = id => document.getElementById(id)
+const editor = byId('editor')
+const limit = performance.now() + 60000
+let state = 'W0', start, timer
+
+// The title carries the scheduled prompt only. It never reports an IME reading.
+function show(next) {
+  state = root.dataset.state = next
+  document.title = 'Glance-' + nonce + '-' + next + ' 브라우저 한영 시험'
+}
+function cancel() {
+  if (state === 'X0') return
+  clearTimeout(timer)
+  show('X0')
+  editor.disabled = true
+  editor.placeholder = '중단된 시험은 다시 시작되지 않아요'
+  byId('clock').textContent = ''
+  byId('heading').textContent = '안내를 중단했어요'
+  byId('hint').textContent = 'Glance 결과 창에서 복귀 여부를 확인한 후 이 탭을 닫으세요.'
+  byId('note').textContent = '시험이 끝날 때까지 Glance 창을 열어 두세요.'
+}
+function ready() {
+  return document.visibilityState === 'visible' && document.hasFocus() && document.activeElement === editor
+}
+function tick() {
+  if (state === 'X0' || !ready()) return cancel()
+  const elapsed = performance.now() - start
+  const index = Math.floor(elapsed / 6000)
+  if (state !== 'A' + index) {
+    if (index === 0 && state === 'W0') {
+      byId('heading').textContent = '영문 A가 맞으면 기다리세요'
+      byId('hint').textContent = 'A 키는 주황색, 상단 3 키는 꺼짐입니다. 입력기 표시가 한글이면 Esc로 중단하세요.'
+      editor.placeholder = '이 입력칸을 그대로 두세요'
+    } else if ((index === 1 && state === 'A0') || (index === 2 && state === 'A1')) {
+      byId('heading').textContent = index === 1
+        ? '한/영 키를 한 번 눌러 한글로 전환하세요'
+        : '한/영 키를 한 번 눌러 영문 A로 돌아오세요'
+      byId('hint').textContent = index === 1
+        ? 'A 키와 상단 3 키가 모두 파란색으로 바뀌는지 보세요.'
+        : 'A 키가 다시 주황색으로 바뀌고 상단 3 키는 꺼지는지 보세요.'
+      editor.placeholder = '조명이 그대로여도 더 누르지 마세요'
+    } else if (index === 3 && state === 'A2') {
+      byId('heading').textContent = '전환 안내가 끝났어요'
+      byId('hint').textContent = '이 탭을 3초 더 열어 두세요. 원래 조명이 돌아오면 탭을 닫고 Glance 결과 창을 확인하세요.'
+      editor.placeholder = '복귀할 때까지 잠시 기다리세요'
+      byId('clock').textContent = ''
+      show('A3')
+      return
+    } else {
+      return cancel()
+    }
+    show('A' + index)
+  }
+  const remaining = 6000 - elapsed % 6000
+  byId('clock').textContent = Math.ceil(remaining / 1000) + '초'
+  timer = setTimeout(tick, remaining % 1000 || 1000)
+}
+
+editor.addEventListener('click', e => {
+  if (state !== 'W0' || !e.isTrusted || !ready()) return
+  start = performance.now()
+  if (start >= limit) return cancel()
+  clearTimeout(timer)
+  tick()
+})
+function lostFocus() {
+  if (state.startsWith('A')) cancel()
+}
+editor.addEventListener('blur', lostFocus)
+window.addEventListener('blur', lostFocus)
+window.addEventListener('pagehide', cancel)
+window.addEventListener('keydown', e => { if (e.code === 'Escape') cancel() })
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') cancel()
+})
+
+if (!/^[0-9a-f]{32}$/.test(nonce)) cancel()
+else {
+  show('W0')
+  editor.disabled = false
+  editor.focus({ preventScroll: true })
+  timer = setTimeout(cancel, 60000)
+}
+</script>
+</body>
+</html>

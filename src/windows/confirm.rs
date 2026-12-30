@@ -478,3 +478,25 @@ pub(super) fn confirm_live() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_focus() -> bool {
+    // SAFETY: static NUL-terminated text, explicit consent with No as default.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "iCUE를 종료하고 원래 입력과 조명이 정상인지 확인하세요.\r\n\
+                Glance-Recover.cmd가 있는 폴더와 터미널은 열어 두세요.\r\n\r\n\
+                기본 브라우저에서 로컬 안내 페이지를 엽니다. 날개셋의 영문 A로\r\n\
+                시작하고 입력칸을 한 번 클릭한 뒤 안내마다 한/영을 한 번씩 누르세요.\r\n\
+                문자를 입력할 필요가 없습니다.\r\n\r\n\
+                18초 동안 해당 브라우저의 입력기 상태를 조회합니다. 입력한 글자는\r\n\
+                읽지 않습니다. K100 1B7C 조명만 임시로 바꾸고 하드웨어 모드로\r\n\
+                복귀합니다. 중단하려면 시험 탭에서 Esc를 누르세요.\r\n\r\n\
+                지금 시작할까요?"
+            ),
+            w!("Glance · K100 브라우저 한영 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

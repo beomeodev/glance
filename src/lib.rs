@@ -12,6 +12,8 @@ pub mod diagnostics;
 #[cfg(any(windows, test))]
 mod endpoint;
 pub mod events;
+#[cfg(any(windows, test))]
+pub mod focus_trial;
 pub mod ime_trial;
 pub mod input;
 pub mod light_trial;

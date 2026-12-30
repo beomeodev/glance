@@ -42,6 +42,8 @@ pub enum ProbeError {
     Bolt(super::BoltError),
     Status(crate::status_trial::Error<io::Error>),
     Sampling,
+    Page(super::browser_page::Error),
+    Browser(super::scroll_target::Error),
 }
 
 fn checked_snapshot(held: Option<(&Endpoint, &OwnedHandle)>) -> Result<Snapshot, ProbeError> {
@@ -276,6 +278,25 @@ pub fn ime_trial() -> Result<(ime_trial::Summary, ime_trial::Trace), ProbeError>
             reason => ProbeError::Ime(reason),
         })?;
         Ok((summary, guide.trace()))
+    })
+}
+
+pub fn focus_trial() -> Result<crate::focus_trial::Summary, ProbeError> {
+    use crate::{focus_trial, light_trial::HoldGuide, status_trial};
+    if !confirm::confirm_focus() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    preflight()?;
+    let guide = super::focus_guide::Guide::open()?;
+    if guide.cancelled() {
+        return Err(ProbeError::Cancelled);
+    }
+    confirmed_trial(|io, _| {
+        focus_trial::run(io, &guide).map_err(|error| match error {
+            status_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+            reason => ProbeError::Status(reason),
+        })
     })
 }
 

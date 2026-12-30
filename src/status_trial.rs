@@ -293,4 +293,6 @@ pub(crate) fn with_display<T: mode::Transport, S>(
 }
 
 #[cfg(test)]
+pub(crate) mod mock;
+#[cfg(test)]
 mod tests;

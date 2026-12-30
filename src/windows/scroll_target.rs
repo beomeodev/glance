@@ -1,5 +1,9 @@
-//! Only the foreground browser displaying this trial's local fixture may
-//! receive a wheel step. No title, executable path, or pointer data is logged.
+//! Both trials require the foreground browser to display the local fixture.
+//! Only the scroll trial can dispatch input. No title, path or pointer data
+//! is logged.
+mod focus;
+pub(super) use focus::FocusTarget;
+
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT, WAIT_TIMEOUT},
@@ -29,6 +33,7 @@ pub enum Error {
     Browser,
     Cancelled,
     Inactive,
+    KoreanLayoutRequired,
     KeysHeld,
     PointerOutside,
     BadDelta,
@@ -148,9 +153,9 @@ impl Window {
         crate::mx_scroll::title(nonce, &prefix[..len as usize])
     }
 
-    fn ready(self) -> Result<(), Error> {
-        // SAFETY: use only local outputs, no retained coordinates. Refuse
-        // modal menus, capture, overlays, and non-client / outside points.
+    fn gui(self) -> Result<GUITHREADINFO, Error> {
+        // SAFETY: local output only. Refuse modal menus or focus outside
+        // the foreground window's own tree.
         unsafe {
             let mut ui = GUITHREADINFO {
                 cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -160,13 +165,23 @@ impl Window {
                 || ui.hwndActive != self.hwnd
                 || ui.hwndFocus.is_null()
                 || GetAncestor(ui.hwndFocus, GA_ROOT) != self.hwnd
-                || !ui.hwndCapture.is_null()
                 || ui.flags
                     & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)
                     != 0
             {
                 return Err(Error::Inactive);
             }
+            Ok(ui)
+        }
+    }
+
+    fn ready(self) -> Result<(), Error> {
+        if !self.gui()?.hwndCapture.is_null() {
+            return Err(Error::Inactive);
+        }
+        // SAFETY: use only local outputs, no retained coordinates. Refuse
+        // overlays and non-client / outside points before wheel dispatch.
+        unsafe {
             for key in [
                 VK_CONTROL,
                 VK_SHIFT,

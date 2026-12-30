@@ -95,14 +95,14 @@ impl Sample {
 /// These are completed observations, not key counts. Keep the evidence for
 /// the initial state and for changes even when two states share one color.
 #[derive(Clone, Copy, Debug, Default)]
-struct History<T> {
+pub(crate) struct History<T> {
     changes: [T; 12],
     used: usize,
     truncated: bool,
 }
 
 impl<T: PartialEq> History<T> {
-    fn push(&mut self, sample: T) {
+    pub(crate) fn push(&mut self, sample: T) {
         if self.changes[..self.used].last() == Some(&sample) {
             return;
         }

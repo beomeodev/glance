@@ -88,6 +88,9 @@ fn main() -> ExitCode {
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
+        (Some("focus-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            focus_test()
+        }
         (Some("live-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             live_test()
         }
@@ -106,7 +109,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | status-test | live-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -129,6 +132,8 @@ use windows_only as ime_test;
 use windows_only as status_test;
 #[cfg(not(windows))]
 use windows_only as live_test;
+#[cfg(not(windows))]
+use windows_only as focus_test;
 #[cfg(not(windows))]
 use windows_only as mx_batch;
 #[cfg(not(windows))]
@@ -586,6 +591,19 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
     for replies in 0..=3 {
         assert_eq!(result(replies, true, 10 + replies), ExitCode::from(3));
     }
+}
+
+#[cfg(windows)]
+fn focus_test() -> ExitCode {
+    println!("P3 focus | K100 1B7C | 18s browser IME | no text or key injection");
+    let result = glance::windows::focus_trial();
+    let code = dashboard_result(result, |s| {
+        (s.expected_attempts(), s.already_hardware, s.passed())
+    });
+    println!(
+        "Compare the IME indicator and lights. Check the original profile and close the test tab."
+    );
+    code
 }
 
 #[cfg(windows)]
