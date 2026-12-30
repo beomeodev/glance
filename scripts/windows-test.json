@@ -1,8 +1,8 @@
 {
-  "build": "ab8162d",
-  "archive": "Glance-P3Focus-win-x64-ab8162d.zip",
-  "sha256": "a0d4e6ac7355c1f4d0f3e25025bdf5fb2bbebe774a1741b64a045e663673f3e3",
-  "exe": "588fb42749949f05e715f0a5831f51dd4eec7083d2d8257231bf24f6a665c3a0",
+  "build": "f33c422",
+  "archive": "Glance-P3Tray-win-x64-f33c422.zip",
+  "sha256": "f38f7ff4605976d700e0314684317430ca8c973a911ea3849400e3704c73b8ab",
+  "exe": "53503a5660337cd5bc184d06c49183d762ee13de2f3b0fdf0d56f599e200a609",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "focus-test"
 }
