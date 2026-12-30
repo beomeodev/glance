@@ -1,6 +1,7 @@
 //! Windows 11 K100, Bolt receiver and BLE mouse diagnostics. Only explicit diagnostic commands can open a
 //! report handle. P2 A, P4 A and preflight read metadata only.
 
+mod batch_guide;
 mod bolt_probe;
 mod confirm;
 mod conflict;
@@ -22,7 +23,7 @@ mod scroll_target;
 mod tsf;
 mod volume;
 mod volume_osd;
-pub use bolt_probe::{BoltError, BoltReport, BoltSnapshot, enumerate_bolt};
+pub use bolt_probe::{BoltError, BoltReport, BoltSnapshot, enumerate_bolt, run_mx_batch};
 pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{

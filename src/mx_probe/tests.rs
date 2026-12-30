@@ -490,6 +490,83 @@ fn wheel_script(slot: u8, index: u8, version: u8) -> Script {
 }
 
 #[test]
+fn batch_rechecks_live_indices_and_keeps_changed_settings_out_of_actions() {
+    for (slot, wheel, mode) in [(2, 16, 1), (6, 23, 0)] {
+        let mut s = wheel_script(slot, wheel, 0);
+        // Temporary diversion is gone on Back. Forward maps to another CID.
+        s.steps[14].1 = vec![0, 0x53, 0, 0, 0x53, 1];
+        s.steps[15].1 = vec![0, 0x56, 1, 0, 0x50, 1];
+        s.expect([wheel, 0, 0, 0], &[0, 18, 0, 120, 0]);
+        s.expect([wheel, 1, 0, 0], &[mode, 0]);
+        let result = s.run_for(WheelQuery::Batch);
+        assert_eq!(result.requests(), 20);
+        assert!(result.passive_index().is_none());
+        assert!(result.action_index().is_none());
+        assert!(result.wheel_info().is_none());
+        let sample = result.batch_sample().unwrap();
+        assert_eq!(sample.percent, Some(97));
+        assert_eq!(
+            (sample.status, sample.external, sample.level_mask),
+            (1, Some(1), 8)
+        );
+        assert_eq!(
+            sample.buttons,
+            [
+                (0x0531, 0x0100, 0x0053),
+                (0x0531, 0x0101, 0x0050),
+                (0x0531, 0x0111, 0x00c3),
+            ]
+        );
+        assert_eq!(sample.wheel.mode == WheelMode::Diverted, mode == 1);
+        assert_eq!((sample.wheel.native, sample.wheel.diverted), (18, 120));
+        assert!(!format!("{sample:?}").contains("private"));
+    }
+}
+
+#[test]
+fn batch_rejects_incompatible_hardware_before_the_next_read() {
+    for (step, byte, value, reason) in [
+        (0, 1, 4, Stop::BadPing),
+        (1, 0, 0, Stop::BadFeature), // no legacy fallback
+        (1, 2, 4, Stop::BadFeature),
+        (4, 0, 0, Stop::BadFeature),
+        (4, 2, 4, Stop::BadFeature),
+        (5, 0, 9, Stop::BadCount),
+        (17, 2, 1, Stop::BadFeature),
+    ] {
+        let mut s = wheel_script(2, 16, 0);
+        s.steps[step].1[byte] = value;
+        s.steps.truncate(step + 1);
+        let result = s.run_for(WheelQuery::Batch);
+        assert_eq!(result.stop, Some(reason));
+        assert!(result.batch_sample().is_none());
+    }
+    for (byte, value) in [(1, 0x54), (4, 0x21)] {
+        let mut s = wheel_script(2, 16, 0);
+        s.steps[9].1[byte] = value; // missing Back or changed descriptor
+        s.steps.truncate(14);
+        let result = s.run_for(WheelQuery::Batch);
+        assert_eq!(result.stop, Some(Stop::BadControl));
+        assert!(result.batch_sample().is_none());
+    }
+}
+
+#[test]
+fn batch_needs_wheel_details_and_preserves_unknown_battery_fields() {
+    assert!(observed_mouse().batch_sample().is_none());
+    let mut s = wheel_script(2, 16, 0);
+    s.expect([16, 0, 0, 0], &[0, 18, 0, 120, 0]);
+    s.expect([16, 1, 0, 0], &[1, 0]);
+    let mut report = s.run_for(WheelQuery::Batch);
+    report.battery = battery::parse(UNIFIED, &[15, 3], &[255, 4, 7]);
+    let sample = report.batch_sample().unwrap();
+    assert_eq!((sample.percent, sample.external), (None, None));
+    assert_eq!((sample.status, sample.level_mask), (7, 4));
+    report.stop = Some(Stop::Transport);
+    assert!(report.batch_sample().is_none());
+}
+
+#[test]
 fn wheel_details_use_only_zero_parameter_getters_and_live_direction_bits() {
     for (slot, index, direction, status, mode) in [
         (2, 16, 1, [1, 6], WheelMode::Diverted),
@@ -586,4 +663,35 @@ fn invalid_mode_stale_status_and_transport_failure_do_not_publish_wheel_info() {
     assert_eq!(report.stop, Some(Stop::Transport));
     assert!(report.wheel_info().is_none());
     assert!(failed.steps.is_empty());
+}
+
+#[test]
+fn cable_cycle_uses_three_independent_bounded_scans_and_one_summary() {
+    let mut attempts = 0;
+    let (batch, result) = crate::mx_batch::Batch::collect::<()>(|step, expected| {
+        let fresh = table(2, EMPTY);
+        let slot = fresh.observed_slot().unwrap();
+        assert!(expected.is_none_or(|old| old == slot));
+        // Resolve the feature index on each new connection. The cable values
+        // are hypothetical, not a claim about a Windows device.
+        let index = 15 + step as u8;
+        let mut io = wheel_script(slot, index, 0);
+        let plugged = u8::from(step == 2);
+        io.steps[3].1 = vec![95, 8, plugged, plugged];
+        io.expect([index, 0, 0, 0], &[0, 18, 0, 120, 0]);
+        io.expect([index, 1, 0, 0], &[1, 0]);
+        let mouse = inspect(&mut io, &fresh, NONCE, WheelQuery::Batch)
+            .unwrap()
+            .unwrap();
+        assert!(io.steps.is_empty());
+        assert_eq!(mouse.requests(), BATCH_REQUESTS);
+        attempts += fresh.requests() + mouse.requests();
+        Ok(Some((slot, mouse.batch_sample().unwrap())))
+    });
+    result.unwrap();
+    assert!(batch.passed());
+    assert_eq!(attempts, 78);
+    let text = batch.to_string();
+    assert_eq!(text.lines().count(), 1);
+    assert!(!text.contains("private"));
 }

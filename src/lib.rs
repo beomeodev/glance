@@ -24,6 +24,8 @@ pub mod mx;
 #[cfg(any(windows, test))]
 mod mx_actions;
 #[cfg(any(windows, test))]
+mod mx_batch;
+#[cfg(any(windows, test))]
 mod mx_input;
 #[cfg(any(windows, test))]
 pub mod mx_probe;

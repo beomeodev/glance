@@ -9,10 +9,10 @@ pub(super) struct Battery {
     feature: u16,
     levels: u8,
     flags: u8,
-    percent: Option<u8>,
-    level_or_next: u8,
-    status: u8,
-    external: Option<u8>,
+    pub(super) percent: Option<u8>,
+    pub(super) level_or_next: u8,
+    pub(super) status: u8,
+    pub(super) external: Option<u8>,
 }
 
 impl Battery {

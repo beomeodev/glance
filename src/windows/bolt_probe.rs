@@ -9,6 +9,7 @@ use crate::{
     bolt_device::{self, Report, Role, Status},
     conflict::BoltControllers,
     devices::{Collection, Interface},
+    mx_batch::Batch,
     mx_input, mx_probe,
     mx_reports::Reports,
     mx_scroll,
@@ -34,6 +35,7 @@ use windows_sys::Win32::{
 pub enum BoltError {
     Enumeration(Stage, u32),
     Changed,
+    RequestCount,
     Controller(BoltControllers),
     Cancelled,
     OpenShort(u32),
@@ -236,6 +238,55 @@ pub(super) fn check_controller() -> Result<(), BoltError> {
         .map_err(BoltError::Controller)
 }
 
+/// Single consent covers three read-only snapshots of one receiver. Wait
+/// without holding either vendor collection, and never replay an input trial.
+pub fn run_mx_batch() -> Result<bool, BoltError> {
+    BoltControllers::before_prompt(conflict::scan_bolt, confirm::retry_bolt)
+        .map_err(BoltError::Controller)?;
+    let _guard = console::Guard::install().map_err(BoltError::Console)?;
+    let mut guide = super::batch_guide::Guide::open().map_err(BoltError::Guide)?;
+    let mut initial = None;
+    let (batch, outcome) = Batch::collect(|step, expected_slot| {
+        if !guide.ready(step).map_err(BoltError::Guide)? || console::interrupted() {
+            return Err(BoltError::Cancelled);
+        }
+        if initial.is_none() {
+            let view = enumerate_bolt()?;
+            if view.report.status != Status::Ready {
+                println!("Bolt metadata: {:?}", view.report.status);
+                return Ok(None);
+            }
+            initial = Some(view);
+        }
+        let view = initial.as_ref().ok_or(BoltError::Changed)?;
+        let before = io::report_write_attempts();
+        let (report, receiver) =
+            view.read_snapshot(true, mx_probe::WheelQuery::Batch, expected_slot)?;
+        drop(receiver);
+        let attempts = io::report_write_attempts() - before;
+        if attempts != report.requests() || attempts > 6 + mx_probe::BATCH_REQUESTS {
+            return Err(BoltError::RequestCount);
+        }
+        if console::interrupted() {
+            return Err(BoltError::Cancelled);
+        }
+        check_controller()?;
+        let reading = report.pairing.observed_slot().zip(
+            report
+                .mouse
+                .as_ref()
+                .and_then(mx_probe::Summary::batch_sample),
+        );
+        if reading.is_none() {
+            println!("Step {step} incomplete. {report}");
+        }
+        Ok(reading)
+    });
+    println!("{batch}");
+    outcome?;
+    Ok(batch.passed())
+}
+
 impl BoltSnapshot {
     pub fn report(&self) -> &Report {
         &self.report
@@ -252,6 +303,48 @@ impl BoltSnapshot {
             }
             _ => Err(BoltError::Changed),
         }
+    }
+
+    fn read_snapshot(
+        &self,
+        live: bool,
+        wheel: mx_probe::WheelQuery,
+        expected_slot: Option<u8>,
+    ) -> Result<(BoltReport, Receiver), BoltError> {
+        check_controller()?;
+        let after = enumerate_bolt()?;
+        if after.pair()? != self.pair()? {
+            return Err(BoltError::Changed);
+        }
+        let (a, b) = after.pair()?;
+        let short = exclusive(a, Role::Short, live)?;
+        let long = exclusive(b, Role::Long, live)?;
+        let held = snapshot(&[(a, &short), (b, &long)])?;
+        if held.pair()? != (a, b) {
+            return Err(BoltError::Changed);
+        }
+        // The worker owns the handles, including while draining canceled I/O.
+        // No retry, fallback or subsequent send after a timeout.
+        let deadline = Instant::now() + Duration::from_secs(if live { 10 } else { 4 });
+        let (tx, rx) = sync_channel(1);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let mut receiver = Receiver {
+                    short,
+                    long,
+                    deadline,
+                };
+                let result = receiver
+                    .run(live, wheel, expected_slot)
+                    .map(|report| (report, receiver));
+                let _ = tx.send(result);
+            })
+            .map_err(|_| BoltError::Worker)?;
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|err| match err {
+                std::sync::mpsc::RecvTimeoutError::Timeout => BoltError::Deadline,
+                std::sync::mpsc::RecvTimeoutError::Disconnected => BoltError::Worker,
+            })?
     }
 
     pub fn query(self, trial: Trial) -> Result<BoltReport, BoltError> {
@@ -287,48 +380,12 @@ impl BoltSnapshot {
             return Err(BoltError::Cancelled);
         }
         let _guard = console::Guard::install().map_err(BoltError::Console)?;
-        check_controller()?;
-        let after = enumerate_bolt()?;
-        if after.pair()? != self.pair()? {
-            return Err(BoltError::Changed);
-        }
-        let (a, b) = after.pair()?;
-        let short = exclusive(a, Role::Short, live)?;
-        let long = exclusive(b, Role::Long, live)?;
-        let held = snapshot(&[(a, &short), (b, &long)])?;
-        if held.pair()? != (a, b) {
-            return Err(BoltError::Changed);
-        }
-        // The worker owns the handles, including while draining canceled I/O.
-        // No retry, fallback or subsequent send after a timeout.
-        let deadline = Instant::now() + Duration::from_secs(if live { 10 } else { 4 });
-        let (tx, rx) = sync_channel(1);
-        std::thread::Builder::new()
-            .spawn(move || {
-                let mut receiver = Receiver {
-                    short,
-                    long,
-                    deadline,
-                };
-                let result = receiver
-                    .run(
-                        live,
-                        match trial {
-                            Trial::Wheel | Trial::Scroll => mx_probe::WheelQuery::Details,
-                            Trial::Repeat | Trial::Input => mx_probe::WheelQuery::Index,
-                            _ => mx_probe::WheelQuery::None,
-                        },
-                    )
-                    .map(|report| (report, receiver));
-                let _ = tx.send(result);
-            })
-            .map_err(|_| BoltError::Worker)?;
-        let (mut report, receiver) = rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|err| match err {
-                std::sync::mpsc::RecvTimeoutError::Timeout => BoltError::Deadline,
-                std::sync::mpsc::RecvTimeoutError::Disconnected => BoltError::Worker,
-            })??;
+        let wheel = match trial {
+            Trial::Wheel | Trial::Scroll => mx_probe::WheelQuery::Details,
+            Trial::Repeat | Trial::Input => mx_probe::WheelQuery::Index,
+            _ => mx_probe::WheelQuery::None,
+        };
+        let (mut report, receiver) = self.read_snapshot(live, wheel, None)?;
         // Use the exact same two exclusive handles as the completed scan.
         // No additional HID sends during the input trials.
         if let Some(slot) = report.pairing.observed_slot()
@@ -505,7 +562,12 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn run(&mut self, live: bool, wheel: mx_probe::WheelQuery) -> Result<BoltReport, BoltError> {
+    fn run(
+        &mut self,
+        live: bool,
+        wheel: mx_probe::WheelQuery,
+        expected_slot: Option<u8>,
+    ) -> Result<BoltReport, BoltError> {
         let pairing = bolt::scan(self).map_err(|(pairing, error)| {
             BoltError::Partial(
                 Box::new(BoltReport {
@@ -531,6 +593,10 @@ impl Receiver {
             wheel: None,
             scroll: None,
         };
+        // Do not ping a different pairing if the table changed between steps.
+        if expected_slot.is_some() && report.pairing.observed_slot() != expected_slot {
+            return Err(BoltError::Changed);
+        }
         if live {
             // A per-trial nonzero echo marker to reject stale ping replies.
             let marker = (self

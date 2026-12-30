@@ -18,11 +18,16 @@ const MAX_CONTROLS: usize = 12;
 // so the worst-case twelve-control budget is unchanged.
 pub(crate) const MAX_REQUESTS: usize = 7 + MAX_CONTROLS + TARGETS.len();
 
+// The grouped trial accepts only 1004 and exactly eight controls.
+pub(crate) const BATCH_REQUESTS: usize = 6 + 8 + TARGETS.len() + 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WheelQuery {
     None,
     Index,
     Details,
+    /// Read-only comparison, including changes to current button reporting.
+    Batch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +43,18 @@ pub(crate) struct WheelInfo {
     pub(crate) positive_right: bool,
     pub(crate) inverted: bool,
     pub(crate) mode: WheelMode,
+}
+
+/// Only fields needed across cable states. A sample cannot authorize actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BatchSample {
+    pub(crate) percent: Option<u8>,
+    pub(crate) status: u8,
+    pub(crate) external: Option<u8>,
+    pub(crate) level_mask: u8,
+    /// (descriptor flags, reporting flags, mapped CID) in TARGETS order.
+    pub(crate) buttons: [(u16, u16, u16); 3],
+    pub(crate) wheel: WheelInfo,
 }
 
 pub(crate) enum Packet {
@@ -237,6 +254,33 @@ impl Summary {
         self.wheel
     }
 
+    pub(crate) fn batch_sample(&self) -> Option<BatchSample> {
+        if self.stop.is_some()
+            || self.protocol != Some((4, 5))
+            || self.count != Some(8)
+            || self.features[0]?.index == 0
+            || self.features[0]?.version != 3
+            || self.features[2]?.version != 5
+            || self.features[3]?.version != 0
+        {
+            return None;
+        }
+        let battery = self.battery.as_ref()?;
+        let mut buttons = [(0, 0, 0); 3];
+        for (target, button) in buttons.iter_mut().zip(self.buttons) {
+            let (reporting, mapped) = button.reporting?;
+            *target = (button.flags.filter(|&f| f == 0x0531)?, reporting, mapped);
+        }
+        Some(BatchSample {
+            percent: battery.percent,
+            status: battery.status,
+            external: battery.external,
+            level_mask: battery.level_or_next,
+            buttons,
+            wheel: self.wheel?,
+        })
+    }
+
     pub fn complete(&self) -> bool {
         self.stop.is_none()
             && self.protocol.is_some()
@@ -304,7 +348,12 @@ struct Probe<'a, T: Transport> {
 impl<T: Transport> Probe<'_, T> {
     fn read(&mut self, step: &'static str, op: Read) -> Result<Packet, Stop> {
         self.result.step = step;
-        if self.result.requests >= MAX_REQUESTS {
+        let limit = if self.wheel_query == WheelQuery::Batch {
+            BATCH_REQUESTS
+        } else {
+            MAX_REQUESTS
+        };
+        if self.result.requests >= limit {
             return Err(Stop::Limit);
         }
         let request = op.request(self.slot, self.result.requests);
@@ -383,13 +432,18 @@ impl<T: Transport> Probe<'_, T> {
     }
 
     fn run(&mut self, nonce: u8) -> Result<(), Stop> {
+        let batch = self.wheel_query == WheelQuery::Batch;
         let reply = self.read("ping", Read::Ping(nonce))?;
         let ping = &reply.bytes()[4..];
-        if !matches!(ping[0], 2 | 4) || ping[2] != nonce {
+        if !matches!(ping[0], 2 | 4) || ping[2] != nonce || (batch && ping[..2] != [4, 5]) {
             return Err(Stop::BadPing);
         }
         self.result.protocol = Some((ping[0], ping[1]));
-        let battery = match self.feature(UNIFIED)? {
+        let unified = self.feature(UNIFIED)?;
+        if batch && unified.is_none_or(|feature| feature.version != 3) {
+            return Err(Stop::BadFeature);
+        }
+        let battery = match unified {
             Some(feature) => Some(feature),
             None => self.feature(LEGACY)?,
         };
@@ -403,12 +457,15 @@ impl<T: Transport> Probe<'_, T> {
             }
         }
         let Some(feature) = self.feature(CONTROLS)? else {
-            return Ok(());
+            return if batch { Err(Stop::BadFeature) } else { Ok(()) };
         };
+        if batch && feature.version != 5 {
+            return Err(Stop::BadFeature);
+        }
         let index = feature.index;
         let count = self.read("control count", Read::Count(index))?.bytes()[4];
         self.result.count = Some(count);
-        if usize::from(count) > MAX_CONTROLS {
+        if usize::from(count) > MAX_CONTROLS || (batch && count != 8) {
             return Err(Stop::BadCount);
         }
         let mut seen = [0; MAX_CONTROLS];
@@ -424,6 +481,9 @@ impl<T: Transport> Probe<'_, T> {
                 self.result.buttons[pos].flags = Some(u16::from_le_bytes([data[4], data[8]]));
             }
         }
+        if batch && self.result.buttons.iter().any(|b| b.flags != Some(0x0531)) {
+            return Err(Stop::BadControl);
+        }
         for (pos, cid) in TARGETS.into_iter().enumerate() {
             if self.result.buttons[pos].flags.is_none() {
                 continue;
@@ -438,9 +498,9 @@ impl<T: Transport> Probe<'_, T> {
                 u16::from_be_bytes([data[3], data[4]]),
             ));
         }
-        if self.wheel_query != WheelQuery::None && self.result.action_index().is_some() {
+        if batch || (self.wheel_query != WheelQuery::None && self.result.action_index().is_some()) {
             let wheel = self.feature(THUMB_WHEEL)?;
-            if self.wheel_query == WheelQuery::Details {
+            if batch || self.wheel_query == WheelQuery::Details {
                 let wheel = wheel.filter(|f| f.version == 0).ok_or(Stop::BadFeature)?;
                 self.result.wheel = Some(self.wheel_details(wheel.index)?);
             }

@@ -65,6 +65,11 @@ fn main() -> ExitCode {
         {
             bolt_scan(BoltTest::Scroll)
         }
+        (Some("mx-batch-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            mx_batch()
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -95,7 +100,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -114,6 +119,8 @@ use windows_only as light_test;
 use windows_only as event_test;
 #[cfg(not(windows))]
 use windows_only as ime_test;
+#[cfg(not(windows))]
+use windows_only as mx_batch;
 #[cfg(not(windows))]
 use windows_only as recover;
 
@@ -173,6 +180,25 @@ fn mx_scan(prompt: bool) -> ExitCode {
             eprintln!("MX scan stopped: {error:?}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(windows)]
+fn mx_batch() -> ExitCode {
+    use glance::windows;
+    println!("P4 MX batch | Bolt C548 | battery + settings | read-only");
+    let passed = match windows::run_mx_batch() {
+        Ok(passed) => passed,
+        Err(error) => return bolt_error(error),
+    };
+    println!(
+        "Glance HID write attempts={}",
+        windows::report_write_attempts()
+    );
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(3)
     }
 }
 
