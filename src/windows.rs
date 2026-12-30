@@ -10,6 +10,7 @@ mod event_guide;
 mod events;
 mod ime_guide;
 mod ime_icon;
+mod input_guide;
 mod io;
 mod mouse_actions;
 mod mouse_guide;

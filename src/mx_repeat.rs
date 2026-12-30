@@ -1,13 +1,11 @@
 //! Bounded, two-hold MX trial. Run the production Mouse policy, but limit
 //! physical volume changes and require a quiet readback after each release.
-mod reports;
-pub(crate) use reports::Reports;
-use reports::Route;
 use std::sync::Arc;
 
 use crate::{
     config::{Config, Mouse as Settings},
     input::{Action, Direction, Mouse, MouseButtons, volume},
+    mx_reports::{Reports, Route},
     mx_signals::Capture,
 };
 use std::fmt;
@@ -80,7 +78,7 @@ impl Trial {
         // initial empty notification. No effect on the baseline itself.
         mouse.buttons(generation, MouseButtons::default(), 0, &settings);
         Self {
-            capture: Capture::for_repeat(slot, index),
+            capture: Capture::side_pair(slot, index),
             reports,
             mouse,
             generation,

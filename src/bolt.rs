@@ -11,6 +11,7 @@ pub enum Trial {
     Buttons,
     Actions,
     Repeat,
+    Input,
 }
 
 pub const VID: u16 = 0x046d;

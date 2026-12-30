@@ -24,9 +24,13 @@ pub mod mx;
 #[cfg(any(windows, test))]
 mod mx_actions;
 #[cfg(any(windows, test))]
+mod mx_input;
+#[cfg(any(windows, test))]
 pub mod mx_probe;
 #[cfg(any(windows, test))]
 mod mx_repeat;
+#[cfg(any(windows, test))]
+mod mx_reports;
 #[cfg(any(windows, test))]
 mod mx_signals;
 pub mod output;

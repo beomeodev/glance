@@ -49,7 +49,7 @@ impl Capture {
         }
     }
 
-    pub(crate) fn for_repeat(slot: u8, index: u8) -> Self {
+    pub(crate) fn side_pair(slot: u8, index: u8) -> Self {
         Self {
             clicks: &[0, 1],
             ..Self::new(slot, index)

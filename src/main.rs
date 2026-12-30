@@ -50,6 +50,11 @@ fn main() -> ExitCode {
         {
             bolt_scan(BoltTest::Repeat)
         }
+        (Some("mx-input-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            bolt_scan(BoltTest::Input)
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -80,7 +85,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -166,10 +171,16 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
     use glance::{bolt_device::Status, windows};
     let live = matches!(
         test,
-        BoltTest::Mouse | BoltTest::Buttons | BoltTest::Actions | BoltTest::Repeat
+        BoltTest::Mouse
+            | BoltTest::Buttons
+            | BoltTest::Actions
+            | BoltTest::Repeat
+            | BoltTest::Input
     );
     let prompt = test != BoltTest::Metadata;
-    if test == BoltTest::Repeat {
+    if test == BoltTest::Input {
+        println!("P4 MX input | Bolt C548 | passive 30s | guide window + receiver only");
+    } else if test == BoltTest::Repeat {
         println!("P4 MX repeat | Bolt C548 | 20s | Windows volume only | no mouse remapping");
     } else if test == BoltTest::Actions {
         println!(
@@ -207,7 +218,22 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!("{summary}");
-            let ok = if test == BoltTest::Repeat {
+            let ok = if test == BoltTest::Input {
+                match summary.input_passed() {
+                    Some(passed) => {
+                        println!(
+                            "Guide window and receiver only. Scrolling and navigation in other apps remain unverified."
+                        );
+                        passed
+                    }
+                    None => {
+                        println!(
+                            "Input test skipped. Check the B034 connection, button settings and feature queries."
+                        );
+                        false
+                    }
+                }
+            } else if test == BoltTest::Repeat {
                 match summary.repeat_passed() {
                     Some(passed) => {
                         println!(

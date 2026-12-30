@@ -92,10 +92,12 @@ impl Script {
         self.run_for(false)
     }
 
-    fn run_for(mut self, repeat: bool) -> Summary {
+    fn run_for(mut self, with_wheel: bool) -> Summary {
         let expected = self.steps.len();
         let fresh = table(self.slot, EMPTY);
-        let result = inspect(&mut self, &fresh, NONCE, repeat).unwrap().unwrap();
+        let result = inspect(&mut self, &fresh, NONCE, with_wheel)
+            .unwrap()
+            .unwrap();
         assert!(self.steps.is_empty());
         assert_eq!(result.requests(), expected);
         assert!(expected <= MAX_REQUESTS);
@@ -293,7 +295,7 @@ fn transport_error_retains_prior_observations_and_budget_stops_before_io() {
     let mut probe = Probe {
         io: &mut s,
         slot: 2,
-        repeat: false,
+        with_wheel: false,
         result: Summary {
             requests: MAX_REQUESTS,
             ..Default::default()
@@ -332,7 +334,7 @@ fn windows_mx_readings_arm_an_observation_without_any_set_request() {
     assert_eq!(report.requests(), 17);
     assert_eq!(report.passive_index(), Some(9));
     assert_eq!(report.action_index(), Some(9));
-    assert_eq!(report.repeat_indices(), None);
+    assert_eq!(report.input_indices(), None);
     let text = report.to_string();
     for line in [
         "Ping OK | HID++ 4.5",
@@ -353,7 +355,7 @@ fn windows_mx_readings_arm_an_observation_without_any_set_request() {
 }
 
 #[test]
-fn only_repeat_with_verified_buttons_reads_the_live_thumb_wheel_index() {
+fn wheel_scan_requires_verified_buttons_and_reads_the_live_index() {
     for (slot, battery, controls, wheel) in [(2, 8, 9, 14), (6, 13, 5, 0x3f)] {
         let mut s = Script::unified(slot, battery);
         observed_buttons(&mut s, controls);
@@ -361,7 +363,7 @@ fn only_repeat_with_verified_buttons_reads_the_live_thumb_wheel_index() {
         let result = s.run_for(true);
         assert_eq!(result.requests(), 18);
         assert_eq!(
-            result.repeat_indices(),
+            result.input_indices(),
             Some((controls, Some(battery), Some(wheel)))
         );
         assert!(
@@ -376,7 +378,7 @@ fn only_repeat_with_verified_buttons_reads_the_live_thumb_wheel_index() {
     s.steps.back_mut().unwrap().1[2] = 0;
     let result = s.run_for(true);
     assert_eq!(result.requests(), 17);
-    assert_eq!(result.repeat_indices(), None);
+    assert_eq!(result.input_indices(), None);
 }
 
 #[test]
@@ -390,16 +392,16 @@ fn absence_legacy_or_unknown_versions_do_not_authorize_ignored_events() {
     s.expect([0, 0, 0x21, 0x50], &[0]);
     let result = s.run_for(true);
     assert_eq!(result.requests(), 19);
-    assert_eq!(result.repeat_indices(), Some((9, None, None)));
+    assert_eq!(result.input_indices(), Some((9, None, None)));
     let mut s = Script::unified(2, 8);
     s.steps[1].1[2] = 4;
     observed_buttons(&mut s, 9);
     s.expect([0, 0, 0x21, 0x50], &[12, 0, 1]);
-    assert_eq!(s.run_for(true).repeat_indices(), Some((9, None, None)));
+    assert_eq!(s.run_for(true).input_indices(), Some((9, None, None)));
 }
 
 #[test]
-fn repeat_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
+fn wheel_scan_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
     let mut s = Script::ping(2, 4);
     s.expect([0, 0, 0x10, 4], &[0x40, 0, 3]);
     assert_eq!(s.run_for(true).stop, Some(Stop::BadFeature));
@@ -412,7 +414,7 @@ fn repeat_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
         s.expect([0, 0, 0x21, 0x50], &reply);
         let report = s.run_for(true);
         assert_eq!(report.stop, Some(Stop::BadFeature));
-        assert_eq!(report.repeat_indices(), None);
+        assert_eq!(report.input_indices(), None);
     }
     let mut s = Script::unified(2, 8);
     observed_buttons(&mut s, 9);
@@ -422,7 +424,7 @@ fn repeat_stops_on_reserved_indices_ambiguous_wheel_or_failed_lookup() {
     assert!(s.steps.is_empty());
     assert_eq!(err, "timeout");
     assert_eq!(report.stop, Some(Stop::Transport));
-    assert_eq!(report.repeat_indices(), None);
+    assert_eq!(report.input_indices(), None);
 }
 
 #[test]

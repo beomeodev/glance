@@ -14,7 +14,7 @@ const TARGETS: [u16; 3] = [0x0053, 0x0056, 0x00c3];
 const MAX_CONTROLS: usize = 12;
 // Ping, two possible battery lookups, capabilities, status, controls lookup,
 // count, per-control descriptors and at most three current reporting flags.
-// The repeat-only wheel lookup requires exactly eight controls, so the
+// The additional wheel lookup requires exactly eight controls, so the
 // worst-case twelve-control budget is unchanged.
 pub(crate) const MAX_REQUESTS: usize = 7 + MAX_CONTROLS + TARGETS.len();
 
@@ -189,9 +189,9 @@ impl Summary {
         Some(index)
     }
 
-    /// Only a completed repeat scan has a wheel lookup record. Index zero
+    /// Only a completed wheel scan has a wheel lookup record. Index zero
     /// means absent. Never use an absent or unfamiliar feature to skip input.
-    pub(crate) fn repeat_indices(&self) -> Option<(u8, Option<u8>, Option<u8>)> {
+    pub(crate) fn input_indices(&self) -> Option<(u8, Option<u8>, Option<u8>)> {
         let controls = self.action_index()?;
         let battery = self.features[0]?;
         let wheel = self.features[3]?;
@@ -254,7 +254,7 @@ impl fmt::Display for Summary {
 struct Probe<'a, T: Transport> {
     io: &'a mut T,
     slot: u8,
-    repeat: bool,
+    with_wheel: bool,
     result: Summary,
     transport_error: Option<T::Error>,
 }
@@ -286,8 +286,8 @@ impl<T: Transport> Probe<'_, T> {
         let reply = self.read(step, Read::Feature(id))?;
         let data = &reply.bytes()[4..];
         let index = data[0];
-        // Keep receiver notifications out of the repeat input namespace.
-        let limit = if self.repeat { 0x40 } else { 0x80 };
+        // Keep receiver notifications out of the button input namespace.
+        let limit = if self.with_wheel { 0x40 } else { 0x80 };
         if index >= limit
             || (index != 0 && data[1] & 0xc0 != 0)
             || (index != 0
@@ -365,7 +365,7 @@ impl<T: Transport> Probe<'_, T> {
                 u16::from_be_bytes([data[3], data[4]]),
             ));
         }
-        if self.repeat && self.result.action_index().is_some() {
+        if self.with_wheel && self.result.action_index().is_some() {
             self.feature(THUMB_WHEEL)?;
         }
         Ok(())
@@ -377,7 +377,7 @@ pub(crate) fn inspect<T: Transport>(
     io: &mut T,
     table: &bolt::Summary,
     nonce: u8,
-    repeat: bool,
+    with_wheel: bool,
 ) -> Result<Option<Summary>, (Summary, T::Error)> {
     let Some(slot) = table.observed_slot() else {
         return Ok(None);
@@ -385,7 +385,7 @@ pub(crate) fn inspect<T: Transport>(
     let mut probe = Probe {
         io,
         slot,
-        repeat,
+        with_wheel,
         result: Summary::default(),
         transport_error: None,
     };

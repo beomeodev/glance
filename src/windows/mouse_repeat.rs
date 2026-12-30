@@ -8,7 +8,8 @@ use super::{
     volume_osd::VolumeOsd,
 };
 use crate::{
-    mx_repeat::{Output, Reports, SECONDS, Trial},
+    mx_repeat::{Output, SECONDS, Trial},
+    mx_reports::Reports,
     volume_feedback::Feedback,
 };
 use std::{

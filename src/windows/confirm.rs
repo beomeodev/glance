@@ -345,3 +345,32 @@ pub(super) fn confirm_mouse_repeat() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_mouse_input() -> bool {
+    let prompt: Vec<u16> = format!(
+        "작업을 저장하고 Logi Options+를 종료하세요.\r\n\
+        Bolt C548 수신기에 최대 6회, 마우스에 최대 {}회 조회 요청을 보냅니다.\r\n\
+        버튼 설정과 가로 휠 기능 번호(2150)를 확인합니다.\r\n\
+        Glance는 마우스 설정과 음량을 바꾸거나 Win+D를 보내지 않습니다.\r\n\r\n\
+        안내창이 뜨면 포인터를 창 가운데에 두고 {}초 안에 진행하세요.\r\n\
+        1. 엄지 가로 휠과 위쪽 세로 휠을 각각 양방향으로 돌리세요.\r\n\
+        2. 왼쪽, 오른쪽, 가운데(세로 휠) 버튼을 한 번씩 클릭하세요.\r\n\
+        3. 뒤로(손목 쪽), 앞으로(손끝 쪽) 순서로 한 번씩 짧게 누르세요.\r\n\
+        엄지 받침을 누르거나 다른 마우스·터치패드를 사용하지 마세요.\r\n\r\n\
+        안내창과 수신기에 들어오는 입력을 확인할까요?",
+        crate::mx_probe::MAX_REQUESTS,
+        crate::mx_input::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: the NUL-terminated prompt stays live until MessageBoxW returns.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 2/2 · MX 기본 입력 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
