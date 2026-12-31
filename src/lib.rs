@@ -46,6 +46,8 @@ mod mx_signals;
 #[cfg(any(windows, test))]
 mod mx_wheel;
 pub mod output;
+#[cfg(any(windows, test))]
+pub mod pane_trial;
 pub mod probe;
 pub mod properties;
 pub mod reachability;

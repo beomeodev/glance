@@ -598,3 +598,23 @@ pub(super) fn confirm_terminal() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_pane() -> bool {
+    // SAFETY: static, terminated strings. No UIA or device access before Yes.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "Windows Terminal 한 창에서 작업 없는 로컬 탭 두 개를 준비해 주세요.\r\n\
+                분할 창이나 원격 셸은 사용하지 마세요. G키는 누르지 않습니다.\r\n\r\n\
+                첫 탭 → 다른 탭 → 첫 탭 순서로 탭 본문을 클릭한 뒤,\r\n\
+                매번 Glance 안내창의 확인 버튼을 마우스로 눌러 주세요.\r\n\r\n\
+                버튼을 누를 때만 포커스된 접근성 요소의 종류와 일치 여부를 확인합니다.\r\n\
+                창 제목, 입력 내용, 클립보드는 읽지 않습니다. SSH 접속과 키보드 제어도 없습니다.\r\n\r\n\
+                최대 90초 동안 진행할까요?"
+            ),
+            w!("Glance · Windows Terminal 탭 구분 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

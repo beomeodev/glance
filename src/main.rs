@@ -92,6 +92,10 @@ fn main() -> ExitCode {
         (Some("apps-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             keys_test(KeyTrial::Apps)
         }
+        // Fixed launcher syntax only. No HID operations in the focus probe.
+        (Some("pane-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            pane_test()
+        }
         (Some("terminal-test"), Some(flag))
             if flag == "--confirm-1b7c" && args.next().is_none() =>
         {
@@ -126,7 +130,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -147,6 +151,35 @@ use windows_only as event_test;
 fn keys_test(_: KeyTrial) -> ExitCode {
     windows_only()
 }
+#[cfg(not(windows))]
+use windows_only as pane_test;
+
+#[cfg(windows)]
+fn pane_test() -> ExitCode {
+    println!("P5 pane | Windows Terminal | two local tabs A-B-A | mouse only | up to 90s");
+    let report = glance::windows::run_pane_test();
+    if !check_attempts(glance::windows::report_write_attempts(), 0) {
+        return ExitCode::FAILURE;
+    }
+    match report {
+        Ok(result) => {
+            println!("{result}");
+            println!(
+                "Focus comparison only. No keyboard control, text, clipboard, SSH or co access."
+            );
+            if result.matched() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            eprintln!("Pane test stopped: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(not(windows))]
 use windows_only as ime_test;
 #[cfg(not(windows))]

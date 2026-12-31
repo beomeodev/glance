@@ -1,6 +1,6 @@
-//! One user-pointed Explorer tray item. No desktop enumeration, application
-//! control patterns or text values. Only the icon's accessibility metadata
-//! is compared on this worker. Its strings never leave this module.
+//! One user-pointed tray icon or a separate Terminal focus diagnostic.
+//! No desktop enumeration or control patterns. Only the tray icon path
+//! uses string properties. They never leave this module.
 use crate::lights::Language;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -9,6 +9,8 @@ use std::{
 
 #[cfg(windows)]
 mod notify;
+#[cfg(windows)]
+pub(super) use native::pane::PaneProbe;
 #[cfg(windows)]
 pub(super) use native::{Failure, Info, Subscription, inspect, subscribe};
 
@@ -81,7 +83,10 @@ fn contains([left, top, right, bottom]: [i32; 4], [x, y]: [i32; 2]) -> bool {
 }
 
 #[cfg(windows)]
+#[path = "tray_access"]
 mod native {
+    pub(super) mod pane;
+
     use super::{Language, contains, metadata, notify, tray_id};
     use std::{
         ffi::c_void,
@@ -91,7 +96,7 @@ mod native {
     };
     use windows_sys::{
         Win32::{
-            Foundation::{POINT, RECT, S_OK, SysFreeString, SysStringByteLen},
+            Foundation::{HWND, POINT, RECT, S_OK, SysFreeString, SysStringByteLen},
             System::Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
@@ -128,9 +133,12 @@ mod native {
     #[repr(C)]
     struct Client {
         base: IUnknown_Vtbl,
-        _skip3: [usize; 4],
+        compare: unsafe extern "system" fn(Ptr, Ptr, Ptr, *mut i32) -> HRESULT,
+        _skip4: [usize; 2],
+        handle: unsafe extern "system" fn(Ptr, HWND, *mut Ptr) -> HRESULT,
         point: unsafe extern "system" fn(Ptr, POINT, *mut Ptr) -> HRESULT,
-        _skip8: [usize; 8],
+        focused: unsafe extern "system" fn(Ptr, *mut Ptr) -> HRESULT,
+        _skip9: [usize; 7],
         raw_walker: unsafe extern "system" fn(Ptr, *mut Ptr) -> HRESULT,
         _skip17: [usize; 17],
         // Slots 34 and 36. NativeArray takes PROPERTYID*, not a SAFEARRAY.
@@ -140,8 +148,16 @@ mod native {
     }
 
     const _: () = {
-        assert!(std::mem::offset_of!(Client, add) == 34 * size_of::<usize>());
-        assert!(std::mem::offset_of!(Client, remove) == 36 * size_of::<usize>());
+        let slot = size_of::<usize>();
+        assert!(std::mem::offset_of!(Client, compare) == 3 * slot);
+        assert!(std::mem::offset_of!(Client, handle) == 6 * slot);
+        assert!(std::mem::offset_of!(Client, focused) == 8 * slot);
+        assert!(std::mem::offset_of!(Client, raw_walker) == 16 * slot);
+        assert!(std::mem::offset_of!(Client, add) == 34 * slot);
+        assert!(std::mem::offset_of!(Client, remove) == 36 * slot);
+        assert!(std::mem::offset_of!(Element, control_type) == 21 * slot);
+        assert!(std::mem::offset_of!(Element, has_focus) == 26 * slot);
+        assert!(std::mem::offset_of!(Element, id) == 29 * slot);
     };
 
     #[repr(C)]
@@ -155,9 +171,12 @@ mod native {
         base: IUnknown_Vtbl,
         _skip3: [usize; 17],
         pid: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
-        _skip21: [usize; 2],
+        control_type: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
+        _localized_type: usize,
         name: TextGetter,
-        _skip24: [usize; 5],
+        _skip24: [usize; 2],
+        has_focus: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
+        _skip27: [usize; 2],
         id: TextGetter,
         _class: usize,
         help: TextGetter,
@@ -291,18 +310,15 @@ mod native {
         _apartment: Apartment,
     }
 
-    /// The caller has checked the physical point is in the visible Explorer
-    /// taskbar. Run on a worker with no windows. UIA may block its caller.
-    fn select(point: POINT, explorer_pid: u32) -> Result<Selection, Failure> {
+    fn automation() -> Result<(Apartment, Com<Client>), Failure> {
         // SAFETY: this worker owns the apartment guard until the last release.
         if unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) } < 0 {
             return Err(Failure::Apartment);
         }
         let apartment = Apartment;
-        // SAFETY: CoCreateInstance requests IUIAutomation. The point method
-        // returns IUIAutomationElement and the walker is IUIAutomationTreeWalker.
-        let (client, mut element) = unsafe {
-            let client = Com::<Client>::get(|out| {
+        // SAFETY: CoCreateInstance requests the IUIAutomation interface.
+        let client = unsafe {
+            Com::<Client>::get(|out| {
                 CoCreateInstance(
                     &CLSID_CLIENT,
                     null_mut(),
@@ -311,11 +327,19 @@ mod native {
                     out,
                 )
             })
-            .ok_or(Failure::Automation)?;
-            let element =
-                Com::<Element>::get(|out| (client.table().point)(client.0.cast(), point, out))
-                    .ok_or(Failure::Element)?;
-            (client, element)
+            .ok_or(Failure::Automation)?
+        };
+        Ok((apartment, client))
+    }
+
+    /// The caller has checked the physical point is in the visible Explorer
+    /// taskbar. Run on a worker with no windows. UIA may block its caller.
+    fn select(point: POINT, explorer_pid: u32) -> Result<Selection, Failure> {
+        let (apartment, client) = automation()?;
+        // SAFETY: ElementFromPoint returns an owned IUIAutomationElement.
+        let mut element = unsafe {
+            Com::<Element>::get(|out| (client.table().point)(client.0.cast(), point, out))
+                .ok_or(Failure::Element)?
         };
         let mut walker = None;
         for depth in 0..=4 {

@@ -2,8 +2,8 @@
 //! profile, but cannot prove which tab, pane or shell receives input.
 use crate::input::Foreground;
 
-// Local equality keys only. No window, process or thread identity leaves
-// this observer. A notification also invalidates a round trip between reads.
+// Local equality keys only. The UIA probe borrows a root and process
+// for a single comparison. A notification also invalidates a round trip between reads.
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Stamp {
     root: usize,
@@ -166,6 +166,17 @@ mod observer {
                     notices: self.notices(),
                 })
             }
+        }
+
+        /// Internal probe arguments only. Never log or persist them.
+        pub(in crate::windows) fn terminal_target(&mut self) -> Option<(usize, u32, u64)> {
+            let Foreground::Terminal(generation, None) = self.observe(null_mut(), 0, true) else {
+                return None;
+            };
+            let (stamp, Role::Terminal) = self.history.last? else {
+                return None;
+            };
+            Some((stamp.root, stamp.process, generation))
         }
 
         pub(in crate::windows) fn observe(
