@@ -58,6 +58,8 @@ cargo run --release --locked -- enumerate
 
 [P5 앱 실행 시험](docs/P5-APPS.md)은 일반 프로필의 G1 ChatGPT, G2 Windows Terminal, G6 Crown PWA를 한 번에 확인한다. 터미널 G6은 미할당이고 상단 F6은 바뀌지 않는다. Windows에서 세 앱 실행과 Hardware 복귀를 확인했다. 단일 창 복원과 원격 셸 연동은 검증 전이다.
 
+[P5 단축키·미디어 시험](docs/P5-SHORTCUTS.md)은 G3~G5와 왼쪽 다이얼 가운데 버튼을 한 창에서 확인한다. Windows 캡처 도구와 클립보드 기록이 표시될 수 있고 음성 입력은 마이크를 사용할 수 있다. 재생·일시정지도 실제 동작이다. 한 항목씩 조작하고 해당 패널을 닫은 뒤 매번 안내창을 클릭한다. 실제 반응은 Windows에서 확인해야 한다.
+
 [P4 A 마우스 정보 확인](docs/P4-A.md)에서 Bluetooth 직결 후보는 없었고 Logitech `046D:C548`이 관측됐다. 사용자가 USB 수신기 연결을 확인했다. 이 번호로는 수신기에 연결된 마우스 모델까지 알 수 없다.
 
 [P4 Bolt 시험](docs/P4-BOLT.md)에서 수신기 등록 정보 6건을 읽었다. 2번 칸에 B034 마우스 후보가 있었고 나머지 다섯 칸은 08로 응답했다. 등록 기록만으로 현재 연결 여부를 판단하지 않는다.
