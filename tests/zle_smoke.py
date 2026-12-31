@@ -18,27 +18,32 @@ bindkey -e
 setopt zle
 PROMPT="test> "
 typeset -gi calls=0
+# Synthetic sequence only. Never interpret a received number as arithmetic.
+typeset -gi prompt_id=100
 co1() { (( calls += 1 )) }
 co2() { (( calls += 10 )) }
 co3() { (( calls += 100 )) }
 co4() { (( calls += 1000 )) }
 co5() { (( calls += 10000 )) }
 zle-line-init() {
+  (( ++prompt_id ))
   BUFFER=$INITIAL
   typeset -gi first_history=$HISTCMD
   print -r -u $REPLY_FD -- ready
 }
 fixture_receive() {
   local packet
-  read -r -u "$1" packet || { zle -F "$1"; return }
-  if [[ $CONTEXT == start && -z $BUFFER && $KEYMAP == main &&
+  IFS= read -r -u "$1" packet || { zle -F "$1"; return }
+  if [[ $packet == "$prompt_id"/[1-5] &&
+        $CONTEXT == start && -z $BUFFER && $KEYMAP == main &&
         $PENDING == 0 && $KEYS_QUEUED_COUNT == 0 && $REGION_ACTIVE == 0 ]]; then
+    (( ++prompt_id ))
     case $packet in
-      current/1) co1 ;;
-      current/2) co2 ;;
-      current/3) co3 ;;
-      current/4) co4 ;;
-      current/5) co5 ;;
+      */1) co1 ;;
+      */2) co2 ;;
+      */3) co3 ;;
+      */4) co4 ;;
+      */5) co5 ;;
     esac
   fi
   [[ $BUFFER == $INITIAL && $HISTCMD == $first_history ]] || calls=-1
@@ -87,13 +92,30 @@ def verify(zsh, directory, initial):
     os.close(replies)
     try:
         receive(receiver, "ready", terminal)
-        total = 0
-        for packet in ["stale/1", "current/0", "current/6", "current/1 extra",
-                       "current/1", "current/2", "current/3", "current/4", "current/5"]:
+        total = dispatches = refusals = 0
+
+        def check(packet, accepted=None):
+            nonlocal total, dispatches, refusals
             os.write(sender, (packet + "\n").encode())
-            if not initial and packet in {f"current/{i}" for i in range(1, 6)}:
-                total += 10 ** (int(packet[-1]) - 1)
+            if accepted is None:
+                refusals += 1
+            else:
+                dispatches += 1
+                total += 10 ** (accepted - 1)
             receive(receiver, total, terminal)
+
+        for packet in ["", "100/1", "102/1", "0101/1", "101/0", "101/6",
+                       "101/1 extra", " 101/1", "101/1 ", "101/1\t"]:
+            check(packet)
+        prompt_id = 101
+        for n in (4, 2, 5, 1, 3):
+            packet = f"{prompt_id}/{n}"
+            check(packet, None if initial else n)
+            check(packet)  # exact replay
+            check(f"{prompt_id}/{n % 5 + 1}")  # same identifier, different action
+            if not initial:
+                prompt_id += 1
+        return dispatches, refusals
     finally:
         # Reap only this test child. Nothing is ever written to its PTY.
         os.kill(pid, signal.SIGKILL)
@@ -108,6 +130,7 @@ if __name__ == "__main__":
         raise SystemExit("zsh required")
     with tempfile.TemporaryDirectory() as home:
         Path(home, ".zshrc").write_text(RC)
-        verify(executable, home, "")
-        verify(executable, home, "synthetic")
-    print("ZLE fixture passed: 5 dispatches, 13 refusals, buffer and history unchanged")
+        empty = verify(executable, home, "")
+        editing = verify(executable, home, "synthetic")
+    print(f"ZLE fixture passed: {empty[0] + editing[0]} dispatches, "
+          f"{empty[1] + editing[1]} refusals, buffer and history unchanged")
