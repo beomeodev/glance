@@ -643,3 +643,23 @@ pub(super) fn confirm_tray() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_settings() -> bool {
+    // SAFETY: fixed strings, default No before accessing the preview file.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "시험용 설정을 저장하고 취소한 내용이 남지 않는지 확인합니다.\r\n\
+                실제 조명, 마우스, G키 동작과 시작 프로그램은 바뀌지 않습니다.\r\n\r\n\
+                1. 전체 밝기를 다른 값으로 바꾸고 저장하세요.\r\n\
+                2. 시계 옆 파란 G → 설정 열기에서 저장한 값을 확인하세요.\r\n\
+                3. 다시 다른 값으로 바꾸고 취소한 뒤 파란 G → 종료를 누르세요.\r\n\r\n\
+                저장 위치는 %LOCALAPPDATA%\\Glance\\Tests\\settings-preview.toml입니다.\r\n\
+                최대 5분 동안 진행합니다. 시작할까요?"
+            ),
+            w!("Glance · 설정 저장과 취소"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

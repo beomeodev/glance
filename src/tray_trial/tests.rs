@@ -166,6 +166,8 @@ fn deadline_and_wrong_sequences_never_start_a_third_interval() {
         (vec![(300, Pause)], End::Deadline, 1),
         (vec![(300, Exit)], End::Exit, 1),
         (vec![(300, Resume)], End::Unexpected, 1),
+        (vec![(300, Settings)], End::Unexpected, 1),
+        (vec![(300, Pause), (700, Settings)], End::Unexpected, 1),
         (vec![(300, Pause), (500, Exit)], End::Exit, 1),
         (vec![(300, Pause), (500, Interrupted)], End::Interrupted, 1),
         (vec![(300, Pause), (500, Pause)], End::Unexpected, 1),

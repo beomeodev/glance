@@ -59,6 +59,7 @@ pub(super) fn single_instance() -> Result<OwnedHandle, u32> {
 const ICON: u32 = WM_APP + 1;
 const STATUS: u32 = WM_APP + 2;
 const STOP: u32 = WM_APP + 3;
+const EDITING: u32 = WM_APP + 4;
 static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
 fn post(message: u32, value: usize) -> Result<(), u32> {
@@ -91,6 +92,14 @@ pub(super) struct Tray {
 
 impl Tray {
     pub(super) fn open() -> Result<Self, u32> {
+        Self::start(Panel::Hardware(None))
+    }
+
+    pub(super) fn open_settings() -> Result<Self, u32> {
+        Self::start(Panel::Settings { editing: true })
+    }
+
+    fn start(initial: Panel) -> Result<Self, u32> {
         let (ready, opened) = sync_channel(0);
         let (tx, events) = sync_channel(1);
         let (done, closed) = sync_channel(1);
@@ -98,7 +107,7 @@ impl Tray {
         let stop = stopped.clone();
         std::thread::Builder::new()
             .spawn(move || {
-                match Window::new(tx, stop.clone()) {
+                match Window::new(tx, stop.clone(), initial) {
                     Ok(window) => {
                         WINDOW.store(window.hwnd, Ordering::Release);
                         if ready.send(Ok(())).is_ok() {
@@ -144,6 +153,10 @@ impl Tray {
         post(STATUS, usize::from(active))
     }
 
+    pub(super) fn set_editing(&self, editing: bool) -> Result<(), u32> {
+        post(EDITING, usize::from(editing))
+    }
+
     pub(super) fn interrupted(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
@@ -173,11 +186,43 @@ impl Drop for Tray {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    // Hold back the hardware menu until the owner acknowledges the transition.
+    Hardware(Option<bool>),
+    Settings { editing: bool },
+    Closing,
+}
+
+impl Panel {
+    fn action(self) -> Option<Event> {
+        match self {
+            Self::Hardware(Some(true)) => Some(Event::Pause),
+            Self::Hardware(Some(false)) => Some(Event::Resume),
+            Self::Settings { editing: false } => Some(Event::Settings),
+            _ => None,
+        }
+    }
+
+    // The modal menu can dispatch a state change. Discard stale actions,
+    // but let Exit reach the editor even while the main thread is busy.
+    fn select(self, opened: Self, command: i32) -> Result<Option<Event>, ()> {
+        match command {
+            0 => Ok(None),
+            1 if self != opened => Ok(None),
+            1 => Ok(self.action()),
+            2 if matches!(self, Self::Settings { editing: true }) => Ok(Some(Event::Interrupted)),
+            2 => Ok(Some(Event::Exit)),
+            _ => Err(()),
+        }
+    }
+}
+
 struct Ui {
     tx: SyncSender<Event>,
     stop: Arc<AtomicBool>,
     restarted: u32,
-    active: Cell<Option<bool>>,
+    panel: Cell<Panel>,
     menu: Cell<bool>,
 }
 
@@ -199,37 +244,48 @@ impl Ui {
     }
 
     fn popup(&self, hwnd: HWND) {
-        let Some(active) = self.active.get() else {
-            return;
-        };
-        if self.stop.load(Ordering::Acquire) || self.menu.replace(true) {
+        let panel = self.panel.get();
+        if matches!(panel, Panel::Hardware(None) | Panel::Closing)
+            || self.stop.load(Ordering::Acquire)
+            || self.menu.replace(true)
+        {
             return;
         }
-        let result = menu(hwnd, active);
+        let result = menu(hwnd, panel);
         self.menu.set(false);
-        if self.stop.load(Ordering::Acquire) || self.active.get() != Some(active) {
+        if self.stop.load(Ordering::Acquire) {
             return;
         }
-        match result {
+        match result.and_then(|command| self.panel.get().select(panel, command)) {
+            Ok(Some(Event::Interrupted)) | Err(()) => self.interrupt(),
             Ok(Some(event)) => {
-                // Do not offer another action until the owner acknowledges
-                // the actual hardware state. A failed send stops the test.
-                self.active.set(None);
+                // Reserve the editor before publishing the request. Exit
+                // remains available even before the window finishes opening.
+                self.panel.set(match event {
+                    Event::Settings => Panel::Settings { editing: true },
+                    Event::Exit => Panel::Closing,
+                    _ => Panel::Hardware(None),
+                });
                 if self.tx.try_send(event).is_err() {
                     self.interrupt();
                 }
             }
             Ok(None) => {}
-            Err(()) => self.interrupt(),
         }
     }
 }
 
-fn menu(hwnd: HWND, active: bool) -> Result<Option<Event>, ()> {
-    let (title, label, event) = if active {
-        (w!("Glance  ·  제어 중"), w!("일시 중지"), Event::Pause)
+fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
+    let (title, label) = match panel {
+        Panel::Hardware(Some(true)) => (w!("Glance  ·  제어 중"), w!("일시 중지")),
+        Panel::Hardware(Some(false)) => (w!("Glance  ·  일시 중지됨"), w!("재개")),
+        Panel::Settings { .. } => (w!("Glance  ·  설정 시험"), w!("설정 열기")),
+        _ => return Ok(0),
+    };
+    let flags = if panel.action().is_some() {
+        MF_STRING
     } else {
-        (w!("Glance  ·  일시 중지됨"), w!("재개"), Event::Resume)
+        MF_STRING | MF_GRAYED
     };
     // SAFETY: static strings and owned menu. Only a command returned from
     // TrackPopupMenu is accepted. No WM_COMMAND path to resume the device.
@@ -242,7 +298,7 @@ fn menu(hwnd: HWND, active: bool) -> Result<Option<Event>, ()> {
         let result = if GetCursorPos(&mut at) != 0
             && AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, title) != 0
             && AppendMenuW(popup, MF_SEPARATOR, 0, null()) != 0
-            && AppendMenuW(popup, MF_STRING, 1, label) != 0
+            && AppendMenuW(popup, flags, 1, label) != 0
             && AppendMenuW(popup, MF_STRING, 2, w!("종료")) != 0
         {
             SetForegroundWindow(hwnd);
@@ -256,12 +312,7 @@ fn menu(hwnd: HWND, active: bool) -> Result<Option<Event>, ()> {
                 null(),
             );
             PostMessageW(hwnd, WM_NULL, 0, 0);
-            match command {
-                0 => Ok(None),
-                1 => Ok(Some(event)),
-                2 => Ok(Some(Event::Exit)),
-                _ => Err(()),
-            }
+            Ok(command)
         } else {
             Err(())
         };
@@ -287,13 +338,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         return 1;
                     }
                     _ if msg == ui.restarted => ui.interrupt(),
-                    STATUS => {
-                        let data = notification(hwnd, wp != 0);
+                    STATUS if matches!(ui.panel.get(), Panel::Hardware(_)) => {
+                        let panel = Panel::Hardware(Some(wp != 0));
+                        let data = notification(hwnd, panel);
                         if Shell_NotifyIconW(NIM_MODIFY, &data) == 0 {
                             ui.interrupt();
                         } else {
-                            ui.active.set(Some(wp != 0));
+                            ui.panel.set(panel);
                         }
+                    }
+                    EDITING if matches!(ui.panel.get(), Panel::Settings { .. }) => {
+                        ui.panel.set(Panel::Settings { editing: wp != 0 });
                     }
                     // The legacy callback format uses wParam = icon ID and
                     // lParam = mouse message. React only to a button release.
@@ -309,7 +364,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     })
 }
 
-fn notification(hwnd: HWND, active: bool) -> NOTIFYICONDATAW {
+fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -317,10 +372,11 @@ fn notification(hwnd: HWND, active: bool) -> NOTIFYICONDATAW {
         uFlags: NIF_TIP,
         ..Default::default()
     };
-    let text = if active {
-        "Glance · 제어 중"
-    } else {
-        "Glance · 일시 중지됨"
+    let text = match panel {
+        Panel::Hardware(Some(true)) => "Glance · 제어 중",
+        Panel::Hardware(_) => "Glance · 일시 중지됨",
+        Panel::Settings { .. } => "Glance · 설정 시험",
+        Panel::Closing => "",
     };
     data.szTip
         .iter_mut()
@@ -369,7 +425,7 @@ struct Window {
 }
 
 impl Window {
-    fn new(tx: SyncSender<Event>, stop: Arc<AtomicBool>) -> Result<Self, u32> {
+    fn new(tx: SyncSender<Event>, stop: Arc<AtomicBool>, initial: Panel) -> Result<Self, u32> {
         // SAFETY: static class and callbacks. The invisible top-level window
         // receives power and session broadcasts. Release each step in Drop.
         unsafe {
@@ -396,7 +452,7 @@ impl Window {
                     stop,
                     restarted,
                     menu: Cell::new(false),
-                    active: Cell::new(None),
+                    panel: Cell::new(initial),
                 })
             })
             .map_err(|_| ERROR_GEN_FAILURE)?;
@@ -424,7 +480,7 @@ impl Window {
             if window.icon.is_null() {
                 return Err(GetLastError());
             }
-            let mut data = notification(window.hwnd, false);
+            let mut data = notification(window.hwnd, initial);
             data.uFlags |= NIF_MESSAGE | NIF_ICON;
             data.hIcon = window.icon;
             data.uCallbackMessage = ICON;
@@ -442,7 +498,7 @@ impl Drop for Window {
         // SAFETY: all resources were acquired and used only on this thread.
         unsafe {
             if self.added {
-                Shell_NotifyIconW(NIM_DELETE, &notification(self.hwnd, false));
+                Shell_NotifyIconW(NIM_DELETE, &notification(self.hwnd, Panel::Closing));
             }
             if !self.icon.is_null() {
                 DestroyIcon(self.icon);
@@ -494,7 +550,30 @@ mod tests {
             let end = data.szTip.iter().position(|&c| c == 0).unwrap();
             String::from_utf16(&data.szTip[..end]).unwrap()
         };
-        assert_eq!(tip(true), "Glance · 제어 중");
-        assert_eq!(tip(false), "Glance · 일시 중지됨");
+        assert_eq!(tip(Panel::Hardware(Some(true))), "Glance · 제어 중");
+        assert_eq!(tip(Panel::Hardware(Some(false))), "Glance · 일시 중지됨");
+        for editing in [true, false] {
+            assert_eq!(tip(Panel::Settings { editing }), "Glance · 설정 시험");
+        }
+    }
+
+    #[test]
+    fn editing_disables_only_open_and_keeps_device_commands_separate() {
+        let idle = Panel::Settings { editing: false };
+        let editing = Panel::Settings { editing: true };
+        assert_eq!(idle.select(idle, 1), Ok(Some(Event::Settings)));
+        assert_eq!(editing.select(editing, 1), Ok(None));
+        for panel in [idle, editing] {
+            assert_eq!(panel.select(panel, 0), Ok(None));
+            assert_eq!(idle.select(panel, 2), Ok(Some(Event::Exit)));
+            assert_eq!(editing.select(panel, 2), Ok(Some(Event::Interrupted)));
+            assert!(panel.select(panel, 3).is_err());
+        }
+        assert_eq!(idle.select(editing, 1), Ok(None));
+        assert_eq!(editing.select(idle, 1), Ok(None));
+        let active = Panel::Hardware(Some(true));
+        let paused = Panel::Hardware(Some(false));
+        assert_eq!(active.select(active, 1), Ok(Some(Event::Pause)));
+        assert_eq!(paused.select(paused, 1), Ok(Some(Event::Resume)));
     }
 }

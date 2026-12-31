@@ -92,6 +92,11 @@ fn main() -> ExitCode {
         (Some("apps-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             keys_test(KeyTrial::Apps)
         }
+        (Some("settings-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            settings_test()
+        }
         (Some("tray-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             tray_test()
         }
@@ -133,7 +138,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -158,6 +163,36 @@ fn keys_test(_: KeyTrial) -> ExitCode {
 use windows_only as pane_test;
 #[cfg(not(windows))]
 use windows_only as tray_test;
+#[cfg(not(windows))]
+use windows_only as settings_test;
+
+#[cfg(windows)]
+fn settings_test() -> ExitCode {
+    use glance::windows::{report_write_attempts, settings_test};
+    println!("P6 settings | preview only | save, reopen, cancel, exit | up to 5 min");
+    let result = settings_test();
+    if !check_attempts(report_write_attempts(), 0) {
+        return ExitCode::FAILURE;
+    }
+    match result {
+        Ok(report) => {
+            println!("{report}");
+            println!("Preview file only. Device control and autostart unchanged.");
+            if report.passed() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            if let glance::settings_trial::Error::File(reason) = error {
+                eprintln!("시험 설정 파일 오류 · {reason}");
+            }
+            eprintln!("Stopped: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 #[cfg(windows)]
 fn tray_test() -> ExitCode {
