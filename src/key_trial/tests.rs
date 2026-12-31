@@ -893,4 +893,46 @@ mod terminal {
         t.report.already_hardware = true;
         assert!(!t.report.passed());
     }
+
+    #[test]
+    fn terminal_a994109_suppressed_six_keys_and_restored_guide_policy() {
+        // The log records totals. Packet order and the placement of the
+        // unclassified visit are synthetic.
+        let fixture = include_str!("../../tests/fixtures/terminal-a994109.txt");
+        let mut device = Device::default();
+        let summary = run(
+            &mut device,
+            || false,
+            || {
+                let mut t = Trial::new(Kind::Terminal);
+                bitmap(&mut t, GUIDE, 0);
+                t.terminal_sample(None, Foreground::Unknown, 1).unwrap();
+                for key in 0..6 {
+                    press(&mut t, TERM, key);
+                }
+                press(&mut t, RETURN, 0);
+                assert!(t.terminal_sample(None, RETURN, 2).unwrap().done);
+                t.report.end = End::Complete;
+                Ok::<_, ()>(t.report)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(summary.passed() && !device.software && device.frames.is_empty());
+        assert_eq!(summary.expected_attempts(), device.writes.len() + 3);
+        let mut lines = fixture.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            format!("Glance HID write attempts={}", summary.expected_attempts())
+        );
+        assert_eq!(
+            lines.by_ref().take(3).collect::<Vec<_>>().join("\n"),
+            summary.to_string()
+        );
+        assert_eq!(
+            lines.next(),
+            Some("Mode before cleanup: Software | Hardware return verified")
+        );
+        assert_eq!(lines.next_back(), Some("ExitCode=0"));
+    }
 }

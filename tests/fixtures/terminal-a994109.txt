@@ -1,0 +1,7 @@
+Glance HID write attempts=10
+Terminal detected=true | foreground notices=2 | unclassified visits=1 | cancelled holds=0
+Unlinked Terminal G1..G6 suppressed=[1, 1, 1, 1, 1, 1] | guide G1 preview=true | end=Complete
+Policy=MATCH | dry run only | no simulated input, app launch or co request
+Mode before cleanup: Software | Hardware return verified
+Check for unintended input, app launches and original profile. No SSH or copy connection.
+ExitCode=0
