@@ -430,3 +430,70 @@ fn missing_crown_link_cannot_pass_even_when_both_windows_switched() {
             .contains("PWA link=Missing | Crown=Some(Unavailable)")
     );
 }
+
+#[test]
+fn apps_825c3fb_matches_two_new_windows_and_separate_crown_dispatch() {
+    // The fixture records counts, not timing, input order or screen contents.
+    let fixture = include_str!("../../tests/fixtures/apps-825c3fb.txt");
+    let mut io = Device::default();
+    let sink = Sink::default();
+    sink.result.set(AppResult::Opening);
+    let report = run(
+        &mut io,
+        || false,
+        || {
+            let mut t = Trial::new(true);
+            send(&mut t, &sink, keys(0));
+            for (slot, key) in [0, 1, 5].into_iter().enumerate() {
+                click(&mut t, &sink, key);
+                t.sample(None, None, [0; 2], &sink).unwrap();
+                t.settle(
+                    slot,
+                    if key == 5 {
+                        AppResult::Dispatched
+                    } else {
+                        AppResult::Opened
+                    },
+                );
+                t.sample(None, Some(1), [0; 2], &sink).unwrap();
+            }
+            t.report.scans = [
+                Scan {
+                    package: Package::Unified,
+                    requested: true,
+                    ..Default::default()
+                },
+                Scan {
+                    terminal: 4,
+                    images: 4,
+                    eligible: 4,
+                    package: Package::Terminal,
+                    requested: true,
+                    ..Default::default()
+                },
+            ];
+            t.report.end = End::Complete;
+            Ok::<_, ()>(t.report)
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!io.software && io.frames.is_empty());
+    assert_eq!(report.expected_attempts(), io.writes.len() + 3);
+    assert_eq!(report.confirmed(), 2);
+    assert!(report.passed());
+    let mut lines = fixture.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", report.expected_attempts())
+    );
+    assert_eq!(
+        lines.by_ref().take(5).collect::<Vec<_>>().join("\n"),
+        report.to_string()
+    );
+    assert_eq!(
+        lines.next(),
+        Some("Mode before cleanup: Software | Hardware return verified")
+    );
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}

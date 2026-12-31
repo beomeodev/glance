@@ -56,7 +56,7 @@ cargo run --release --locked -- enumerate
 
 [P5 G키와 왼쪽 다이얼 시험](docs/P5-KEYS.md)에서 9가지 입력과 안내창의 양방향 스크롤 수신을 확인했다. ChatGPT 데스크톱 창이 없고 Windows Terminal 후보가 여럿이라 창을 전환하지 못했다.
 
-[P5 앱 실행 시험](docs/P5-APPS.md)은 일반 프로필의 G1 ChatGPT, G2 Windows Terminal, G6 Crown PWA를 한 번에 확인한다. 터미널 G6은 미할당이고 상단 F6은 바뀌지 않는다. 실제 앱 실행과 원격 셸 연동은 검증 전이다.
+[P5 앱 실행 시험](docs/P5-APPS.md)은 일반 프로필의 G1 ChatGPT, G2 Windows Terminal, G6 Crown PWA를 한 번에 확인한다. 터미널 G6은 미할당이고 상단 F6은 바뀌지 않는다. Windows에서 세 앱 실행과 Hardware 복귀를 확인했다. 단일 창 복원과 원격 셸 연동은 검증 전이다.
 
 [P4 A 마우스 정보 확인](docs/P4-A.md)에서 Bluetooth 직결 후보는 없었고 Logitech `046D:C548`이 관측됐다. 사용자가 USB 수신기 연결을 확인했다. 이 번호로는 수신기에 연결된 마우스 모델까지 알 수 없다.
 

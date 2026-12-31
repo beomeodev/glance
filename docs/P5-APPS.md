@@ -2,6 +2,12 @@
 
 Windows 11 x64용 서명되지 않은 시험 빌드다. K100 RGB OPX USB 1B1C:1B7C 한 대와 **Glance 안내창**에서만 세 동작을 확인한다. 입력 시험은 최대 55초다. 기존 G키·다이얼 시험을 반복할 필요가 없다.
 
+## 825c3fb 실기 결과
+
+사용자는 G1의 ChatGPT, G2의 Windows Terminal, G6의 Crown이 모두 정상 실행됐다고 확인했다. [Windows 로그](../tests/fixtures/apps-825c3fb.txt)에는 세 키가 각각 한 번씩 기록됐다. Glance는 ChatGPT 창이 없고 Terminal 창 후보가 4개인 상태에서 두 앱의 새 창이 전경에 나타난 것을 확인했다. Crown은 PWA 실행 요청까지 기록했고 실제 창은 사용자가 확인했다.
+
+HID 송신 시도는 10회였고 `Window switches=2/2`, `result=MATCH`, 종료 코드 0이었다. 정리 직전 Software에서 Hardware로 복귀한 것을 확인했다.
+
 ## 한 번 실행하기
 
 1. 작업을 저장하고 iCUE를 정상 종료한다. 평소 조명과 입력을 확인한다. **G키에 위험한 매크로가 있으면 진행하지 않는다.** ChatGPT 데스크톱은 닫힌 채로 두고, 열려 있는 브라우저와 여러 Windows Terminal 창은 그대로 둔다. Crown 바로가기를 바꾸지 않는다.

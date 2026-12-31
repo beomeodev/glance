@@ -1,0 +1,9 @@
+Glance HID write attempts=10
+App clicks G1/G2/G6=[1, 1, 1] | end=Complete
+G1 | Classic=0 unified=0 images=0 eligible=0 minimized=false package=Unified requested=true | ChatGPT=Some(Opened)
+G2 | terminal=4 images=4 eligible=4 minimized=false package=Terminal requested=true | Terminal=Some(Opened)
+G6 | PWA link=Ready | Crown=Some(Dispatched) | visual check required
+Window switches=2/2 | result=MATCH
+Mode before cleanup: Software | Hardware return verified
+Check ChatGPT, Terminal, Crown, typing and original profile. No simulated keys or terminal input.
+ExitCode=0
