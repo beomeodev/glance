@@ -1,8 +1,8 @@
 {
-  "build": "bd7c99e",
-  "archive": "Glance-P5Pane-win-x64-bd7c99e.zip",
-  "sha256": "3943c6dd13658096749c0c7c39fb32da1ac40f7379429825f322bd8cc51cb6aa",
-  "exe": "ab298f82680a2e1e2a66fd1e26cc37c303cd97dda525bc92a54680e29c3c255d",
+  "build": "b1c27ea",
+  "archive": "Glance-P5Tabs-win-x64-b1c27ea.zip",
+  "sha256": "4ac425a991e48cb2a45a993128d1575a31c9f0a838dfda592a880a5447b0d731",
+  "exe": "ce460b208ba72e533248b7aa62659b8151c71b827d6a702fa638076a8fa31ff3",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "pane-test"
 }
