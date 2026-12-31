@@ -167,6 +167,8 @@ GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/
 
 ## 브라우저 한영 상태 비교
 
+### 기존 기본 IME 창 조회 실험 (ab8162d)
+
 [브라우저 시험](P3-FOCUS.md)은 공용 실행기가 연 로컬 시험 페이지 한 곳에서 전경 앱 관측을 검증한다. 기존 가로 휠 시험과 임시 파일 잠금·세션 감시·일회성 표식 대조를 공유한다. 창 클래스와 실행 파일명, 프로세스 생존, 포커스 창 및 스레드, 한국어 배열을 대조한다. IME 상태를 조회하는 동안에도 다시 확인한다. 시험 단계 변경과 입력기 모드 전환은 별개로 기록한다.
 
 - [ImmGetDefaultIMEWnd](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetdefaultimewnd)로 포커스 창의 기본 입력기 창을 찾는다. 같은 브라우저 프로세스와 스레드에 속해야 한다. [SendMessageTimeoutW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw)의 호출별 제한 시간을 40ms로 두고 [WM_IME_CONTROL](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-control)로 열림·변환·열림 순서로 조회한다. 전송 실패와 값 0을 구분한다.
@@ -176,10 +178,18 @@ GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/
 
 ### 날개셋 작업 표시줄 아이콘 비교
 
-`ab8162d`에서 날개셋 표시가 한글 → A → 한글로 바뀌어도 기본 IME 창 관측은 72회 모두 OpenNative였다. 이 값은 이후 브라우저 시험에서 비교 자료로만 남긴다. [날개셋의 입력 항목](https://smlooking4u.mycafe24.com/ngs_menu1.htm)은 여러 개일 수 있다. 사용자가 한글과 영문 두 모드만 전환한다고 확인한 짧은 시험에 범위를 한정한다.
+`ab8162d`에서 날개셋 표시가 한글 → A → 한글로 바뀌어도 기본 IME 창 관측은 72회 모두 OpenNative였다. `f33c422`에서도 94회 모두 같은 분류였으므로 새 브라우저 시험에서는 이 조회를 제거했다. [날개셋의 입력 항목](https://smlooking4u.mycafe24.com/ngs_menu1.htm)은 여러 개일 수 있다. 사용자가 한글과 영문 두 모드만 전환한다고 확인한 짧은 시험에 범위를 한정한다.
 
 - 사용자가 시작 표시를 선택하고 주 모니터 작업 표시줄의 상태 글자를 가리킨 뒤 Enter를 누른다. 브라우저 표식에는 선택한 언어와 안내 단계만 든다. 대상이 맞는지 확인하기 전에는 키보드 모드에 진입하지 않는다.
-- [UI Automation의 스레드 지침](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)과 [화면 배율](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-screenscaling)을 고려해 두 스레드의 DPI 인식을 맞춘다. 별도 MTA 스레드에서 [ElementFromPoint](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation-elementfrompoint)로 지정 위치와 상위 최대 4단계만 확인한다. Explorer 소유의 표시 중인 `SystemTrayIcon`과 [경계](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-get_currentboundingrectangle)가 일치해야 한다. 이 식별자는 여러 아이콘이 공유하며 Windows 버전에 따라 다를 수 있다.
-- [Microsoft Q&A의 입력기 비교 사례](https://learn.microsoft.com/en-ca/answers/questions/5865217/how-to-get-current-ime-chinese-english-mode-from-w)는 제3자 입력기의 접근성 표시가 늦거나 고정될 수 있음을 지적한다. 문자열은 메모리에서 제한된 모드 명칭과 대조한 뒤 폐기한다. 비교 결과는 조명 판정과 분리한다. UIA 요청은 동시 1건이며 900ms 초과 시 중단한다. 중단·복귀 경로는 작업자 종료를 기다리지 않는다.
+- [UI Automation의 스레드 지침](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)과 [화면 배율](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-screenscaling)을 고려해 관련 스레드의 DPI 인식을 맞춘다. 별도 MTA 스레드에서 [ElementFromPoint](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation-elementfrompoint)로 지정 위치와 상위 최대 4단계만 확인한다. Explorer 소유의 표시 중인 `SystemTrayIcon`과 [경계](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-get_currentboundingrectangle)가 일치해야 한다. 이 식별자는 여러 아이콘이 공유하며 Windows 버전에 따라 다를 수 있다.
+- [Microsoft Q&A의 입력기 비교 사례](https://learn.microsoft.com/en-ca/answers/questions/5865217/how-to-get-current-ime-chinese-english-mode-from-w)는 제3자 입력기의 접근성 표시가 늦거나 고정될 수 있음을 지적한다. 문자열은 메모리에서 제한된 모드 명칭과 대조한 뒤 폐기한다. 비교 결과는 조명 판정과 분리한다. 경계와 명칭 조회는 동시 1건이며 900ms 초과 시 중단한다. 중단·복귀 경로는 작업자 종료를 기다리지 않는다.
 - [WindowFromPhysicalPoint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-windowfromphysicalpoint)로 작업 표시줄 소속을 확인한다. 마우스를 치운 뒤 [BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)로 아이콘 안쪽 중앙만 읽는다. 한 변은 16 논리 픽셀 이내로, 400%에서 최대 64 물리 픽셀이다. 전후 가림 확인은 화면 변경과 원자적으로 묶이지 않는다. 16×16 명암 표본에서 대비가 낮거나 모양이 불분명하면 미확인 처리한다.
-- 약 250ms 간격으로 3회 안정된 모양만 비교한다. 시작 모양은 사용자가 지정한 언어다. 첫 전환 구간에서만 뚜렷이 다른 모양 하나를 반대 언어 후보로 등록한다. 이후에는 둘 중 어디에도 해당하지 않는 모양을 보라색으로 표시한다. 첫 왕복 후 같은 모양이 한 번 더 왕복해야 통과한다. 바뀐 횟수와 안내 시각만으로 언어를 정하지 않는다. 이미지·좌표·문자열·비교용 값은 기록하지 않는다. 총 28초 안내와 31초 관측 상한, 프레임 8회 제한은 이 진단에만 적용한다.
+- `f33c422`의 28초 시험은 약 250ms 간격으로 3회 확인했다. 사용자는 아이콘 전환과 조명의 일치를 관측했고 지연을 약 1초로 느꼈다. 첫 관측 이후 두 번의 대기만으로도 약 500ms가 소요된다. 이 시험의 기록으로 전체 지연을 분해할 수 없다.
+
+### 한 번 왕복하는 조명 반응 시험
+
+- [시험 절차](P3-RESPONSIVE.md)는 최대 2분 안에 지정하고 시작 Enter부터 최대 50초 안에 한 번 왕복한다. 완료 Enter가 감지된 뒤에는 추가 프레임을 보내지 않는다. 시각별 목표가 없으며 시작 언어와 두 모드 가정은 유지한다. 안정된 다른 모양이 처음 나타나면 반대 언어로 대응시킨다. 세 번째 모양 또는 불명확한 상태는 미확인으로 표시한다. 프레임 상한은 8개다.
+- [변경 알림 등록](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation-addpropertychangedeventhandlernativearray)은 선택한 요소 하나의 Name과 HelpText로 제한한다. [이벤트 처리 지침](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-eventsforclients)에 따라 별도 MTA 작업자가 등록·해제한다. 콜백은 값에 접근하지 않고 길이 1인 큐에 시각만 전달한다. 해제 전 수신을 끄고 늦은 호출은 COM 참조가 끝날 때까지 객체를 유지한다. HID 복귀는 알림 해제를 기다리지 않는다.
+- 알림이 없어도 [GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)의 세션 입력 시각 변화로 대기를 줄인다. 입력 종류는 알 수 없고 시각이 단조롭게 증가한다고 가정하지 않는다. 이 시각과 UIA 이벤트는 관측을 앞당기는 힌트다. 색은 실제 모양을 대조해 결정한다.
+- 대기 중에는 40ms 이내 간격으로 세션 입력 시각만 확인하고 기본 아이콘 관측 간격은 240ms다. 알림 또는 입력 시각 변화 후 180ms 동안과 모양 확인 중에는 약 20ms 간격으로 관측한다. 새 모양은 최소 36ms에 걸쳐 3회, 이미 등록된 모양은 최소 16ms에 걸쳐 2회 같은 분류와 모양이 관측돼야 한다. 관측 공백이 1.5초를 넘으면 중단한다. 이 간격은 한시적 진단용이며 상주 비용과 실기 지연은 별도 검증한다.
+- 첫 점등을 제외하고 모양을 처음 확인한 때부터 장치 응답까지의 밀리초를 기록한다. 최초 관측 시점의 세션 입력 경과 시간이 1초 이내이면 그 경과 시간도 더해 별도 표시한다. 입력기 표시 갱신, 키를 놓는 동작, 장치 응답과 가시적 점등 간 차이까지 구분할 수는 없다.
