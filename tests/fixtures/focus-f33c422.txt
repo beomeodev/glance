@@ -1,0 +1,3 @@
+Browser IME | samples=[20, 18, 19, 19, 18] | observations=[Mode(OpenNative)] | conversion=[First]
+Tray | declared=Korean | icons=[First, Second, First, Second, First, Second] | accessibility=[First, Second, First, Second, First, Second] | labels=[Unknown]
+Settled=[Korean, English, Korean, Korean, English] | lights=[Korean, English, Korean, English, Korean, English] | frame ACKs=6 | end=Complete pair=CHECK
