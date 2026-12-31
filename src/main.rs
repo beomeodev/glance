@@ -596,7 +596,7 @@ fn checked_hold_requires_three_intermediate_software_replies_and_final_software(
 #[cfg(windows)]
 fn focus_test() -> ExitCode {
     println!(
-        "P3 focus | K100 1B7C | 28s browser IME + selected tray icon | no text or key injection"
+        "P3 focus | K100 1B7C | self-paced tray icon | one round trip, Enter to finish | up to 50s"
     );
     let result = glance::windows::focus_trial();
     let code = dashboard_result(result, |s| {

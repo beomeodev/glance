@@ -9,23 +9,29 @@ use super::{
     tray_pixels::{self, Tray},
 };
 use crate::{
-    focus_trial::{Glyph, Observation, Observer},
+    focus_trial::{Glyph, Observation, Observer, Wake},
     light_trial::HoldGuide,
     lights::Language,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::RECT,
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+    System::SystemInformation::GetTickCount,
     UI::{
         HiDpi::{
             DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             SetThreadDpiAwarenessContext,
         },
+        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
         WindowsAndMessaging::GetPhysicalCursorPos,
     },
 };
@@ -99,7 +105,7 @@ impl Monitor {
         })
     }
 
-    fn current(&mut self) -> Result<Option<Info>, ProbeError> {
+    fn current(&mut self, refresh: bool) -> Result<Option<Info>, ProbeError> {
         if let Some(sent) = self.sent {
             if sent.elapsed() > Duration::from_millis(900) {
                 return Err(ProbeError::IconTimeout);
@@ -125,9 +131,9 @@ impl Monitor {
             }
         }
         if self.sent.is_none()
-            && self
-                .latest
-                .is_none_or(|(_, at)| at.elapsed() >= Duration::from_millis(450))
+            && self.latest.is_none_or(|(_, at)| {
+                at.elapsed() >= Duration::from_millis(if refresh { 100 } else { 450 })
+            })
         {
             self.request
                 .try_send(())
@@ -141,7 +147,74 @@ impl Monitor {
     }
 }
 
+// The clock is used only as a hint to recheck the icon. It contains
+// neither a key code nor the kind of input that last reached this session.
+fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: local, sized output for this synchronous call.
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+}
+
+// Keep subscription registration and removal on one MTA worker. The
+// existing metadata checker remains independent if the provider stalls.
+struct Notices {
+    wake: Receiver<Instant>,
+    _keep_alive: SyncSender<Instant>,
+    stop: SyncSender<()>,
+    stopped: Receiver<()>,
+    registered: Arc<AtomicBool>,
+}
+
+impl Notices {
+    fn start(tray: &Tray) -> Self {
+        let point = tray.point();
+        let pid = tray.pid();
+        let (tx, wake) = sync_channel(1);
+        let (stop, done) = sync_channel(1);
+        let (exit, stopped) = sync_channel(1);
+        let registered = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&registered);
+        let sender = tx.clone();
+        // A missing subscription only disables the event-driven shortcut.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let Ok(_dpi) = Dpi::enter() else {
+                return;
+            };
+            let subscription: Option<tray_access::Subscription> =
+                tray_access::subscribe(point, pid, sender);
+            if let Some(active) = subscription {
+                flag.store(true, Ordering::Release);
+                let _ = done.recv();
+                drop(active);
+            }
+            let _ = exit.try_send(());
+        });
+        Self {
+            wake,
+            _keep_alive: tx,
+            stop,
+            stopped,
+            registered,
+        }
+    }
+}
+
+impl Drop for Notices {
+    fn drop(&mut self) {
+        // The owning guide is dropped only after the hardware cleanup.
+        let _ = self.stop.try_send(());
+        let _ = self.stopped.recv_timeout(Duration::from_millis(120));
+    }
+}
+
 pub(super) struct Guide {
+    notices: Option<Notices>,
+    first_read: Cell<bool>,
+    last_input: Cell<Option<u32>>,
+    refresh: Cell<bool>,
     page: Page,
     target: FocusTarget,
     start: Instant,
@@ -156,12 +229,18 @@ impl Guide {
         let dpi = Dpi::enter()?;
         let page = Page::open(Kind::Focus).map_err(ProbeError::Page)?;
         let waiting = Instant::now();
-        while waiting.elapsed() < Duration::from_secs(60) && page.ready() && !console::interrupted()
+        while waiting.elapsed() < Duration::from_secs(120)
+            && page.ready()
+            && !console::interrupted()
         {
             if let Some(target) = FocusTarget::bind(page.tag()).map_err(ProbeError::Browser)? {
                 let start = Instant::now();
                 let tray = Tray::locate().map_err(ProbeError::Tray)?;
-                let guide = Self {
+                let mut guide = Self {
+                    notices: None,
+                    first_read: Cell::new(true),
+                    last_input: Cell::new(None),
+                    refresh: Cell::new(false),
                     monitor: RefCell::new(Monitor::start(&tray)?),
                     tray,
                     page,
@@ -171,6 +250,8 @@ impl Guide {
                     fault: RefCell::new(None),
                 };
                 guide.prepare()?;
+                guide.notices = Some(Notices::start(&guide.tray));
+                guide.last_input.set(last_input());
                 return Ok(guide);
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -185,7 +266,8 @@ impl Guide {
     fn prepare(&self) -> Result<(), ProbeError> {
         let point = self.tray.point();
         let mut failed = ProbeError::IconTimeout;
-        while self.elapsed_ms() < 6_000 {
+        let mut clear_since = None;
+        while self.elapsed_ms() < 40_000 {
             match self.phase() {
                 Some(0) => {
                     let mut cursor = point;
@@ -203,11 +285,26 @@ impl Guide {
                     // Wait for the user to move away and the hover effect
                     // to end. No icon reads before this page transition.
                     match self.icon() {
-                        Ok(Some((_, Some(_)))) if self.phase() == Some(1) => return Ok(()),
-                        Ok(Some(_)) => failed = ProbeError::IconUnclear,
+                        Ok(Some((_, Some(_)))) if self.phase() == Some(1) => {
+                            if clear_since.get_or_insert_with(Instant::now).elapsed()
+                                >= Duration::from_millis(250)
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Ok(Some(_)) => {
+                            clear_since = None;
+                            failed = ProbeError::IconUnclear;
+                        }
                         Ok(None) => {}
-                        Err(ProbeError::Accessibility(e)) => failed = ProbeError::Accessibility(e),
-                        Err(e @ ProbeError::Tray(tray_pixels::Failure::Hover)) => failed = e,
+                        Err(ProbeError::Accessibility(e)) => {
+                            clear_since = None;
+                            failed = ProbeError::Accessibility(e);
+                        }
+                        Err(e @ ProbeError::Tray(tray_pixels::Failure::Hover)) => {
+                            clear_since = None;
+                            failed = e;
+                        }
                         Err(e) => return Err(e),
                     }
                 }
@@ -219,7 +316,11 @@ impl Guide {
     }
 
     fn icon(&self) -> Result<Option<(Info, Option<Glyph>)>, ProbeError> {
-        let Some(info) = self.monitor.borrow_mut().current()? else {
+        let Some(info) = self
+            .monitor
+            .borrow_mut()
+            .current(self.refresh.replace(false))?
+        else {
             return Ok(None);
         };
         let image = self.tray.sample(info.bounds).map_err(ProbeError::Tray)?;
@@ -229,7 +330,7 @@ impl Guide {
 
 impl HoldGuide for Guide {
     fn begin(&self) -> bool {
-        self.elapsed_ms() < 6_500 && self.phase() == Some(1)
+        self.elapsed_ms() < 42_000 && self.phase() == Some(1)
     }
     fn cancelled(&self) -> bool {
         !self.begin()
@@ -251,35 +352,85 @@ impl Observer for Guide {
         self.target.phase(self.page.tag())
     }
 
+    fn subscribed(&self) -> bool {
+        self.notices
+            .as_ref()
+            .is_some_and(|n| n.registered.load(Ordering::Acquire))
+    }
+
     fn read(&self) -> Option<Observation> {
-        self.phase()?;
-        let mut observation = self.target.read(self.page.tag())?;
-        if observation.step == 6 {
-            return Some(observation);
+        let before = self.phase()?;
+        if !matches!(before, 1 | 6) {
+            return None;
         }
-        let step = self.phase()?;
-        if step != observation.step {
-            return Some(Observation {
-                step,
-                ..Default::default()
-            });
+        // Device discovery can outlast the preparation sample. Allow a
+        // bounded refresh before the first frame without using stale bounds.
+        let first = self.first_read.replace(false);
+        let until = Instant::now() + Duration::from_millis(240);
+        let (info, glyph) = loop {
+            if let Some(pair) = self
+                .icon()
+                .map_err(|error| self.fault.replace(Some(error)))
+                .ok()?
+            {
+                break pair;
+            }
+            if !first || Instant::now() >= until {
+                self.fault.replace(Some(ProbeError::IconTimeout));
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            if self.phase()? != 1 {
+                return None;
+            }
+        };
+        let after = self.phase()?;
+        if after < before {
+            return None;
         }
-        if let Some((info, glyph)) = self
-            .icon()
-            .map_err(|error| self.fault.replace(Some(error)))
-            .ok()?
-        {
-            observation.glyph = glyph;
-            observation.label = info.label;
-            observation.token = info.token;
+        // SAFETY: same wrapping millisecond domain as LASTINPUTINFO.
+        let tick = unsafe { GetTickCount() };
+        let age = last_input().map(|stamp| u64::from(tick.wrapping_sub(stamp)));
+        Some(Observation {
+            finish: after == 6,
+            glyph,
+            label: info.label,
+            token: info.token,
+            activity_age: age,
+        })
+    }
+
+    fn wait(&self, ms: u64) -> Wake {
+        let mut wake = Wake::default();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(ms);
+        let earliest = start + Duration::from_millis(ms.min(16));
+        let Some(notices) = self.notices.as_ref() else {
+            std::thread::sleep(Duration::from_millis(ms));
+            return wake;
+        };
+        while Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // Wait on the selected element's notification. The only fallback
+            // between slow samples is a session last-input tick, no HID I/O.
+            if let Ok(at) = notices
+                .wake
+                .recv_timeout(left.min(Duration::from_millis(40)))
+            {
+                wake.notice = at.elapsed() <= Duration::from_millis(300);
+            }
+            let stamp = last_input();
+            if let (Some(prev), Some(current)) = (self.last_input.replace(stamp), stamp) {
+                wake.activity = prev != current;
+            }
+            if wake.notice || wake.activity {
+                if let Some(delay) = earliest.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(delay);
+                }
+                self.refresh.set(true);
+                break;
+            }
         }
-        let step = self.phase()?;
-        if step != observation.step {
-            return Some(Observation {
-                step,
-                ..Default::default()
-            });
-        }
-        Some(observation)
+        wake
     }
 }

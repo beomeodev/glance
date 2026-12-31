@@ -8,7 +8,9 @@ use std::{
 };
 
 #[cfg(windows)]
-pub(super) use native::{Failure, Info, inspect};
+mod notify;
+#[cfg(windows)]
+pub(super) use native::{Failure, Info, Subscription, inspect, subscribe};
 
 // This ID is shared by several notification icons. A match alone says
 // nothing about the input language. Never search all matching siblings.
@@ -80,10 +82,12 @@ fn contains([left, top, right, bottom]: [i32; 4], [x, y]: [i32; 2]) -> bool {
 
 #[cfg(windows)]
 mod native {
-    use super::{Language, contains, metadata, tray_id};
+    use super::{Language, contains, metadata, notify, tray_id};
     use std::{
         ffi::c_void,
         ptr::{null, null_mut},
+        sync::mpsc::SyncSender,
+        time::Instant,
     };
     use windows_sys::{
         Win32::{
@@ -128,7 +132,17 @@ mod native {
         point: unsafe extern "system" fn(Ptr, POINT, *mut Ptr) -> HRESULT,
         _skip8: [usize; 8],
         raw_walker: unsafe extern "system" fn(Ptr, *mut Ptr) -> HRESULT,
+        _skip17: [usize; 17],
+        // Slots 34 and 36. NativeArray takes PROPERTYID*, not a SAFEARRAY.
+        add: unsafe extern "system" fn(Ptr, Ptr, i32, Ptr, Ptr, *mut i32, i32) -> HRESULT,
+        _safe_array: usize,
+        remove: unsafe extern "system" fn(Ptr, Ptr, Ptr) -> HRESULT,
     }
+
+    const _: () = {
+        assert!(std::mem::offset_of!(Client, add) == 34 * size_of::<usize>());
+        assert!(std::mem::offset_of!(Client, remove) == 36 * size_of::<usize>());
+    };
 
     #[repr(C)]
     struct Walker {
@@ -221,7 +235,7 @@ mod native {
             Ok(())
         }
 
-        fn info(&self, point: POINT) -> Result<Info, Failure> {
+        fn bounds(&self, point: POINT) -> Result<RECT, Failure> {
             let mut offscreen = 1;
             let mut bounds = RECT::default();
             // SAFETY: current properties have out parameters of type BOOL and RECT.
@@ -239,6 +253,10 @@ mod native {
                     return Err(Failure::Bounds);
                 }
             }
+            Ok(bounds)
+        }
+
+        fn info(&self, bounds: RECT) -> Info {
             let name = self.text(self.table().name);
             let help = self.text(self.table().help);
             let (label, token) = match (
@@ -248,11 +266,11 @@ mod native {
                 (Some(name), Some(help)) => metadata(name, help),
                 _ => (Language::Unknown, None),
             };
-            Ok(Info {
+            Info {
                 bounds,
                 label,
                 token,
-            })
+            }
         }
     }
 
@@ -264,14 +282,23 @@ mod native {
         }
     }
 
+    // Keep this exact element and client through unregistration. Raw COM
+    // pointers prevent moving them to another thread. Drop the apartment last.
+    struct Selection {
+        element: Com<Element>,
+        client: Com<Client>,
+        bounds: RECT,
+        _apartment: Apartment,
+    }
+
     /// The caller has checked the physical point is in the visible Explorer
     /// taskbar. Run on a worker with no windows. UIA may block its caller.
-    pub(in crate::windows) fn inspect(point: POINT, explorer_pid: u32) -> Result<Info, Failure> {
+    fn select(point: POINT, explorer_pid: u32) -> Result<Selection, Failure> {
         // SAFETY: this worker owns the apartment guard until the last release.
         if unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) } < 0 {
             return Err(Failure::Apartment);
         }
-        let _apartment = Apartment;
+        let apartment = Apartment;
         // SAFETY: CoCreateInstance requests IUIAutomation. The point method
         // returns IUIAutomationElement and the walker is IUIAutomationTreeWalker.
         let (client, mut element) = unsafe {
@@ -299,9 +326,13 @@ mod native {
                 .and_then(Text::units)
                 .is_some_and(tray_id)
             {
-                let info = element.info(point)?;
-                element.verify_pid(explorer_pid)?;
-                return Ok(info);
+                let bounds = element.bounds(point)?;
+                return Ok(Selection {
+                    element,
+                    client,
+                    bounds,
+                    _apartment: apartment,
+                });
             }
             if depth == 4 {
                 break;
@@ -320,6 +351,67 @@ mod native {
             }
         }
         Err(Failure::NotTrayIcon)
+    }
+
+    pub(in crate::windows) fn inspect(point: POINT, explorer_pid: u32) -> Result<Info, Failure> {
+        let selected = select(point, explorer_pid)?;
+        let info = selected.element.info(selected.bounds);
+        selected.element.verify_pid(explorer_pid)?;
+        Ok(info)
+    }
+
+    #[must_use = "dropping this guard removes the property listener"]
+    pub(in crate::windows) struct Subscription {
+        sink: notify::Sink,
+        selected: Selection,
+    }
+
+    pub(in crate::windows) fn subscribe(
+        point: POINT,
+        explorer_pid: u32,
+        wake: SyncSender<Instant>,
+    ) -> Option<Subscription> {
+        const TREE_SCOPE_ELEMENT: i32 = 1;
+        let selected = select(point, explorer_pid).ok()?;
+        selected.element.verify_pid(explorer_pid).ok()?;
+        let sink = notify::Sink::new(wake);
+        let mut properties = notify::PROPERTIES;
+        let client = &selected.client;
+        // SAFETY: use this one validated tray icon with no descendants or
+        // cache request. The input array is valid for the registration call.
+        let status = unsafe {
+            (client.table().add)(
+                client.0.cast(),
+                selected.element.0.cast(),
+                TREE_SCOPE_ELEMENT,
+                null_mut(),
+                sink.ptr(),
+                properties.as_mut_ptr(),
+                properties.len() as i32,
+            )
+        };
+        if status != S_OK {
+            return None;
+        }
+        sink.enable(true);
+        Some(Subscription { sink, selected })
+    }
+
+    impl Drop for Subscription {
+        fn drop(&mut self) {
+            self.sink.enable(false);
+            let client = &self.selected.client;
+            // SAFETY: same MTA worker, same live client, element and sink.
+            // Even if removal fails, outstanding UIA references own an
+            // inert handler until their last Release. Never block HID here.
+            unsafe {
+                (client.table().remove)(
+                    client.0.cast(),
+                    self.selected.element.0.cast(),
+                    self.sink.ptr(),
+                );
+            }
+        }
     }
 }
 

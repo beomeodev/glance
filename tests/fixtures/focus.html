@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-MgCkxD2v5Psh/rqCPEAIiPKMhjvfbcOn00YUvzQSflg='; style-src 'sha256-PvlbD8wpjwi8Mkw4wbO/8BKBbD1T4G1AswoSYdefN04='; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bpre/uIMNvzvSPFBXi4XfISLPMDdbDhRij7nQn07nFI='; style-src 'sha256-gDUsnnc6DG8WMgcf/t7VXJLkQh4qiV/ewZX6YZPhKBs='; base-uri 'none'; form-action 'none'">
 <title>Glance · 브라우저 한영 시험</title>
 <style>
 * { box-sizing: border-box }
@@ -17,7 +17,7 @@ body {
   letter-spacing: -.02em;
   word-break: keep-all;
 }
-header, .brand, .guide, footer, aside, aside span {
+header, .brand, footer, aside, aside span {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -55,19 +55,33 @@ ol {
 }
 li { border-top: 5px solid #e4ebf2; padding-top: 10px }
 li b { font-variant-numeric: tabular-nums; margin-right: .55em }
-[data-step="prepare"] li:first-child, [data-step="match"] li:nth-child(2),
-[data-step="check"] li:nth-child(3), [data-step="done"] li { border-color: #098577; color: #067364 }
+[data-step="prepare"] li:first-child, [data-step="observe"] li:nth-child(2),
+[data-step="done"] li:last-child { border-color: #098577; color: #067364 }
 .guide { margin: clamp(16px, 4vh, 36px) 0 clamp(16px, 3vh, 28px) }
 h1 { margin: 0; font-size: clamp(22px, 3.1vw, 34px); letter-spacing: -.05em; line-height: 1.32 }
 #stage { margin: 0 0 6px; font-size: 16px; color: #067364; font-weight: 700 }
 p { margin: 10px 0 0; color: #455e75; font-size: clamp(15px, 1.6vw, 18px) }
-#clock {
-  flex: none;
-  font-size: clamp(20px, 3.2vw, 38px);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: #067364;
+#sequence { display: none }
+[data-step="observe"] #sequence {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: .55em 1.3em;
+  margin: 0 0 1.25em;
+  font-size: clamp(15px, 1.6vw, 19px);
 }
+dt { font-weight: 700 }
+dt::before {
+  content: "";
+  display: inline-block;
+  width: .8em;
+  height: .8em;
+  border-radius: 50%;
+  margin-right: .5em;
+  background: var(--lamp);
+}
+[data-state="H1"] dt, [data-state="E1"] dt:nth-of-type(2) { --lamp: #265ce0 }
+[data-state="E1"] dt, [data-state="H1"] dt:nth-of-type(2) { --lamp: #ed8900 }
+dd { margin: 0 }
 #choices {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -128,9 +142,9 @@ kbd { font: inherit; border: 1px solid #b9c7d6; background: #fff; padding: 2px 7
 @media (max-width: 620px) {
   li b { display: block }
   ol, footer, header { font-size: 13px }
-  .guide { align-items: start; flex-direction: column-reverse; gap: 6px }
+  [data-step="observe"] #sequence { gap: .4em .7em }
 }
-@media (max-height: 630px), (max-width: 620px) {
+@media (max-height: 670px), (max-width: 620px) {
   body { padding-block: 10px }
   main { padding-block: 18px; margin-block: 12px }
   .guide, aside { margin-block: 12px }
@@ -140,21 +154,23 @@ kbd { font: inherit; border: 1px solid #b9c7d6; background: #fff; padding: 2px 7
 </style>
 </head>
 <body>
-<header><span class="brand">Glance</span><span>K100　/　브라우저 한영 시험　·　28초</span></header>
+<header><span class="brand">Glance</span><span>K100　/　브라우저 한영 시험</span></header>
 <main>
   <ol aria-label="시험 순서">
     <li><b>01</b>시작 표시 선택</li>
-    <li><b>02</b>첫 왕복 · 색 맞춤</li>
-    <li><b>03</b>두 번째 왕복 · 확인</li>
+    <li><b>02</b>한/영 두 번</li>
+    <li><b>03</b>Enter로 종료</li>
   </ol>
-  <div class="guide">
-    <div role="status">
-      <p id="stage">준비 · 60초 안에 시작하세요</p>
-      <h1 id="heading">지금 보이는 날개셋 한영 표시를 선택하세요</h1>
-      <p id="hint">화면 아래 작업 표시줄에서 날개셋 로고를 건너뛰고 한/영에 따라 바뀌는 글자를 찾으세요.</p>
-    </div>
-    <span id="clock" role="timer" aria-label="이번 단계 남은 시간"></span>
+  <div class="guide" role="status">
+    <p id="stage">준비</p>
+    <h1 id="heading">지금 보이는 날개셋 한영 표시를 선택하세요</h1>
+    <p id="hint">화면 아래 작업 표시줄에서 날개셋 로고를 건너뛰고 한/영에 따라 바뀌는 글자를 찾으세요.</p>
   </div>
+  <dl id="sequence" aria-label="A 키의 색에 따라 할 일">
+    <dt id="first"></dt><dd><kbd>한/영</kbd> 한 번</dd>
+    <dt id="second"></dt><dd><kbd>한/영</kbd> 한 번 더</dd>
+    <dt id="last"></dt><dd><kbd>Enter</kbd> 종료</dd>
+  </dl>
   <div id="choices" role="group" aria-label="현재 한영 표시">
     <button id="hangul" type="button" aria-pressed="false">한/가로 시작</button>
     <button id="english" type="button" aria-pressed="false">A로 시작</button>
@@ -174,9 +190,9 @@ const root = document.documentElement
 const nonce = root.dataset.glance
 const byId = id => document.getElementById(id)
 const editor = byId('editor')
-const limit = performance.now() + 60000
-const ends = [2000, 8000, 13000, 18000, 23000, 28000]
-let state = 'W0', choice, start, timer, phase = -1
+const PREPARE_MS = 120000
+const TRIAL_MS = 50000
+let state = 'W0', choice, timer, deadline = performance.now() + PREPARE_MS
 
 // H/E records the user's selection, never a reading of the IME or keyboard.
 function show(next, step) {
@@ -195,54 +211,40 @@ function cancel() {
   show('X0', 'cancel')
   editor.disabled = true
   editor.placeholder = '중단된 시험은 다시 시작되지 않아요'
-  byId('clock').textContent = ''
   guide('중단', '안내를 중단했어요', 'Glance 결과 창에서 복귀 여부를 확인한 후 이 탭을 닫으세요.')
   byId('note').textContent = '시험이 끝날 때까지 Glance 창을 열어 두세요.'
 }
 function ready() {
   return document.visibilityState === 'visible' && document.hasFocus() && document.activeElement === editor
 }
-function compare(hangul) {
-  return hangul ? ' A 키와 상단 3 키가 모두 파란색인지 보세요.' : ' A 키는 주황색이고 상단 3 키는 꺼져 있는지 보세요.'
+function begin() {
+  deadline = performance.now() + TRIAL_MS
+  show(choice + '0', 'prepare')
+  guide('준비', '마우스를 그대로 두세요', '포인터가 한영 표시 위에 있어야 해요. 아직 클릭하거나 움직이지 마세요.')
+  editor.placeholder = '한/영 키는 잠시 후에 눌러요'
+  byId('note').textContent = '창을 바꾸거나 다른 곳을 클릭하면 중단돼요. 최대 50초 동안 진행할 수 있어요.'
+  clearTimeout(timer)
+  timer = setTimeout(observe, 2000)
 }
-function promptPhase() {
-  if (phase === 0) {
-    guide('준비', '마우스를 그대로 두세요', '포인터가 한영 표시 위에 있어야 해요. 아직 클릭하거나 움직이지 마세요.')
-    editor.placeholder = '한/영 키는 잠시 후에 눌러요'
-    byId('note').textContent = '이제 다른 곳을 클릭하거나 창을 바꾸면 시험이 중단돼요.'
-    show(choice + '0', 'prepare')
-  } else if (phase === 1) {
-    guide('시작 조명 비교', '마우스를 이 페이지로 옮기세요', '클릭하지 말고 기다리세요.' + compare(choice === 'H'))
-    editor.placeholder = '안내가 바뀌면 한/영을 한 번씩만 누르세요'
-    show(choice + '1', 'prepare')
-  } else if (phase < 6) {
-    const returning = phase === 3 || phase === 5
-    const hangul = returning ? choice === 'H' : choice === 'E'
-    const lap = phase < 4 ? '첫 왕복 · 색 맞춤' : '두 번째 왕복 · 확인'
-    guide(lap, (phase - 1) + '/4　한/영 한 번 → ' + (hangul ? '한글 한/가' : '영문 A'),
-      '작업 표시줄과 조명을 비교하세요.' + compare(hangul))
-    editor.placeholder = '조명이 그대로여도 더 누르지 마세요'
-    show(choice + phase, phase < 4 ? 'match' : 'check')
-  } else {
-    guide('안내 종료', '전환 안내가 끝났어요', '이 탭을 3초 더 열어 두세요. 원래 조명이 돌아오면 탭을 닫고 Glance 결과 창을 확인하세요.')
-    editor.placeholder = '복귀할 때까지 잠시 기다리세요'
-    byId('clock').textContent = ''
-    show(choice + '6', 'done')
-  }
+function observe() {
+  const remaining = deadline - performance.now()
+  if (!ready() || remaining <= 0) return cancel()
+  const initial = choice === 'H' ? '파란색' : '주황색'
+  const other = choice === 'H' ? '주황색' : '파란색'
+  byId('first').textContent = initial + '이 켜지면'
+  byId('second').textContent = other + '으로 바뀌면'
+  byId('last').textContent = initial + '으로 돌아오면'
+  guide('한 번 왕복', '마우스를 이 페이지로 옮기고 A 키를 보세요', '클릭하지 말고 색이 바뀔 때까지 천천히 기다리세요. 한/영은 두 번이면 충분해요.')
+  editor.placeholder = '색이 안 바뀌면 더 누르지 말고 Enter로 끝내세요'
+  show(choice + '1', 'observe')
+  timer = setTimeout(cancel, remaining)
 }
-function tick() {
-  if (state === 'X0' || !ready()) return cancel()
-  const elapsed = performance.now() - start
-  if (phase < 0 || elapsed >= ends[phase]) {
-    phase++
-    // Do not catch up on prompts that the user never had a chance to see.
-    if (phase < ends.length && elapsed >= ends[phase]) return cancel()
-    promptPhase()
-    if (phase === ends.length) return
-  }
-  const remaining = ends[phase] - elapsed
-  byId('clock').textContent = Math.ceil(remaining / 1000) + '초'
-  timer = setTimeout(tick, remaining % 1000 || 1000)
+function finish() {
+  clearTimeout(timer)
+  show(choice + '6', 'done')
+  guide('안내 종료', '종료를 요청했어요', '이 탭을 3초 더 열어 두세요. 원래 조명이 돌아오면 탭을 닫고 Glance 결과 창을 확인하세요.')
+  editor.placeholder = '복귀할 때까지 잠시 기다리세요'
+  byId('note').textContent = '복귀할 때까지 이 탭과 Glance 창을 열어 두세요.'
 }
 
 for (const [id, mode] of [['hangul', 'H'], ['english', 'E']]) {
@@ -266,11 +268,10 @@ window.addEventListener('keydown', e => {
   if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return
   if (e.target !== editor || !ready()) return
   e.preventDefault()
-  if (state !== 'W0' || !choice || !e.isTrusted || e.repeat) return
-  start = performance.now()
-  if (start >= limit) return cancel()
-  clearTimeout(timer)
-  tick()
+  if (!choice || !e.isTrusted || e.repeat || (state !== 'W0' && state !== choice + '1')) return
+  if (performance.now() >= deadline) return cancel()
+  if (state === 'W0') begin()
+  else finish()
 })
 function lostFocus() {
   if (choice) cancel()
@@ -287,7 +288,7 @@ else {
   show('W0', 'prepare')
   editor.disabled = false
   editor.focus({ preventScroll: true })
-  timer = setTimeout(cancel, 60000)
+  timer = setTimeout(cancel, PREPARE_MS)
 }
 </script>
 </body>

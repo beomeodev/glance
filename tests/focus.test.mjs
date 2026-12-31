@@ -8,6 +8,7 @@ const html = readFileSync(new URL('./fixtures/focus.html', import.meta.url), 'ut
 const nonce = '0123456789abcdef'.repeat(2)
 assert.equal(html.split('__GLANCE_NONCE__').length, 2)
 assert.match(html, /default-src 'none'/)
+assert.doesNotMatch(html, /role="timer"|setInterval/)
 assert.match(html, /base-uri 'none'; form-action 'none'/)
 assert.match(html, /<textarea id="editor" lang="ko" spellcheck="false" autocomplete="off"[^>]*disabled>/)
 assert.doesNotMatch(html, /\b(?:src|href)=|\b(?:fetch|sendBeacon|localStorage|sessionStorage|clipboard|innerHTML|console|value|cookie|indexedDB)\b/)
@@ -77,12 +78,11 @@ function fixture(token = nonce) {
       button.emit('click', extra)
     },
     key(code, extra) { return window.emit('keydown', { target: editor, code, ...extra }) },
-    heading() { return ids.get('heading').textContent },
-    state(s, seconds) {
+    sequence() { return ['first', 'second', 'last'].map(id => ids.get(id).textContent) },
+    state(s) {
       assert.equal(document.title, 'Glance-' + token + '-' + s + ' 브라우저 한영 시험')
       assert.equal(document.documentElement.dataset.state, s)
       assert.equal(editor.disabled, s === 'X0')
-      if (seconds !== undefined) assert.equal(ids.get('clock').textContent, seconds + '초')
       if (s === 'X0' || s.endsWith('6')) assert.equal(timers.size, 0)
     }
   }
@@ -116,36 +116,51 @@ function fixture(token = nonce) {
   f.state('W0')
 }
 
-// Both starting selections follow the same prompts. The timer never uses a
-// language key event to decide what the IME or keyboard is actually doing.
+// The starting selection controls guidance only. Even long pauses, extra
+// keypresses, and expired legacy phase times cannot advance the page.
 for (const mode of ['H', 'E']) {
   const f = fixture()
   const other = mode === 'H' ? 'E' : 'H'
   f.choose(other)
   f.choose(mode)
   assert.equal(f.document.activeElement, f.editor)
-  f.tick(59999)
+  f.tick(119999)
   f.state('W0')
   assert.ok(f.key(mode === 'E' ? 'NumpadEnter' : 'Enter'))
-  f.state(mode + '0', 2)
-  for (const [step, duration] of [2, 6, 5, 5, 5, 5].entries()) {
-    f.state(mode + step, duration)
-    if (step >= 2) {
-      assert.ok(f.heading().includes((step - 1) + '/4'))
-      const expected = step % 2 ? mode : other
-      assert.ok(f.heading().includes(expected === 'H' ? '한글 한/가' : '영문 A'))
-    }
+  f.state(mode + '0')
+  f.tick(1999)
+  assert.ok(f.key('Enter')) // pointer binding, no newline or early finish
+  f.state(mode + '0')
+  f.tick(1)
+  f.state(mode + '1')
+  const initial = mode === 'H' ? '파란색' : '주황색'
+  const changed = mode === 'H' ? '주황색' : '파란색'
+  assert.deepEqual(f.sequence(), [initial + '이 켜지면', changed + '으로 바뀌면', initial + '으로 돌아오면'])
+  f.choose(other)
+  for (const ms of [6000, 5000, 5000, 5000, 5000, 21999]) {
     assert.equal(f.key('Lang1'), false)
-    f.tick(duration * 1000 - 1)
-    f.state(mode + step, 1)
-    f.choose(other)
-    assert.ok(f.key('Enter')) // no newline or reset
-    f.tick(1)
+    f.tick(ms)
+    f.state(mode + '1')
   }
+  f.key('Enter', { repeat: true })
+  f.key('Enter', { isTrusted: false })
+  f.key('Enter', { target: f.window })
+  f.state(mode + '1')
+  assert.ok(f.key(mode === 'E' ? 'Enter' : 'NumpadEnter'))
   f.state(mode + '6')
   f.key('Enter')
   f.tick(60000)
   f.state(mode + '6')
+}
+
+// No transition required. Users can end with Enter even if no lights appear.
+{
+  const f = fixture()
+  f.choose('E')
+  f.key('Enter')
+  f.tick(2000)
+  f.key('Enter')
+  f.state('E6')
 }
 
 for (const interrupt of [
@@ -154,9 +169,7 @@ for (const interrupt of [
   f => f.window.emit('blur'),
   f => f.editor.emit('blur'),
   f => { f.document.visibilityState = 'hidden'; f.document.emit('visibilitychange') },
-  f => { f.document.activeElement = null; f.tick(1000) },
-  f => { f.document.hasFocus = () => false; f.tick(1000) },
-  f => f.tick(11000) // missed a whole prompt
+  f => f.tick(48000) // safety limit starts at first Enter
 ]) {
   const f = fixture()
   f.choose('H')
@@ -170,12 +183,25 @@ for (const interrupt of [
   f.state('X0')
 }
 
+// Reject focus changes and delayed handoff before showing the instructions.
+for (const pause of [
+  f => { f.document.activeElement = null; f.tick(2000) },
+  f => { f.document.hasFocus = () => false; f.tick(2000) },
+  f => f.tick(50000)
+]) {
+  const f = fixture()
+  f.choose('E')
+  f.key('Enter')
+  pause(f)
+  f.state('X0')
+}
+
 fixture('invalid').state('X0')
-for (const stop of [f => f.tick(60000), f => f.key('Escape'), f => f.editor.emit('blur')]) {
+for (const stop of [f => f.tick(120000), f => f.key('Escape'), f => f.editor.emit('blur')]) {
   const f = fixture()
   f.choose('E')
   stop(f)
   f.key('Enter')
   f.state('X0')
 }
-console.log('PASS · offline IME prompts, CSP, focus, trusted H/E selection + Enter, four transitions, cancellation and expiry')
+console.log('PASS · offline IME prompts, CSP, focus, trusted H/E selection + Enter, self-paced ending, cancellation and expiry')

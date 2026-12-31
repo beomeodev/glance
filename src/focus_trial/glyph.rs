@@ -51,49 +51,75 @@ pub(super) struct Tracker {
     second: Option<Glyph>,
     pending: Option<Glyph>,
     repeats: u8,
+    since: u64,
+    activity_age: Option<u64>,
+}
+
+pub(super) struct Stable {
+    pub mark: Match,
+    pub since: u64,
+    pub activity_age: Option<u64>,
 }
 
 impl Tracker {
-    pub(super) fn reset_pending(&mut self) {
-        self.pending = None;
-        self.repeats = 0;
+    // The same approximate shape may straddle a matching threshold.
+    // Confirm a consistent classification as well as a consistent shape.
+    fn classify(&self, sample: Option<Glyph>) -> (Match, bool) {
+        let Some(glyph) = sample else {
+            return (Match::Missing, false);
+        };
+        let Some(first) = self.first else {
+            return (Match::First, false);
+        };
+        if first.same(glyph) {
+            return (Match::First, true);
+        }
+        match self.second {
+            Some(second) if second.same(glyph) => (Match::Second, true),
+            None if first.distinct(glyph) => (Match::Second, false),
+            _ => (Match::Other, false),
+        }
     }
 
-    pub(super) fn update(&mut self, phase: u8, sample: Option<Glyph>) -> Option<Match> {
-        if !match (self.pending, sample) {
+    // Count independent frames. Even repeated wakeups in one millisecond
+    // cannot remove the minimum observation span.
+    pub(super) fn update(
+        &mut self,
+        now: u64,
+        sample: Option<Glyph>,
+        age: Option<u64>,
+    ) -> Option<Stable> {
+        let same = match (self.pending, sample) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
             _ => false,
-        } {
+        };
+        let (mark, known) = self.classify(sample);
+        if self.repeats == 0 || !same || self.classify(self.pending).0 != mark {
             self.pending = sample;
             self.repeats = 0;
+            self.since = now;
+            self.activity_age = age;
         }
         self.repeats = self.repeats.saturating_add(1);
-        if self.repeats < 3 {
+        // Known templates take two observations. Give new or ambiguous
+        // glyphs one extra observation before learning or showing unknown.
+        let (minimum, span) = if known { (2, 16) } else { (3, 36) };
+        if self.repeats < minimum || now.saturating_sub(self.since) < span {
             return None;
         }
-        let Some(current) = sample else {
-            return Some(Match::Missing);
-        };
-        // Register the user-labelled starting shape only in the first
-        // dwell. Learn at most one clearly distinct shape during the first
-        // switch. Freeze both for the return and the independent second lap.
-        if phase == 1 && self.first.is_none() {
-            self.first = Some(current);
+        if !known {
+            match mark {
+                Match::First => self.first = sample,
+                Match::Second => self.second = sample,
+                _ => {}
+            }
+            self.pending = sample;
         }
-        let Some(first) = self.first else {
-            return Some(Match::Other);
-        };
-        if first.same(current) {
-            return Some(Match::First);
-        }
-        if phase == 2 && self.second.is_none() && first.distinct(current) {
-            self.second = Some(current);
-        }
-        if self.second.is_some_and(|second| second.same(current)) {
-            Some(Match::Second)
-        } else {
-            Some(Match::Other)
-        }
+        Some(Stable {
+            mark,
+            since: self.since,
+            activity_age: self.activity_age,
+        })
     }
 }

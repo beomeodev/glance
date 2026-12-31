@@ -2,18 +2,20 @@
 //! count, or legacy IMM flag can trigger an inferred language on its own.
 mod glyph;
 use crate::{
-    ime_trial::{History, Sample},
-    light_trial::{Display, Failure, HoldGuide, check, send},
+    ime_trial::History,
+    light_trial::{Failure, HoldGuide, check, send},
     lights::Language,
+    mode::Transport,
     rgb, status_trial,
 };
 pub(crate) use glyph::Glyph;
 use std::fmt;
 
-const LIMIT_MS: u64 = 31_000;
-const INTERVAL_MS: u64 = 250;
+const LIMIT_MS: u64 = 50_000;
+const IDLE_MS: u64 = 240;
+const CONFIRM_MS: u64 = 20;
+const BURST_MS: u64 = 180;
 const MAX_FRAMES: usize = 8;
-const PHASES: usize = 5;
 
 // Separate parser from the scroll trial. Same random prefix, different
 // activation grammar. H/E are user declarations, never live readings.
@@ -35,60 +37,25 @@ pub(crate) fn marker(nonce: &str, text: &[u16]) -> Option<(u8, u8)> {
         u8::try_from(*mode).ok()?,
         u8::try_from(*step).ok()?.checked_sub(b'0')?,
     ) {
-        cue @ ((b'W' | b'X', 0) | (b'H' | b'E', 0..=6)) => Some(cue),
+        cue @ ((b'W' | b'X', 0) | (b'H' | b'E', 0 | 1 | 6)) => Some(cue),
         _ => None,
     }
 }
 
-// Legacy immdev.h GETs. A modern IME can ignore them or return stale flags.
-// The public Win32 SDK does not expose these two command IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Query {
-    Open = 0x0005,
-    Conversion = 0x0001,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Reading {
-    Mode(Sample),
-    NoIme,
-    Failed(Query),
-    Inconsistent,
-    #[default]
-    Transition,
-}
-
-pub(crate) fn korean(mut get: impl FnMut(Query) -> Option<u32>) -> Reading {
-    const IME_CMODE_RESERVED: u32 = 0xf000_0000;
-    let Some(open) = get(Query::Open) else {
-        return Reading::Failed(Query::Open);
-    };
-    if open > 1 {
-        return Reading::Inconsistent;
-    }
-    let Some(flags) = get(Query::Conversion) else {
-        return Reading::Failed(Query::Conversion);
-    };
-    if flags & IME_CMODE_RESERVED != 0 {
-        return Reading::Inconsistent;
-    }
-    let Some(after) = get(Query::Open) else {
-        return Reading::Failed(Query::Open);
-    };
-    if after != open {
-        return Reading::Inconsistent;
-    }
-    Reading::Mode(Sample::read(0x0412, Some(open == 1), Some(flags)))
-}
-
 #[derive(Default)]
 pub(crate) struct Observation {
-    pub step: u8,
-    pub reading: Reading,
-    pub conversion: Option<u32>,
+    pub finish: bool,
     pub glyph: Option<Glyph>,
     pub label: Language,
     pub token: Option<u64>,
+    // Relative age only. This is any session activity, not a key timestamp.
+    pub activity_age: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Wake {
+    pub notice: bool,
+    pub activity: bool,
 }
 
 pub(crate) trait Observer: HoldGuide {
@@ -96,6 +63,8 @@ pub(crate) trait Observer: HoldGuide {
     fn elapsed_ms(&self) -> u64;
     fn read(&self) -> Option<Observation>;
     fn phase(&self) -> Option<u8>;
+    fn wait(&self, ms: u64) -> Wake;
+    fn subscribed(&self) -> bool;
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -104,6 +73,7 @@ enum End {
     Interrupted,
     Deadline,
     Timing,
+    Unsettled,
     FrameLimit,
     Complete,
 }
@@ -118,7 +88,7 @@ enum Match {
 }
 
 // Only relative changes leave this comparison. No raw accessibility
-// fingerprint, conversion flags, or glyphs are retained in a summary.
+// fingerprint or glyphs are retained in a summary.
 #[derive(Default)]
 struct Pair<T>(Option<T>, Option<T>);
 impl<T: Copy + Eq> Pair<T> {
@@ -138,17 +108,19 @@ impl<T: Copy + Eq> Pair<T> {
 
 #[derive(Default)]
 pub struct Summary {
-    history: History<Reading>,
-    conversion: History<Match>,
     accessibility: History<Match>,
     labels: History<Language>,
     icons: History<Match>,
-    samples: [usize; PHASES],
-    settled: [Language; PHASES],
+    samples: usize,
     first: Language,
     frames: [Language; MAX_FRAMES],
     sent: usize,
-    per_phase: [usize; PHASES],
+    // Exclude the initial lighting frame in both latency series.
+    detected_ms: [u64; MAX_FRAMES - 1],
+    activity_ms: [Option<u64>; MAX_FRAMES - 1],
+    subscribed: bool,
+    notices: usize,
+    activity_wakes: usize,
     end: End,
     pub already_hardware: bool,
 }
@@ -163,14 +135,22 @@ fn opposite(lang: Language) -> Language {
 
 impl Summary {
     pub fn passed(&self) -> bool {
-        let a = self.first;
-        let b = opposite(a);
         self.end == End::Complete
-            && a != Language::Unknown
+            && self.first != Language::Unknown
             && !self.already_hardware
-            && self.per_phase == [1; PHASES]
-            && self.frames[..self.sent] == [a, b, a, b, a]
-            && self.frames[..self.sent] == self.settled
+            && self.sent >= 3
+            && self.sent % 2 == 1
+            && self.frames[..self.sent]
+                .iter()
+                .enumerate()
+                .all(|(i, &light)| {
+                    light
+                        == if i % 2 == 0 {
+                            self.first
+                        } else {
+                            opposite(self.first)
+                        }
+                })
     }
 
     pub fn expected_attempts(&self) -> usize {
@@ -182,18 +162,24 @@ impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "Browser IME | samples={:?} | observations={} | conversion={}",
-            self.samples, self.history, self.conversion
-        )?;
-        writeln!(
-            f,
             "Tray | declared={:?} | icons={} | accessibility={} | labels={}",
             self.first, self.icons, self.accessibility, self.labels
         )?;
+        writeln!(
+            f,
+            "Wake | UIA subscribed={} notice wakes={} activity wakes={} samples={}",
+            self.subscribed, self.notices, self.activity_wakes, self.samples
+        )?;
+        let changes = self.sent.saturating_sub(1);
+        writeln!(
+            f,
+            "Timing | first observation to ACK ms={:?} | recent activity to ACK ms={:?}",
+            &self.detected_ms[..changes],
+            &self.activity_ms[..changes]
+        )?;
         write!(
             f,
-            "Settled={:?} | lights={:?} | frame ACKs={} | end={:?} pair={}",
-            self.settled,
+            "Lights={:?} | frame ACKs={} | end={:?} pair={}",
             &self.frames[..self.sent],
             self.sent,
             self.end,
@@ -202,7 +188,7 @@ impl fmt::Display for Summary {
     }
 }
 
-fn observe<T: Display>(
+fn observe<T: Transport>(
     io: &mut T,
     guide: &impl Observer,
     state: &mut Summary,
@@ -213,11 +199,9 @@ fn observe<T: Display>(
     let start = io.now_ms();
     let end = start.saturating_add(LIMIT_MS.saturating_sub(guide.elapsed_ms()));
     let mut last = start;
-    let mut phase = 1;
-    let mut since = start;
+    let mut burst_until = start;
     let mut icons = glyph::Tracker::default();
     let mut accessibility = Pair::default();
-    let mut conversion = Pair::default();
     loop {
         if io.now_ms() >= end {
             state.end = End::Deadline;
@@ -236,54 +220,75 @@ fn observe<T: Display>(
             return Ok(());
         }
         last = now;
-        if obs.step != phase {
-            if obs.step != phase + 1 || now.saturating_sub(since) < 1_500 {
-                state.end = End::Timing;
-                return Ok(());
-            }
-            if obs.step == 6 {
-                state.end = End::Complete;
-                return Ok(());
-            }
-            phase = obs.step;
-            since = now;
-            icons.reset_pending();
-        }
-        let index = usize::from(phase - 1);
-        state.history.push(obs.reading);
-        state.conversion.push(conversion.mark(obs.conversion));
+        state.subscribed |= guide.subscribed();
         state.accessibility.push(accessibility.mark(obs.token));
         state.labels.push(obs.label);
-        state.samples[index] += 1;
-        state.settled[index] = Language::Unknown;
-        if let Some(mark) = icons.update(phase, obs.glyph) {
-            state.icons.push(mark);
-            let language = match mark {
+        state.samples += 1;
+        let stable = icons.update(now, obs.glyph, obs.activity_age);
+        let pending = stable.is_none();
+        if let Some(signal) = stable {
+            state.icons.push(signal.mark);
+            let language = match signal.mark {
                 Match::First => state.first,
                 Match::Second => opposite(state.first),
                 Match::Other | Match::Missing => Language::Unknown,
             };
-            state.settled[index] = language;
-            if state.frames[..state.sent].last() != Some(&language) {
+            let changed = state.frames[..state.sent].last() != Some(&language);
+            if obs.finish {
+                // Enter is a stop request, never an extra lighting command.
+                state.end = if changed {
+                    End::Unsettled
+                } else {
+                    End::Complete
+                };
+                return Ok(());
+            }
+            if changed {
                 if state.sent == MAX_FRAMES {
                     state.end = End::FrameLimit;
                     return Ok(());
                 }
                 check(io)?;
-                if guide.phase() != Some(phase) {
+                if guide.phase() != Some(1) {
                     return Ok(());
                 }
                 send(io, &rgb::language_frame(language), end)?;
+                if state.sent > 0 {
+                    let delay = io.now_ms().saturating_sub(signal.since);
+                    state.detected_ms[state.sent - 1] = delay;
+                    state.activity_ms[state.sent - 1] = signal
+                        .activity_age
+                        .filter(|&ms| ms <= 1000)
+                        .map(|age| age.saturating_add(delay));
+                }
                 state.frames[state.sent] = language;
                 state.sent += 1;
-                state.per_phase[index] += 1;
             }
+        } else if obs.finish {
+            state.end = End::Unsettled;
+            return Ok(());
         }
-        io.wait_ms(INTERVAL_MS);
+        let now = io.now_ms();
+        let delay = if pending || now < burst_until {
+            CONFIRM_MS
+        } else {
+            IDLE_MS
+        };
+        let remaining = end.saturating_sub(now);
+        if remaining == 0 {
+            state.end = End::Deadline;
+            return Ok(());
+        }
+        let wake = guide.wait(delay.min(remaining));
+        state.notices += usize::from(wake.notice);
+        state.activity_wakes += usize::from(wake.activity);
+        if wake.notice || wake.activity {
+            burst_until = io.now_ms().saturating_add(BURST_MS);
+        }
     }
 }
 
-pub(crate) fn run<T: Display>(
+pub(crate) fn run<T: Transport>(
     io: &mut T,
     guide: &impl Observer,
 ) -> Result<Summary, status_trial::Error<T::Error>> {
