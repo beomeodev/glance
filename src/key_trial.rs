@@ -1,6 +1,7 @@
 //! K100 1B7C diagnostics. Only the three-key trial may request registered
 //! app activation. Only the nine-item trial may send wheel events.
-//! System shortcuts require their own confirmation and guide.
+//! System shortcuts require their own confirmation and guide. The terminal
+//! trial checks policy without accepting an effect adapter.
 pub(crate) use crate::events::KeyTrial as Kind;
 use crate::{
     config::{Config, NormalAction},
@@ -30,6 +31,7 @@ pub(crate) enum AppResult {
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct View {
     pub kind: Kind,
+    pub terminal: bool,
     pub rearm: bool,
     pub listening: bool,
     pub ready: bool,
@@ -83,6 +85,7 @@ pub(crate) struct Scan {
 pub struct Summary {
     pub(crate) scans: [Scan; 2],
     failed_shortcut: Option<Shortcut>,
+    terminal: TerminalReport,
     pub(crate) crown_link: Option<crate::crown_link::Problem>,
     crown_preview: bool,
     view: View,
@@ -118,12 +121,16 @@ impl Summary {
                     self.confirmed() == 2 && self.view.apps[2] == Some(AppResult::Dispatched)
                 }
                 Kind::Shortcuts => self.failed_shortcut.is_none() && !self.view.rearm,
+                Kind::Terminal => self.terminal.detected && self.view.seen == [true; 7],
             }
     }
 }
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.view.kind == Kind::Terminal {
+            return self.terminal.fmt_report(f, self);
+        }
         if self.view.kind == Kind::Shortcuts {
             let sent = [2, 3, 4, 6].map(|i| self.view.seen[i]);
             writeln!(
@@ -299,10 +306,15 @@ impl Trial {
     // A guide click is a clean down/up in the same foreground generation.
     // Release before activating an app, so holding G1/G2/G6 cannot repeat and
     // a focus loss, missed release or overlapping press cancels the request.
-    fn keys(&mut self, mask: u8, focus: Foreground, target: &impl Target) -> Result<(), End> {
+    fn released(&mut self, mask: u8, focus: Foreground) -> Option<(usize, Press)> {
+        // The terminal trial must first have observed a neutral bitmap
+        // while the user still has the local guide focused.
+        if mask == 0 && (self.kind() != Kind::Terminal || matches!(focus, Foreground::Normal(_))) {
+            self.report.view.ready = true;
+        }
         let old = self.previous.replace(mask);
         if old == Some(mask) {
-            return Ok(());
+            return None;
         }
         let keys = Keys {
             g: std::array::from_fn(|i| mask & (1 << i) != 0),
@@ -314,6 +326,7 @@ impl Trial {
         if mask != 0 {
             self.pending = None;
             if old == Some(0)
+                && self.report.view.ready
                 && !self.report.view.rearm
                 && !self.report.view.apps.contains(&Some(AppResult::Opening))
                 && mask.count_ones() == 1
@@ -322,10 +335,13 @@ impl Trial {
             {
                 self.pending = Some((mask.trailing_zeros() as usize, press));
             }
-            return Ok(());
+            return None;
         }
-        self.report.view.ready = true;
-        let Some((i, press)) = self.pending.take() else {
+        self.pending.take()
+    }
+
+    fn keys(&mut self, mask: u8, focus: Foreground, target: &impl Target) -> Result<(), End> {
+        let Some((i, press)) = self.released(mask, focus) else {
             return Ok(());
         };
         if focus == Foreground::Unknown
@@ -432,6 +448,15 @@ impl Trial {
         Ok(())
     }
 
+    fn observe_focus(&mut self, focus: Foreground) {
+        if self.focus != focus {
+            self.pending = None;
+            self.focus = focus;
+        }
+        self.report.view.listening = true;
+        self.report.view.away = !matches!(focus, Foreground::Normal(_));
+    }
+
     pub fn sample(
         &mut self,
         packet: Option<&[u8]>,
@@ -439,14 +464,12 @@ impl Trial {
         received: [u32; 2],
         target: &impl Target,
     ) -> Result<View, End> {
-        let focus = epoch.map_or(Foreground::Unknown, Foreground::Normal);
-        if self.focus != focus {
-            self.pending = None;
-            self.focus = focus;
+        if self.kind() == Kind::Terminal {
+            return Err(End::Blocked);
         }
+        let focus = epoch.map_or(Foreground::Unknown, Foreground::Normal);
+        self.observe_focus(focus);
         let r = &mut self.report;
-        r.view.listening = true;
-        r.view.away = epoch.is_none();
         r.wheel_seen = received;
         for (i, &count) in received.iter().enumerate() {
             if count > u32::from(r.wheel_sent[i]) || (r.view.scroll[i] && count == 0) {
@@ -478,6 +501,7 @@ impl Trial {
         view.done = !view.away
             && self.previous == Some(0)
             && match view.kind {
+                Kind::Terminal => return Err(End::Blocked),
                 Kind::Apps => view.seen[0] && view.seen[1] && view.seen[5],
                 Kind::Keys => view.seen == [true; 7] && view.scroll == [true; 2],
                 Kind::Shortcuts => !view.rearm && [2, 3, 4, 6].iter().all(|&i| view.seen[i]),
@@ -506,6 +530,9 @@ pub(crate) fn run<T: crate::mode::Transport, E>(
         report
     }))
 }
+
+mod terminal;
+use terminal::TerminalReport;
 
 #[cfg(test)]
 mod tests;

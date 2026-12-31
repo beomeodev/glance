@@ -107,7 +107,7 @@ impl Target for Guard<'_> {
     }
 
     fn activate(&self, app: NormalAction) -> AppResult {
-        if self.kind == Kind::Shortcuts || !self.check() {
+        if !matches!(self.kind, Kind::Apps | Kind::Keys) || !self.check() {
             return AppResult::Cancelled;
         }
         key_apps::activate(app, self.apps, || self.permits())
@@ -145,6 +145,7 @@ pub(super) fn capture(
     guide: &Guide,
     trial: &mut Trial,
     apps: Option<&key_apps::Apps>,
+    mut observer: Option<&mut key_apps::ForegroundObserver>,
 ) -> Result<Summary, events::Error> {
     let mut completed = None;
     let mut listening = false;
@@ -169,35 +170,61 @@ pub(super) fn capture(
             if !listening {
                 return Some(Instant::now() + Duration::from_millis(48));
             }
-            if let Some((index, outcome)) = apps.and_then(key_apps::Apps::poll) {
-                trial.settle(index, outcome);
-            }
-            let guard = Guard {
-                kind: trial.kind(),
-                apps,
-                guide,
-                epoch: guide.epoch(),
-                arrived,
-                current,
-                conflict: Cell::new(false),
-            };
-            let active = guide.active().then_some(guard.epoch);
-            let result = trial.sample(packet.map(|p| p.as_slice()), active, guide.wheel(), &guard);
-            if guard.conflict.get() {
-                trial.report.end = End::Controller;
-                return None;
-            }
-            // App activation or a new wheel event may already have changed
-            // the guide. Pump before showing completion or accepting Enter.
-            if !guide.poll() {
-                trial.report.end = End::Cancelled;
-                return None;
-            }
-            let next = guide.active().then_some(guide.epoch());
-            let result = if packet.is_some() && result.is_ok() {
-                trial.sample(None, next, guide.wheel(), &guard)
+            let result = if let Some(observer) = observer.as_deref_mut() {
+                // No Guard or other action adapter is constructed here.
+                // Recheck foreground ownership at every HID edge. Reject
+                // stale observations rather than borrowing a later focus.
+                let observed = observer.observe(guide.hwnd(), guide.epoch(), packet.is_some());
+                if !guide.poll() {
+                    trial.report.end = End::Cancelled;
+                    return None;
+                }
+                let focus = if packet.is_some() {
+                    let checked = observer.observe(guide.hwnd(), guide.epoch(), false);
+                    if checked == observed
+                        && current()
+                        && arrived.elapsed() < Duration::from_millis(160)
+                    {
+                        checked
+                    } else {
+                        crate::input::Foreground::Unknown
+                    }
+                } else {
+                    observed
+                };
+                trial.terminal_sample(packet.map(|p| p.as_slice()), focus, observer.notices())
             } else {
-                result
+                if let Some((index, outcome)) = apps.and_then(key_apps::Apps::poll) {
+                    trial.settle(index, outcome);
+                }
+                let guard = Guard {
+                    kind: trial.kind(),
+                    apps,
+                    guide,
+                    epoch: guide.epoch(),
+                    arrived,
+                    current,
+                    conflict: Cell::new(false),
+                };
+                let active = guide.active().then_some(guard.epoch);
+                let result =
+                    trial.sample(packet.map(|p| p.as_slice()), active, guide.wheel(), &guard);
+                if guard.conflict.get() {
+                    trial.report.end = End::Controller;
+                    return None;
+                }
+                // App activation or a new wheel event may already have changed
+                // the guide. Pump before showing completion or accepting Enter.
+                if !guide.poll() {
+                    trial.report.end = End::Cancelled;
+                    return None;
+                }
+                let next = guide.active().then_some(guide.epoch());
+                if packet.is_some() && result.is_ok() {
+                    trial.sample(None, next, guide.wheel(), &guard)
+                } else {
+                    result
+                }
             };
             let view = match result {
                 Ok(view) => view,

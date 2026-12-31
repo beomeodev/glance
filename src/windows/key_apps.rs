@@ -1,5 +1,5 @@
-//! G1/G2/G6. Existing-window activation plus explicitly opted-in, registered
-//! application startup for the three-key trial. No window titles or user text.
+//! Existing-window activation, opt-in registered application startup, and
+//! separate passive Terminal detection. No window titles or user text.
 use crate::{
     config::NormalAction,
     key_trial::{AppResult, Scan},
@@ -96,6 +96,10 @@ fn choose(action: NormalAction, apps_only: bool, scan: Scan) -> Choice {
     }
 }
 
+#[path = "key_apps/foreground.rs"]
+mod foreground;
+#[cfg(windows)]
+pub(super) use foreground::ForegroundObserver;
 #[cfg(windows)]
 pub(super) use native::{Apps, activate};
 
@@ -159,14 +163,14 @@ mod native {
         }
     }
 
-    fn owner(hwnd: HWND) -> Option<(u32, u32)> {
+    pub(super) fn owner(hwnd: HWND) -> Option<(u32, u32)> {
         let mut pid = 0;
         // SAFETY: the borrowed HWND may have gone away. Zero means stale.
         let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
         (thread != 0 && pid != 0).then_some((pid, thread))
     }
 
-    struct Target {
+    pub(super) struct Target {
         hwnd: HWND,
         process: OwnedHandle,
         owner: (u32, u32),
@@ -174,6 +178,15 @@ mod native {
     }
 
     impl Target {
+        pub(super) fn terminal(hwnd: HWND) -> Option<Self> {
+            Self::inspect(
+                hwnd,
+                Identity::for_action(NormalAction::Terminal)?,
+                false,
+                &mut Scan::default(),
+            )
+        }
+
         fn inspect(
             hwnd: HWND,
             app: Identity,
@@ -221,7 +234,7 @@ mod native {
             }
         }
 
-        fn valid(&self) -> bool {
+        pub(super) fn valid(&self) -> bool {
             let hwnd = self.hwnd;
             let mut cloaked = 0u32;
             // SAFETY: query the live process and borrowed HWND again before

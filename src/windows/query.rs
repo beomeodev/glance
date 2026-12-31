@@ -31,6 +31,7 @@ pub enum ProbeError {
     InputOpen(u32),
     InputCaps(u32),
     Guide(u32),
+    ForegroundObserver(u32),
     Capture(events::Error),
     Recheck(u32),
     DeviceChanged,
@@ -438,6 +439,7 @@ pub fn key_trial(kind: KeyTrial) -> Result<crate::key_trial::Summary, ProbeError
         KeyTrial::Keys => confirm::confirm_keys(),
         KeyTrial::Apps => confirm::confirm_apps(),
         KeyTrial::Shortcuts => confirm::confirm_shortcuts(),
+        KeyTrial::Terminal => confirm::confirm_terminal(),
     };
     if !approved {
         return Err(ProbeError::Cancelled);
@@ -464,13 +466,26 @@ pub fn key_trial(kind: KeyTrial) -> Result<crate::key_trial::Summary, ProbeError
         kind,
         ..Default::default()
     });
+    // Register the passive observer before any HID mode transition.
+    let mut observer = (kind == KeyTrial::Terminal)
+        .then(super::key_apps::ForegroundObserver::start)
+        .transpose()
+        .map_err(ProbeError::ForegroundObserver)?;
     let mut trial = crate::key_trial::Trial::new(kind);
     confirmed_trial(|io, view| {
         let input = open_input(&view.inputs[0])?;
         crate::key_trial::run(
             io,
             || !guide.poll() || !guide.active() || guide.finished() || console::interrupted(),
-            || super::key_input::capture(&input, &guide, &mut trial, apps.as_ref()),
+            || {
+                super::key_input::capture(
+                    &input,
+                    &guide,
+                    &mut trial,
+                    apps.as_ref(),
+                    observer.as_mut(),
+                )
+            },
         )
         .map_err(ProbeError::Mode)?
         .map_err(ProbeError::Capture)

@@ -9,6 +9,7 @@ pub enum KeyTrial {
     Keys,
     Apps,
     Shortcuts,
+    Terminal,
 }
 
 pub const LEFT_MS: u64 = 13_000;

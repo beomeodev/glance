@@ -92,6 +92,11 @@ fn main() -> ExitCode {
         (Some("apps-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             keys_test(KeyTrial::Apps)
         }
+        (Some("terminal-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            keys_test(KeyTrial::Terminal)
+        }
         (Some("shortcuts-test"), Some(flag))
             if flag == "--confirm-1b7c" && args.next().is_none() =>
         {
@@ -121,7 +126,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -729,6 +734,9 @@ fn keys_test(kind: KeyTrial) -> ExitCode {
     let mode = match kind {
         KeyTrial::Apps => "apps | G1/G2/G6 only",
         KeyTrial::Keys => "keys | existing windows + guide scroll",
+        KeyTrial::Terminal => {
+            "terminal | Windows Terminal + guide G1 preview | no keyboard injection"
+        }
         KeyTrial::Shortcuts => "shortcuts | G3/G4/G5 + left dial press | real Windows input",
     };
     println!(
@@ -744,6 +752,9 @@ fn keys_test(kind: KeyTrial) -> ExitCode {
         ),
         KeyTrial::Keys => println!(
             "Check the original profile and typing. No app launch, shortcut, media or terminal input."
+        ),
+        KeyTrial::Terminal => println!(
+            "Check for unintended input, app launches and original profile. No SSH or copy connection."
         ),
         KeyTrial::Shortcuts => println!(
             "Close Windows panels and stop voice typing. Check playback, released keys, typing and original profile."

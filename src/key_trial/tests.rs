@@ -720,3 +720,177 @@ fn shortcuts_d6b176e_delivered_all_four_and_restored_the_device() {
     );
     assert_eq!(lines.next_back(), Some("ExitCode=0"));
 }
+
+mod terminal {
+    use super::*;
+    use crate::session::{Route, Shell, ShellState};
+    const GUIDE: Foreground = Foreground::Normal(1);
+    const TERM: Foreground = Foreground::Terminal(2, None);
+    const RETURN: Foreground = Foreground::Normal(3);
+
+    fn bitmap(t: &mut Trial, focus: Foreground, mask: u8) -> View {
+        t.terminal_sample(Some(&keys(mask)), focus, 1).unwrap()
+    }
+
+    fn press(t: &mut Trial, focus: Foreground, key: usize) -> View {
+        bitmap(t, focus, 1 << key);
+        bitmap(t, focus, 1 << key); // repeated held state
+        bitmap(t, focus, 0)
+    }
+
+    #[test]
+    fn guide_to_unlinked_terminal_and_back_uses_real_policy_without_an_effect_target() {
+        let mut device = Device::default();
+        let summary = run(
+            &mut device,
+            || false,
+            || {
+                let mut t = Trial::new(Kind::Terminal);
+                // Even an enabled config cannot authorize an unlinked foreground.
+                t.config.ssh.host = "mock.invalid".into();
+                t.config.ssh.allow_co = true;
+                assert!(bitmap(&mut t, GUIDE, 0).ready);
+                assert!(!press(&mut t, GUIDE, 0).seen[6]);
+                for key in [5, 0, 3, 4, 1, 2] {
+                    let v = press(&mut t, TERM, key);
+                    assert!(v.seen[key] && v.terminal && v.away && !v.done);
+                }
+                let v = t.terminal_sample(None, RETURN, 2).unwrap();
+                assert!(!v.done && !v.away && !v.terminal);
+                assert!(!press(&mut t, RETURN, 5).done);
+                assert!(press(&mut t, RETURN, 0).done);
+                t.report.end = End::Complete;
+                Ok::<_, ()>(t.report)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(summary.passed() && !device.software && device.frames.is_empty());
+        assert_eq!(summary.expected_attempts(), device.writes.len() + 3);
+        let text = summary.to_string();
+        assert!(text.contains("Terminal detected=true"));
+        assert!(text.contains("suppressed=[1, 1, 1, 1, 1, 1] | guide G1 preview=true"));
+        assert!(text.contains("Policy=MATCH | dry run only"));
+        assert!(!text.contains("mock.invalid"));
+    }
+
+    #[test]
+    fn a_guide_baseline_is_required_even_if_the_terminal_reported_neutral_first() {
+        let mut t = Trial::new(Kind::Terminal);
+        assert!(!bitmap(&mut t, TERM, 0).ready);
+        assert!(!press(&mut t, TERM, 1).ready);
+        assert_eq!(t.report.view.seen, [false; 7]);
+        // A second neutral mask in a different foreground is still useful.
+        assert!(bitmap(&mut t, GUIDE, 0).ready);
+        assert!(press(&mut t, TERM, 1).seen[1]);
+    }
+
+    #[test]
+    fn terminal_hold_is_cancelled_across_focus_changes_and_other_apps_are_unknown() {
+        let mut t = Trial::new(Kind::Terminal);
+        bitmap(&mut t, GUIDE, 0);
+        for gap in [Foreground::Unknown, Foreground::Terminal(9, None), RETURN] {
+            bitmap(&mut t, TERM, 1);
+            t.terminal_sample(None, gap, 2).unwrap();
+            bitmap(&mut t, TERM, 0);
+        }
+        for unknown in [
+            Foreground::Unknown,
+            Foreground::Terminal(0, None),
+            Foreground::Normal(0),
+        ] {
+            let view = press(&mut t, unknown, 5);
+            assert!(view.away && !view.terminal);
+        }
+        for mask in [4, 6, 2, 0, 64, 0] {
+            bitmap(&mut t, TERM, mask);
+        }
+        for delta in [-1, 1] {
+            t.terminal_sample(Some(&turn(delta)), TERM, 3).unwrap();
+        }
+        assert_eq!(t.report.view.seen, [false; 7]);
+        assert!(t.report.to_string().contains("cancelled holds=3"));
+        assert!(press(&mut t, TERM, 5).seen[5]);
+    }
+
+    #[test]
+    fn terminal_cannot_issue_effects_enroll_a_shell_or_accept_a_wrong_profile() {
+        let route = Route {
+            terminal_pane: 1,
+            ssh_connection: 2,
+            tty: 3,
+            tmux_pane: 4,
+        };
+        let shell = Shell {
+            enrolled: route,
+            active: route,
+            single_pane: true,
+            prompt: 5,
+            state: ShellState::EmptyPrompt,
+        };
+        let mut t = Trial::new(Kind::Terminal);
+        let sink = Sink::default();
+        assert_eq!(
+            t.sample(Some(&keys(0)), Some(1), [0; 2], &sink),
+            Err(End::Blocked)
+        );
+        assert_eq!(
+            t.terminal_sample(None, Foreground::Terminal(2, Some(shell)), 0),
+            Err(End::Blocked)
+        );
+        assert_eq!(
+            t.terminal_sample(Some(&[0; 64]), TERM, 0),
+            Err(End::Malformed)
+        );
+        for kind in [Kind::Apps, Kind::Keys, Kind::Shortcuts] {
+            assert_eq!(
+                Trial::new(kind).terminal_sample(None, TERM, 0),
+                Err(End::Blocked)
+            );
+        }
+        bitmap(&mut t, GUIDE, 0);
+        for key in 0..6 {
+            press(&mut t, TERM, key);
+        }
+        t.config.actions.normal[0] = NormalAction::Crown;
+        bitmap(&mut t, RETURN, 1);
+        assert_eq!(
+            t.terminal_sample(Some(&keys(0)), RETURN, 2),
+            Err(End::Blocked)
+        );
+        assert!(
+            sink.apps.take().is_empty()
+                && sink.shortcuts.take().is_empty()
+                && sink.wheel.take().is_empty()
+        );
+        assert!(!t.report.passed());
+    }
+
+    #[test]
+    fn repeats_early_return_and_dial_never_replace_a_missing_terminal_key() {
+        let mut t = Trial::new(Kind::Terminal);
+        bitmap(&mut t, GUIDE, 0);
+        for key in [0, 1, 2, 3, 4, 0, 6] {
+            press(&mut t, TERM, key);
+        }
+        assert!(!press(&mut t, RETURN, 0).done);
+        assert!(
+            t.report
+                .to_string()
+                .contains("suppressed=[2, 1, 1, 1, 1, 0]")
+        );
+        press(&mut t, TERM, 5);
+        bitmap(&mut t, TERM, 1);
+        assert!(!bitmap(&mut t, RETURN, 0).done);
+        t.report.end = End::Enter;
+        assert!(!t.report.passed());
+        assert!(press(&mut t, RETURN, 0).done);
+        for end in [End::Deadline, End::Cancelled, End::Malformed, End::Blocked] {
+            t.report.end = end;
+            assert!(!t.report.passed());
+        }
+        t.report.end = End::Complete;
+        t.report.already_hardware = true;
+        assert!(!t.report.passed());
+    }
+}

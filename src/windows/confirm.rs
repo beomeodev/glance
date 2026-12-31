@@ -574,3 +574,27 @@ pub(super) fn confirm_shortcuts() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_terminal() -> bool {
+    // SAFETY: static strings and a default-No prompt before HID access.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "K100 1B7C와 Windows Terminal의 전경 전환을 최대 55초간 확인합니다.\r\n\
+                iCUE를 닫고 기존 입력과 복구 파일을 확인하세요. G키에 위험한 매크로가\r\n\
+                있으면 진행하지 마세요. 원격 세션이나 작업 중인 셸은 쓰지 마세요.\r\n\r\n\
+                안내에 따라 로컬 Windows Terminal을 클릭하세요. 이 시험을 시작한\r\n\
+                실행기 창도 됩니다. 안내창에 Windows Terminal 확인 표시가 나오면\r\n\
+                거기서 G1~G6만 한 번씩 눌렀다 놓으세요. Enter는 누르지 마세요.\r\n\
+                그다음 Glance 안내창 안을 클릭하고 G1을 한 번 더 누르세요.\r\n\r\n\
+                Glance는 앱, 명령, 복사, 키 입력을 실행하지 않습니다. 창 제목이나\r\n\
+                셸 내용은 읽지 않습니다. 키보드 모드는 잠시 바뀌었다가 복귀합니다.\r\n\
+                중단하려면 Glance 안내창에서 Esc를 누르세요.\r\n\r\n\
+                지금 터미널 프로필을 시험할까요?"
+            ),
+            w!("Glance · 터미널 프로필 확인"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

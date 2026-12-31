@@ -27,6 +27,7 @@ use windows_sys::{
 const WIDTH: i32 = 690;
 const HEIGHT: i32 = 416;
 const APPS_HEIGHT: i32 = 366;
+const TERMINAL_HEIGHT: i32 = 238;
 // App slots are dense, but the "seen" bitmap always uses the physical key.
 const APP_KEYS: [usize; 3] = [0, 1, 5];
 const SHORTCUT_KEYS: [usize; 4] = [2, 3, 4, 6];
@@ -34,6 +35,7 @@ const SHORTCUT_KEYS: [usize; 4] = [2, 3, 4, 6];
 fn height(kind: Kind) -> i32 {
     match kind {
         Kind::Apps => APPS_HEIGHT,
+        Kind::Terminal => TERMINAL_HEIGHT,
         Kind::Keys | Kind::Shortcuts => HEIGHT,
     }
 }
@@ -158,6 +160,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         return 0;
     }
+    // Esc and Enter are local guide controls. Discard a stale queued
+    // message if the user has already switched away from the guide.
+    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && matches!(wp as u16, VK_ESCAPE | VK_RETURN)
+        && VIEW.get().kind == Kind::Terminal
+        // SAFETY: compare borrowed handles without querying window content.
+        && unsafe { GetForegroundWindow() } != hwnd
+    {
+        return 0;
+    }
     // SAFETY: read the current thread's message tag only for vertical scroll.
     let extra = if msg == WM_MOUSEWHEEL {
         unsafe { GetMessageExtraInfo() }
@@ -220,12 +232,12 @@ impl Guide {
             }
             let area = info.rcWork;
             let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-            // Keep the lower area clear for the voice typing controls.
+            // Leave room below for the voice panel or the user's terminal.
             let center = (area.bottom - area.top - h) / 2;
-            let offset = if kind == Kind::Shortcuts {
-                center.clamp(0, 32)
-            } else {
-                center
+            let offset = match kind {
+                Kind::Shortcuts => center.clamp(0, 32),
+                Kind::Terminal => center.clamp(0, 12),
+                _ => center,
             };
             guide.hwnd = CreateWindowExW(
                 WS_EX_TOPMOST,
@@ -234,6 +246,7 @@ impl Guide {
                     Kind::Apps => w!("Glance  ·  K100 G1·G2·G6 앱 실행과 전환"),
                     Kind::Keys => w!("Glance  ·  K100 G키와 왼쪽 다이얼"),
                     Kind::Shortcuts => w!("Glance  ·  K100 Windows 단축키와 미디어 키"),
+                    Kind::Terminal => w!("Glance  ·  Windows Terminal G키 확인"),
                 },
                 style,
                 area.left + (area.right - area.left - w) / 2,
@@ -261,12 +274,19 @@ impl Guide {
     }
 
     pub(super) fn poll(&self) -> bool {
-        // SAFETY: drain only the guide. Do not translate key presses into
-        // text. Bound a backlog so it cannot delay cancellation or cleanup.
+        // Pump the installing thread's queue for the out-of-context
+        // foreground callback. Other trials only need the guide window.
+        let filter = if VIEW.get().kind == Kind::Terminal {
+            null_mut()
+        } else {
+            self.hwnd
+        };
+        // SAFETY: local queue only. Do not translate keys into text.
+        // Bound the backlog so it cannot delay cancellation or cleanup.
         unsafe {
             let mut msg = MSG::default();
             for _ in 0..128 {
-                if PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) == 0 {
+                if PeekMessageW(&mut msg, filter, 0, 0, PM_REMOVE) == 0 {
                     return !SIGNALS.get().stopped;
                 }
                 if msg.message == WM_QUIT {
@@ -278,7 +298,7 @@ impl Guide {
                     return false;
                 }
             }
-            if PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_NOREMOVE) != 0 {
+            if PeekMessageW(&mut msg, filter, 0, 0, PM_NOREMOVE) != 0 {
                 stop();
             }
         }
@@ -348,7 +368,9 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 }
 
 fn prompts(v: View) -> (&'static str, &'static str) {
-    if v.kind == Kind::Shortcuts && v.rearm {
+    if v.kind == Kind::Terminal {
+        terminal_prompts(v)
+    } else if v.kind == Kind::Shortcuts && v.rearm {
         (
             "패널을 닫은 뒤 Glance 안내창 안을 클릭하세요",
             "창이 뜨지 않았어도 클릭하세요. 음성 입력 중이면 마이크부터 끄세요.",
@@ -413,10 +435,56 @@ fn prompts(v: View) -> (&'static str, &'static str) {
     }
 }
 
+fn terminal_prompts(v: View) -> (&'static str, &'static str) {
+    let complete = !v.seen[..6].contains(&false);
+    if v.done {
+        (
+            "터미널과 일반 프로필을 확인했어요",
+            "원래 조명과 입력이 돌아오는지 확인하세요.",
+        )
+    } else if v.away && (!v.listening || !v.ready || complete) {
+        (
+            "Glance 안내창 안을 클릭하세요",
+            "지금은 키를 누르지 마세요. 이 창에 돌아오면 다음 안내가 나와요.",
+        )
+    } else if !v.listening {
+        (
+            "입력 준비 중입니다",
+            "키에서 손을 떼고 이 창에서 기다리세요.",
+        )
+    } else if !v.ready {
+        (
+            "이 창에서 Shift만 한 번 눌렀다 놓으세요",
+            "터미널을 클릭하라는 안내가 나올 때까지 기다리세요.",
+        )
+    } else if v.away && v.terminal {
+        (
+            "Windows Terminal 확인  ·  G1~G6을 한 번씩 누르세요",
+            "순서는 자유예요. 터미널에 글자나 Enter를 입력하지 마세요.",
+        )
+    } else if v.away {
+        (
+            "터미널 미확인  ·  키를 누르지 마세요",
+            "로컬 Windows Terminal 창을 클릭하고 확인 표시를 기다리세요.",
+        )
+    } else if complete {
+        (
+            "마지막으로 이 안내창에서 G1을 한 번 누르세요",
+            "일반 프로필의 ChatGPT 동작을 미리보기로만 확인해요.",
+        )
+    } else {
+        (
+            "로컬 Windows Terminal 창을 클릭하세요",
+            "실행기 창도 돼요. ‘Windows Terminal 확인’ 표시를 기다리세요.",
+        )
+    }
+}
+
 fn progress(v: View) -> (usize, usize) {
     let keys = match v.kind {
         Kind::Apps => &APP_KEYS[..],
         Kind::Shortcuts => &SHORTCUT_KEYS[..],
+        Kind::Terminal => return (v.seen.into_iter().filter(|&key| key).count(), v.seen.len()),
         Kind::Keys => {
             let count = v
                 .seen
@@ -516,16 +584,26 @@ fn draw_view(
     let (title, hint) = prompts(v);
     let (count, total) = progress(v);
     let height = height(v.kind);
-    let unit = if v.kind == Kind::Shortcuts {
-        "전송"
+    let unit = match v.kind {
+        Kind::Shortcuts => "전송",
+        Kind::Terminal => "확인",
+        _ => "입력",
+    };
+    let header = if v.kind == Kind::Terminal
+        && v.away
+        && v.terminal
+        && v.listening
+        && v.ready
+        && v.seen[..6].contains(&false)
+    {
+        GREEN
+    } else if v.away || v.rearm {
+        GOLD
     } else {
-        "입력"
+        INK
     };
     let mut ok = fill(rect(0, 0, WIDTH, height), WHITE)
-        && fill(
-            rect(0, 0, WIDTH, 54),
-            if v.away || v.rearm { GOLD } else { INK },
-        )
+        && fill(rect(0, 0, WIDTH, 54), header)
         && text(rect(22, 0, 550, 54), title, WHITE, DT_LEFT)
         && text(
             rect(550, 0, 668, 54),
@@ -534,6 +612,9 @@ fn draw_view(
             DT_RIGHT,
         )
         && text(rect(22, 54, 668, 98), hint, INK, DT_LEFT);
+    if v.kind == Kind::Terminal {
+        return ok && draw_terminal(v, fill, text);
+    }
     if v.kind == Kind::Shortcuts {
         return ok && draw_shortcuts(v, fill, text);
     }
@@ -665,6 +746,62 @@ fn draw_view(
             INK,
             DT_RIGHT,
         )
+}
+
+fn draw_terminal(
+    v: View,
+    fill: impl Fn(RECT, u32) -> bool,
+    text: impl Fn(RECT, &str, u32, u32) -> bool,
+) -> bool {
+    if !text(
+        rect(22, 98, 496, 128),
+        "Windows Terminal  ·  동작 차단",
+        MUTED,
+        DT_LEFT,
+    ) || !text(rect(510, 98, 668, 128), "Glance  ·  일반", MUTED, DT_CENTER)
+    {
+        return false;
+    }
+    for (i, seen) in v.seen.into_iter().enumerate() {
+        // The last flag is a separate preview on return to Glance.
+        let (left, right, key, result) = if i == 6 {
+            (510, 668, 1, "미리보기")
+        } else {
+            let x = 22 + 80 * i as i32;
+            (x, x + 74, i + 1, "무동작")
+        };
+        let (bg, fg, status) = if seen {
+            (MINT, GREEN, result)
+        } else {
+            (GRAY, MUTED, "대기")
+        };
+        if !fill(rect(left, 130, right, 192), bg)
+            || !text(
+                rect(left, 130, right, 161),
+                &format!("G{key}"),
+                fg,
+                DT_CENTER,
+            )
+            || !text(rect(left, 161, right, 192), status, fg, DT_CENTER)
+        {
+            return false;
+        }
+    }
+    text(
+        rect(22, 194, 387, TERMINAL_HEIGHT),
+        "SSH 접속·co 실행·앱 실행·입력 전송 없음",
+        MUTED,
+        DT_LEFT,
+    ) && text(
+        rect(387, 194, 668, TERMINAL_HEIGHT),
+        if v.away {
+            "종료 키는 안내창에서만"
+        } else {
+            "이 창에서 Enter 종료 · Esc 중단"
+        },
+        INK,
+        DT_RIGHT,
+    )
 }
 
 fn draw_shortcuts(
@@ -808,6 +945,72 @@ mod tests {
     }
 
     #[test]
+    fn terminal_guide_waits_for_readiness_and_a_verified_foreground() {
+        let mut v = View {
+            kind: Kind::Terminal,
+            ..View::default()
+        };
+        assert!(prompts(v).0.contains("준비"));
+        v.listening = true;
+        assert!(prompts(v).0.contains("Shift"));
+        v.away = true;
+        for terminal in [false, true] {
+            v.terminal = terminal;
+            let view = labels(v).join("\n");
+            assert!(view.contains("Glance 안내창 안을 클릭"));
+            for hidden in ["Shift", "Enter 종료", "Esc 중단", "G1~G6"] {
+                assert!(!view.contains(hidden));
+            }
+        }
+        v.ready = true;
+        v.terminal = false;
+        assert!(prompts(v).0.contains("키를 누르지 마세요"));
+        assert!(prompts(v).1.contains("Windows Terminal"));
+        v.away = false;
+        assert!(prompts(v).0.contains("Windows Terminal"));
+        assert!(prompts(v).1.contains("기다리세요"));
+        assert!(labels(v).join("\n").contains("Enter 종료"));
+    }
+
+    #[test]
+    fn six_terminal_suppressions_precede_a_separate_guide_g1_preview() {
+        let mut v = View {
+            kind: Kind::Terminal,
+            listening: true,
+            ready: true,
+            away: true,
+            terminal: true,
+            scroll: [true; 2],
+            ..View::default()
+        };
+        for mask in 0u8..64 {
+            v.seen = std::array::from_fn(|i| mask & (1 << i) != 0);
+            let count = mask.count_ones() as usize;
+            let view = labels(v).join("\n");
+            assert_eq!(progress(v), (count, 7));
+            assert_eq!(view.matches("무동작").count(), count);
+            assert_eq!(view.matches("대기").count(), 7 - count);
+            assert!(!view.contains("미리보기") && !view.contains("Enter 종료"));
+            if count < 6 {
+                assert!(prompts(v).0.contains("Windows Terminal 확인"));
+                assert!(prompts(v).0.contains("G1~G6"));
+                assert!(prompts(v).1.contains("Enter를 입력하지 마세요"));
+            } else {
+                assert!(prompts(v).0.contains("클릭"));
+            }
+        }
+        v.terminal = false;
+        v.away = false;
+        assert!(prompts(v).0.contains("안내창에서 G1"));
+        v.seen[6] = true;
+        v.done = true;
+        let view = labels(v).join("\n");
+        assert!(view.contains("확인  7 / 7"));
+        assert!(view.contains("G1\n무동작"));
+        assert!(view.contains("G1\n미리보기"));
+    }
+
+    #[test]
     fn shortcuts_show_each_sent_key_and_require_a_final_click() {
         let mut v = View {
             kind: Kind::Shortcuts,
@@ -888,7 +1091,7 @@ mod tests {
 
     #[test]
     fn esc_can_dismiss_shortcut_panels_but_close_and_enter_are_still_terminal() {
-        for kind in [Kind::Keys, Kind::Apps, Kind::Shortcuts] {
+        for kind in [Kind::Keys, Kind::Apps, Kind::Shortcuts, Kind::Terminal] {
             let mut s = Signals {
                 kind,
                 ..Signals::default()
