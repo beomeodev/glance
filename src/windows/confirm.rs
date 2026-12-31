@@ -537,8 +537,8 @@ pub(super) fn confirm_apps() -> bool {
                 시작하지 마세요. iCUE를 닫고 기존 입력과 복구 파일을 확인하세요.\r\n\r\n\
                 G1은 ChatGPT 데스크톱 창을 전환합니다. 창이 없으면 설치된 앱을\r\n\
                 한 번 실행합니다. 브라우저 탭과 대화 내용은 확인하지 않습니다.\r\n\
-                G2는 Windows Terminal 창이 하나면 그 창으로 전환합니다. 창이\r\n\
-                없거나 여러 개면 로컬 PowerShell로 새 창을 하나 엽니다.\r\n\r\n\
+                G2는 Windows Terminal 기본 프로필로 새 창을 하나 요청합니다.\r\n\
+                관리자 확인창이 뜨면 직접 확인하세요. Glance는 명령을 전달하지 않습니다.\r\n\r\n\
                 G6은 바탕 화면이나 시작 메뉴에 설치된 Crown PWA를 찾습니다.\r\n\
                 확인된 브라우저의 앱 ID로만 실행합니다.\r\n\r\n\
                 창이 바뀔 때마다 Glance 안내창 안을 클릭하세요. 시작한 앱과 창은\r\n\

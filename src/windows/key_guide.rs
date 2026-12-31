@@ -375,6 +375,11 @@ fn prompts(v: View) -> (&'static str, &'static str) {
             "패널을 닫은 뒤 Glance 안내창 안을 클릭하세요",
             "창이 뜨지 않았어도 클릭하세요. 음성 입력 중이면 마이크부터 끄세요.",
         )
+    } else if v.kind == Kind::Apps && v.apps[1] == Some(AppResult::Opening) {
+        (
+            "새 터미널 창을 확인하고 있어요",
+            "Windows 승인 창이 뜨면 직접 확인하세요. G2를 다시 누르지 마세요.",
+        )
     } else if v.kind != Kind::Keys && v.away {
         (
             "Glance 안내창 안을 클릭해 주세요",
@@ -621,7 +626,7 @@ fn draw_view(
     if v.kind == Kind::Apps {
         ok &= text(
             rect(22, 98, 668, 130),
-            "G1은 ChatGPT 전환 또는 실행, G2는 터미널 창이 없거나 여러 개면 새 창",
+            "G1은 ChatGPT 전환 또는 실행, G2는 터미널 기본 프로필로 새 창 열기",
             MUTED,
             DT_LEFT,
         );
@@ -731,14 +736,16 @@ fn draw_view(
     let footer = if v.kind == Kind::Apps && v.apps[2] == Some(AppResult::Dispatched) {
         "Crown 창이 열렸는지 직접 확인하세요."
     } else if v.kind == Kind::Apps {
-        "전환 가능한 창이 하나일 때만 이동합니다."
+        "관리자 승인 창은 직접 확인하세요."
     } else {
         "G3~G6과 가운데 클릭은 미리보기만 합니다."
     };
     ok && text(rect(22, height - 48, 442, height), footer, MUTED, DT_LEFT)
         && text(
             rect(442, height - 48, 668, height),
-            if v.away {
+            if v.kind == Kind::Apps && v.apps[1] == Some(AppResult::Opening) {
+                "잠시 기다리세요"
+            } else if v.away {
                 "클릭한 뒤 계속"
             } else {
                 "Enter 종료  ·  Esc 중단"
@@ -1156,12 +1163,13 @@ mod tests {
         ] {
             assert!(!compact.contains(other));
         }
-        assert!(compact.contains("터미널 창이 없거나 여러 개면 새 창"));
+        assert!(compact.contains("터미널 기본 프로필로 새 창 열기"));
         v.kind = Kind::Keys;
         let full = labels(v).join("\n");
         assert!(!full.contains("실행 요청"));
         for label in [
             "입력  9 / 9",
+            "열려 있는 창만 전환",
             "G6\nCrown\n미리보기",
             "G3~G6",
             "스크롤 확인",
@@ -1170,6 +1178,26 @@ mod tests {
         ] {
             assert!(full.contains(label));
         }
+    }
+
+    #[test]
+    fn pending_g2_keeps_uac_manual_and_waits_for_window_observation() {
+        let mut v = View {
+            kind: Kind::Apps,
+            listening: true,
+            ready: true,
+            apps: [None, Some(AppResult::Opening), None],
+            ..View::default()
+        };
+        for away in [false, true] {
+            v.away = away;
+            let view = labels(v).join("\n");
+            assert!(view.contains("새 터미널 창을 확인"));
+            assert!(view.contains("Windows 승인 창이 뜨면 직접 확인"));
+            assert!(!view.contains("클릭") && !view.contains("Enter"));
+        }
+        v.apps[1] = Some(AppResult::Opened);
+        assert!(prompts(v).0.contains("클릭"));
     }
 
     #[test]
@@ -1204,11 +1232,7 @@ mod tests {
             ..View::default()
         };
         assert!(prompts(v).0.contains("준비"));
-        assert!(
-            labels(v)
-                .join("\n")
-                .contains("전환 가능한 창이 하나일 때만")
-        );
+        assert!(labels(v).join("\n").contains("관리자 승인 창은 직접 확인"));
         v.listening = true;
         assert!(prompts(v).0.contains("Shift"));
         v.ready = true;

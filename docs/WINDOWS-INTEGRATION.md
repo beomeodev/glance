@@ -73,7 +73,7 @@ G키를 누른 시점에 실제 포그라운드 프로세스를 확인한다. Wi
 | G5 | Win+H | co5 |
 | G6 | 설치된 Crown PWA | 없음 |
 
-- G1은 ChatGPT 데스크톱 창이 하나면 활성화를 요청하고 없으면 등록된 앱을 실행한다. 브라우저 탭은 제외한다. G2는 Windows Terminal 일반판 창이 하나면 그 창으로 전환한다. 없거나 여럿이면 새 로컬 PowerShell 창을 하나 요청한다. Windows가 거절하거나 대상이 분명하지 않으면 중단한다. SSH에 자동 접속하지 않는다.
+- G1은 ChatGPT 데스크톱 창이 하나면 활성화를 요청하고 없으면 등록된 앱을 실행한다. 브라우저 탭은 제외한다. 일반 G2는 열린 창 수와 관계없이 Windows Terminal 기본 프로필로 새 창 하나만 요청한다. 관리자 확인과 SSH 접속은 사용자가 직접 한다. Glance는 승인을 대신하거나 셸 명령을 전달하지 않는다.
 - 일반 G6은 설치된 Crown PWA의 바로가기에서 실행 정보를 확인한다. 사용자가 저장한 미할당은 그대로 둔다. 주소나 명령을 설정에 넣지 않는다. 상단 F6은 변경하지 않는다.
 - G3~G5는 시스템 기능을 호출한다. 클립보드 기록이나 음성 입력이 꺼져 있더라도 Windows 설정을 임의로 변경하지 않는다. 주입한 키 조합은 누름과 해제를 쌍으로 보낸다. 사용자가 별도 보조 키를 누르고 있거나 더 높은 권한의 창에서 입력이 차단되면 중단한다.
 - 터미널이 활성화된 동안 원격 접속 확인에 실패해도 일반 프로필로 대체 실행하지 않는다. 터미널 모드 G6은 항상 무동작이다.
@@ -208,9 +208,9 @@ GPU는 [영문 카운터의 현지화 절차](https://learn.microsoft.com/en-us/
 
 [세 키만 시험하는 절차](P5-APPS.md)는 확인창에서 동의한 경우에만 설치 정보를 준비한다. K100 모드 전환 전에 현재 사용자 앱 등록과 PWA 바로가기를 별도 작업 스레드에서 조회한다. 실행 요청은 한 번에 하나씩 받는다. 안내창을 벗어나거나 눌렀던 키가 겹치면 그 입력을 무시한다. 실행 직전에도 안내창, 보조 키, 취소와 요청 경과 시간을 확인한다. 종료 시 대기 요청을 무효화한다.
 
-- G1과 G2는 [등록된 앱 ID](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-getpackageapplicationids)를 정확하게 대조하고 [ActivateApplication](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication)으로 요청한다. 창 전환 후보가 하나일 때는 기존 창을 먼저 사용한다. 해당 실행 파일의 창이 보이지만 사용할 수 없는 경우 추가 실행하지 않는다. 새 창 판정은 요청 성공과 10초 안에 기존 목록에 없던 해당 앱 창이 전경에서 확인된 경우에 한정한다.
+- G1과 G2는 [등록된 앱 ID](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-getpackageapplicationids)를 정확하게 대조하고 [ActivateApplication](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication)으로 요청한다. G1만 전환 가능한 기존 창을 우선 사용한다. 실행 요청이 성공하고 기존 목록에 없던 해당 앱 창이 제한 시간 안에 전경에서 확인되어야 새 창으로 판정한다. G1은 10초, G2는 관리자 확인을 고려해 25초까지 관측하며 시험 전체의 55초 제한을 지킨다. 거절·지연 시 재요청하지 않는다.
 - G1은 기존 ChatGPT 패키지를 우선한다. [새 ChatGPT 데스크톱 앱](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app)도 고려해 이 시험에서만 통합 패키지 후보를 추가했다. 창 대조에는 `ChatGPT.exe`가 필요하고, 신규 실행에는 `OpenAI.Codex_2p2nqsd0c76g0!App` 등록과 패키지 안의 `ChatGPT.exe`를 함께 확인한다. 사용자의 설치 형태와 일치하는지는 실기에서 확인한다.
-- G2는 창이 여럿일 때도 [새 창 지정](https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments)을 사용한다. `-w new new-tab` 뒤에 시스템 디렉터리에서 만든 Windows PowerShell 절대 경로와 `-NoLogo -NoProfile`만 전달한다. 기존 터미널에 키나 텍스트를 주입하지 않는다.
+- G2는 [Windows Terminal의 새 창 옵션](https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments)인 `-w new new-tab`만 전달한다. 기본 프로필의 셸과 시작 동작은 사용자 설정을 따른다. Glance가 실행할 명령·프로필·권한을 지정하지 않는다. 기존 창에 키나 텍스트를 주입하지 않는다.
 - 일반 G6은 바탕 화면과 시작 메뉴의 현재 사용자 프로그램 폴더, 해당 폴더의 한 단계 아래에서만 `Crown.lnk`를 확인한다. 로컬 표준 설치 경로의 Edge, Chrome, Whale 실행 파일 또는 해당 브라우저의 PWA 프록시만 허용한다. 앱 ID와 선택적 프로필을 검증한 뒤 인수를 새로 구성한다. 링크 자체를 실행하지 않으며 추가 인수는 전달하지 않는다. 동일한 대상은 한 건으로 처리하고 서로 다른 후보, 지원하지 않는 형식, 확인 실패는 실행하지 않는다.
 - 브라우저가 기존 프로세스에 요청을 넘길 수 있다. G6은 프로세스 시작까지만 자동 판정하고 실제 Crown 표시 여부는 직접 확인한다. 앱 ID, 경로, 프로필 이름, 주소는 로그에 쓰지 않는다. 기기와 앱의 설정을 변경하지 않는다.
 

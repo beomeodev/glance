@@ -4,6 +4,7 @@ use crate::{
     config::NormalAction,
     key_trial::{AppResult, Scan},
 };
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 struct Identity {
@@ -28,6 +29,19 @@ impl Identity {
 
     fn index(self) -> usize {
         usize::from(self.image == "WindowsTerminal.exe")
+    }
+
+    fn window_result(self, elapsed: Duration, accepted: bool, seen: bool) -> Option<AppResult> {
+        // A Terminal profile may need time for the user's UAC decision.
+        // Keep the trial's overall deadline and never retry an activation.
+        let limit = if self.index() == 1 { 25 } else { 10 };
+        if elapsed >= Duration::from_secs(limit) {
+            Some(AppResult::Unverified)
+        } else if accepted && seen {
+            Some(AppResult::Opened)
+        } else {
+            None
+        }
     }
 
     fn family(self, name: &[u16], allow_unified: bool, scan: &mut Scan) -> Option<bool> {
@@ -85,13 +99,16 @@ fn choose(action: NormalAction, apps_only: bool, scan: Scan) -> Choice {
     if !matches!(action, NormalAction::Chatgpt | NormalAction::Terminal) {
         return Stop(AppResult::Denied);
     }
+    // G2 always requests a new window in the launch trial. The older
+    // existing-window trial has no opener and still only switches focus.
+    if apps_only && action == NormalAction::Terminal {
+        return Open;
+    }
     match scan.eligible {
         1 => Focus,
-        // A visible matching process with no safe window may be a modal
-        // dialog or an app on a different desktop. Do not launch a duplicate.
+        // ChatGPT may already have a modal dialog or a window on another desktop.
         0 if apps_only && scan.images == 0 => Open,
         0 => Stop(AppResult::Missing),
-        _ if apps_only && action == NormalAction::Terminal => Open,
         _ => Stop(AppResult::Ambiguous),
     }
 }
@@ -117,7 +134,7 @@ mod native {
     use std::cell::{Cell, RefCell};
     use std::{
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        time::{Duration, Instant},
+        time::Instant,
     };
     use windows_sys::Win32::{
         Foundation::{ERROR_SUCCESS, GetLastError, HWND, LPARAM, S_OK, SetLastError, WAIT_TIMEOUT},
@@ -404,7 +421,7 @@ mod native {
             // Require a newly visible matching HWND, even when Terminal
             // routes the request to an existing process. Never use the PID
             // of the activation broker as proof of the resulting window.
-            if let Some(w) = &mut p.window {
+            let result = if let Some(w) = &mut p.window {
                 let reg = self.registrations[index].as_ref().ok()?;
                 if !w.seen {
                     // SAFETY: compare borrowed window handles within this sample.
@@ -419,25 +436,22 @@ mod native {
                         w.seen = true;
                     }
                 }
-                if p.reply && w.seen {
-                    slot.take();
-                    return Some((index, AppResult::Opened));
-                }
+                w.app.window_result(p.start.elapsed(), p.reply, w.seen)?
             } else if p.reply {
                 // A browser process may hand off to an existing profile.
                 // The user must confirm that the PWA actually appeared.
-                slot.take();
-                return Some((index, AppResult::Dispatched));
-            }
-            if p.start.elapsed() >= Duration::from_secs(10) {
+                AppResult::Dispatched
+            } else if p.start.elapsed() >= Duration::from_secs(10) {
+                AppResult::Unverified
+            } else {
+                return None;
+            };
+            if !p.reply {
                 // A late result must never be assigned to another request.
-                if !p.reply {
-                    self.retired.set(true);
-                }
-                slot.take();
-                return Some((index, AppResult::Unverified));
+                self.retired.set(true);
             }
-            None
+            slot.take();
+            Some((index, result))
         }
     }
 
@@ -588,26 +602,70 @@ mod tests {
             );
             assert_eq!(choose(action, true, scan), Choice::Open);
             scan.images = 1;
-            assert_eq!(choose(action, true, scan), Choice::Stop(AppResult::Missing));
+            assert_eq!(
+                choose(action, false, scan),
+                Choice::Stop(AppResult::Missing)
+            );
             scan.eligible = 1;
-            assert_eq!(choose(action, true, scan), Choice::Focus);
+            assert_eq!(choose(action, false, scan), Choice::Focus);
             scan.eligible = 2;
             assert_eq!(
                 choose(action, false, scan),
                 Choice::Stop(AppResult::Ambiguous)
             );
-            assert_eq!(
-                choose(action, true, scan),
-                if action == Terminal {
-                    Choice::Open
-                } else {
-                    Choice::Stop(AppResult::Ambiguous)
-                }
-            );
         }
         assert_eq!(
             choose(NormalAction::Dictation, true, Scan::default()),
             Choice::Stop(AppResult::Denied)
+        );
+    }
+
+    #[test]
+    fn g2_always_opens_a_fresh_window_while_g1_keeps_its_focus_policy() {
+        use NormalAction::{Chatgpt, Terminal};
+        for (images, eligible, expected_chat) in [
+            (0, 0, Choice::Open),
+            (1, 0, Choice::Stop(AppResult::Missing)),
+            (1, 1, Choice::Focus),
+            (4, 4, Choice::Stop(AppResult::Ambiguous)),
+        ] {
+            let mut scan = Scan {
+                images,
+                eligible,
+                ..Scan::default()
+            };
+            for minimized in [false, true] {
+                scan.minimized = minimized;
+                assert_eq!(choose(Terminal, true, scan), Choice::Open);
+                assert_eq!(choose(Chatgpt, true, scan), expected_chat);
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_waits_for_both_activation_and_a_new_foreground_window_within_25s() {
+        let chat = Identity::for_action(NormalAction::Chatgpt).unwrap();
+        let terminal = Identity::for_action(NormalAction::Terminal).unwrap();
+        let later = Duration::from_millis(24_999);
+        for accepted in [false, true] {
+            for seen in [false, true] {
+                assert_eq!(
+                    terminal.window_result(later, accepted, seen),
+                    (accepted && seen).then_some(AppResult::Opened)
+                );
+                assert_eq!(
+                    terminal.window_result(Duration::from_secs(25), accepted, seen),
+                    Some(AppResult::Unverified)
+                );
+            }
+        }
+        assert_eq!(
+            chat.window_result(Duration::from_secs(10), true, false),
+            Some(AppResult::Unverified)
+        );
+        assert_eq!(
+            terminal.window_result(Duration::from_secs(10), true, false),
+            None
         );
     }
 

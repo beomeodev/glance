@@ -16,12 +16,9 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{HWND, S_OK},
-        System::{
-            Com::{
-                CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoAllowSetForegroundWindow,
-                CoCreateInstance, CoInitializeEx, CoUninitialize,
-            },
-            SystemInformation::GetSystemDirectoryW,
+        System::Com::{
+            CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoAllowSetForegroundWindow,
+            CoCreateInstance, CoInitializeEx, CoUninitialize,
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -84,13 +81,13 @@ impl Manager {
         job: &Job,
         id: &[u16],
         is_terminal: bool,
-        terminal: Option<&[u16]>,
+        terminal: &[u16],
         stopped: &AtomicBool,
     ) -> bool {
-        let arguments = match (is_terminal, terminal) {
-            (false, _) => null(),
-            (true, None) => return false,
-            (true, Some(args)) => args.as_ptr(),
+        let arguments = if is_terminal {
+            terminal.as_ptr()
+        } else {
+            null()
         };
         if !job.current(stopped) {
             return false;
@@ -122,41 +119,10 @@ impl Drop for Manager {
     }
 }
 
-// Windows Terminal treats semicolons as command separators. Only insert
-// a literal, absolute local system directory into the quoted program name.
-fn arguments(system: &[u16]) -> Option<Vec<u16>> {
-    let dir = String::from_utf16(system).ok()?;
-    let bytes = dir.as_bytes();
-    if bytes.len() <= 3
-        || !bytes[0].is_ascii_alphabetic()
-        || &bytes[1..3] != b":\\"
-        || dir[3..].split('\\').any(|part| {
-            matches!(part, "" | "." | "..")
-                || !part
-                    .chars()
-                    .all(|ch| ch.is_alphanumeric() || " ._-".contains(ch))
-        })
-    {
-        return None;
-    }
-    Some(
-        format!(
-            r#"-w new new-tab "{dir}\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile"#
-        )
-        .encode_utf16()
-        .chain([0])
-        .collect(),
-    )
-}
-
-fn terminal_arguments() -> Option<Vec<u16>> {
-    let mut system = [0; 1024];
-    // SAFETY: sized local UTF-16 output. Fail closed on a short buffer.
-    let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
-    if n == 0 || n >= system.len() {
-        return None;
-    }
-    arguments(&system[..n])
+// Terminal chooses the user's default profile. No command, profile
+// override or elevation flag. Any Windows confirmation belongs to the user.
+fn terminal_arguments() -> Vec<u16> {
+    "-w new new-tab".encode_utf16().chain([0]).collect()
 }
 
 struct Job {
@@ -217,9 +183,9 @@ impl Opener {
                         Launch::Package {
                             terminal: is_terminal,
                             id,
-                        } => manager.as_ref().is_some_and(|m| {
-                            m.activate(&job, id, *is_terminal, terminal.as_deref(), &stop)
-                        }),
+                        } => manager
+                            .as_ref()
+                            .is_some_and(|m| m.activate(&job, id, *is_terminal, &terminal, &stop)),
                         Launch::Crown(crown) => {
                             let mut command = crown.command();
                             job.current(&stop) && command.spawn().is_ok()
@@ -354,29 +320,10 @@ mod tests {
     }
 
     #[test]
-    fn one_new_window_fixed_powershell_only() {
-        let system = r"D:\System Root\System32"
-            .encode_utf16()
-            .collect::<Vec<_>>();
-        let value = arguments(&system).unwrap();
-        assert_eq!(value.last(), Some(&0));
+    fn terminal_requests_one_new_window_without_a_shell_or_command() {
         assert_eq!(
-            String::from_utf16(&value[..value.len() - 1]).unwrap(),
-            r#"-w new new-tab "D:\System Root\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile"#
+            String::from_utf16(&terminal_arguments()).unwrap(),
+            "-w new new-tab\0"
         );
-        for path in [
-            "",
-            "relative",
-            "C:tmp",
-            r"C:\..\folder",
-            r"\\server\sys",
-            "C:\\temp\0",
-            r"C:\temp;new-tab",
-            "C:\\temp\"",
-            r"C:\%temp%",
-            "C:\\temp\n",
-        ] {
-            assert!(arguments(&path.encode_utf16().collect::<Vec<_>>()).is_none());
-        }
     }
 }

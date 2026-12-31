@@ -107,10 +107,15 @@ impl Summary {
         self.view.done && matches!(self.end, End::Complete | End::Enter)
     }
     fn confirmed(&self) -> usize {
-        self.view.apps[..2]
-            .iter()
-            .filter(|s| matches!(s, Some(AppResult::Focused | AppResult::Opened)))
-            .count()
+        let [chat, terminal, _] = self.view.apps;
+        let chat_ok = matches!(chat, Some(AppResult::Focused | AppResult::Opened));
+        // The original keys-only diagnostic can switch existing windows.
+        // When launches are enabled G2 must produce a new window.
+        let terminal_ok = match self.view.kind {
+            Kind::Apps => terminal == Some(AppResult::Opened) && self.scans[1].requested,
+            _ => matches!(terminal, Some(AppResult::Focused | AppResult::Opened)),
+        };
+        usize::from(chat_ok) + usize::from(terminal_ok)
     }
     pub fn passed(&self) -> bool {
         !self.already_hardware

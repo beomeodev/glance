@@ -363,6 +363,7 @@ fn apps_verify_two_windows_and_separate_crown_dispatch_without_wheel() {
     t.report.end = End::Complete;
     t.report.scans[0].package = Package::Classic;
     t.report.scans[1].package = Package::Terminal;
+    t.report.scans[1].requested = true;
     assert!(t.report.passed());
     let text = t.report.to_string();
     assert!(text.contains("Window switches=2/2 | result=MATCH"));
@@ -380,7 +381,10 @@ fn a_missing_registration_or_timed_out_launch_never_counts_as_a_new_window() {
         let mut t = Trial::new(Kind::Apps);
         let sink = Sink::default();
         send(&mut t, &sink, keys(0));
+        sink.result.set(AppResult::Opening);
         click(&mut t, &sink, 1);
+        t.report.scans[1].requested = true;
+        t.settle(1, AppResult::Opened);
         sink.result.set(if outcome == AppResult::Unverified {
             AppResult::Opening
         } else {
@@ -430,7 +434,10 @@ fn missing_crown_link_cannot_pass_even_when_both_windows_switched() {
     let s = Sink::default();
     send(&mut t, &s, keys(0));
     click(&mut t, &s, 0);
+    s.result.set(AppResult::Opening);
     click(&mut t, &s, 1);
+    t.report.scans[1].requested = true;
+    t.settle(1, AppResult::Opened);
     s.result.set(AppResult::Unavailable);
     click(&mut t, &s, 5);
     t.report.end = End::Complete;
@@ -442,6 +449,45 @@ fn missing_crown_link_cannot_pass_even_when_both_windows_switched() {
             .to_string()
             .contains("PWA link=Missing | Crown=Some(Unavailable)")
     );
+}
+
+#[test]
+fn terminal_needs_a_new_window_and_never_retries_on_a_delayed_or_denied_launch() {
+    for result in [
+        AppResult::Focused,
+        AppResult::Unverified,
+        AppResult::Denied,
+        AppResult::Opened,
+    ] {
+        let mut t = Trial::new(Kind::Apps);
+        let s = Sink::default();
+        send(&mut t, &s, keys(0));
+        click(&mut t, &s, 0);
+        s.result.set(if result == AppResult::Focused {
+            result
+        } else {
+            AppResult::Opening
+        });
+        click(&mut t, &s, 1);
+        click(&mut t, &s, 1);
+        t.settle(1, result);
+        t.settle(1, AppResult::Opened);
+        click(&mut t, &s, 1);
+        s.result.set(AppResult::Dispatched);
+        click(&mut t, &s, 5);
+        t.report.end = End::Complete;
+        assert_eq!(
+            s.apps.take(),
+            [
+                NormalAction::Chatgpt,
+                NormalAction::Terminal,
+                NormalAction::Crown
+            ]
+        );
+        assert!(!t.report.passed());
+        t.report.scans[1].requested = true;
+        assert_eq!(t.report.passed(), result == AppResult::Opened);
+    }
 }
 
 #[test]
