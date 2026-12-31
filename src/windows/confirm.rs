@@ -503,3 +503,26 @@ pub(super) fn confirm_focus() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_keys() -> bool {
+    // SAFETY: static UTF-16. Default No, before acquiring the keyboard.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "K100 1B7C를 최대 55초간 소프트웨어 모드로 바꾼 후 복귀합니다.\r\n\
+                기존 G키에 위험한 매크로가 있으면 진행하지 마세요.\r\n\r\n\
+                G1과 G2는 이미 열린 ChatGPT와 Windows Terminal 창이 하나씩 있을 때\r\n\
+                해당 창으로 전환합니다. 전환되면 Glance 안내창 안을 다시 클릭하세요.\r\n\
+                새 앱 실행이나 터미널 입력은 없습니다. G3~G5와 다이얼 가운데는\r\n\
+                동작 이름만 확인합니다. G6는 미할당입니다.\r\n\r\n\
+                포인터를 안내창 안에 두세요. 왼쪽 다이얼을 양방향으로 돌리면\r\n\
+                Windows 세로 스크롤을 위아래 한 번씩 보냅니다. 오른쪽 롤러는\r\n\
+                사용하지 마세요. 안내창에서 Esc로 중단할 수 있습니다.\r\n\r\n\
+                iCUE를 닫고 기존 입력과 복구 파일을 확인했다면 시작할까요?"
+            ),
+            w!("Glance · K100 G키와 왼쪽 다이얼"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

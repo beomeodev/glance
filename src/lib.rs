@@ -16,6 +16,8 @@ pub mod events;
 pub mod focus_trial;
 pub mod ime_trial;
 pub mod input;
+#[cfg(any(windows, test))]
+pub mod key_trial;
 pub mod light_trial;
 pub mod lights;
 #[cfg(any(windows, test))]
@@ -63,3 +65,7 @@ mod tray_access;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/tray_pixels.rs"]
 mod tray_pixels;
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/key_apps.rs"]
+mod key_apps;

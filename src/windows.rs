@@ -15,6 +15,9 @@ mod ime_guide;
 mod ime_icon;
 mod input_guide;
 mod io;
+mod key_apps;
+mod key_guide;
+mod key_input;
 mod mouse_actions;
 mod mouse_guide;
 mod mouse_repeat;
@@ -32,8 +35,8 @@ pub use bolt_probe::{BoltError, BoltReport, BoltSnapshot, enumerate_bolt, run_mx
 pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{
-    ProbeError, event_trial, focus_trial, hold_trial, ime_trial, light_trial, live_trial,
-    mode_trial, preflight, properties, recover, status_trial,
+    ProbeError, event_trial, focus_trial, hold_trial, ime_trial, key_trial, light_trial,
+    live_trial, mode_trial, preflight, properties, recover, status_trial,
 };
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};

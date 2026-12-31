@@ -1,0 +1,619 @@
+//! One native, childless guide. The caller owns the trial clock and HID
+//! stream. A deliberate app switch suspends input without closing the guide.
+use crate::key_trial::{AppResult, View, WHEEL_TAG};
+use std::{
+    cell::Cell,
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::{ERROR_NOT_READY, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Gdi::*,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
+        },
+        UI::{
+            Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_SPACE},
+            WindowsAndMessaging::*,
+        },
+    },
+    w,
+};
+
+const WIDTH: i32 = 690;
+const HEIGHT: i32 = 416;
+
+#[derive(Default, Copy, Clone)]
+struct Signals {
+    stopped: bool,
+    finished: bool,
+    epoch: u64,
+    wheel: [u32; 2],
+}
+
+impl Signals {
+    fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, extra: isize) -> Option<LRESULT> {
+        match msg {
+            WM_CLOSE | WM_WTSSESSION_CHANGE => self.stopped = true,
+            WM_QUERYENDSESSION | WM_ENDSESSION if msg == WM_QUERYENDSESSION || wp != 0 => {
+                self.stopped = true;
+                return Some(1);
+            }
+            WM_POWERBROADCAST if wp == PBT_APMSUSPEND as usize => {
+                self.stopped = true;
+                return Some(1);
+            }
+            WM_ACTIVATE | WM_KILLFOCUS
+                if msg == WM_KILLFOCUS || wp as u16 == WA_INACTIVE as u16 =>
+            {
+                self.epoch = self.epoch.wrapping_add(1);
+                return None;
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if wp == VK_ESCAPE as usize => self.stopped = true,
+            // Both Enter keys have the same VK. Ignore a held confirmation key.
+            WM_KEYDOWN if wp == VK_RETURN as usize && lp & (1 << 30) == 0 => self.finished = true,
+            WM_MOUSEWHEEL => {
+                let delta = (wp >> 16) as i16;
+                if !self.stopped && !self.finished && extra == WHEEL_TAG && delta != 0 {
+                    let count = &mut self.wheel[usize::from(delta > 0)];
+                    *count = count.saturating_add(1);
+                }
+            }
+            // Keep system menus and modal title-bar tracking out of the HID loop.
+            WM_NCLBUTTONDOWN if wp == HTCLOSE as usize => self.stopped = true,
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN
+            | WM_NCRBUTTONUP | WM_NCRBUTTONDBLCLK | WM_CONTEXTMENU => {}
+            WM_SYSKEYDOWN | WM_SYSCHAR if wp == VK_SPACE as usize => {}
+            WM_SYSCOMMAND
+                if matches!(
+                    wp as u32 & 0xfff0,
+                    SC_MOVE
+                        | SC_SIZE
+                        | SC_MOUSEMENU
+                        | SC_KEYMENU
+                        | SC_HSCROLL
+                        | SC_VSCROLL
+                        | SC_CONTEXTHELP
+                ) => {}
+            _ => return None,
+        }
+        Some(0)
+    }
+}
+
+// One registered class, one window on its creating thread. Never hold a
+// borrow into the state across a Win32 call that may reenter the procedure.
+thread_local! {
+    static SIGNALS: Cell<Signals> = Cell::new(Signals::default());
+    static VIEW: Cell<View> = Cell::new(View::default());
+}
+
+fn stop() {
+    SIGNALS.set(Signals {
+        stopped: true,
+        ..SIGNALS.get()
+    });
+}
+
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_PAINT {
+        // SAFETY: match one BeginPaint and EndPaint for this window.
+        unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            if dc.is_null() || !paint(dc, VIEW.get()) {
+                stop();
+            }
+            EndPaint(hwnd, &ps);
+        }
+        return 0;
+    }
+    // SAFETY: read the current thread's message tag only for vertical scroll.
+    let extra = if msg == WM_MOUSEWHEEL {
+        unsafe { GetMessageExtraInfo() }
+    } else {
+        0
+    };
+    let mut state = SIGNALS.get();
+    let handled = state.message(msg, wp, lp, extra);
+    SIGNALS.set(state);
+    // SAFETY: pass through the original message, including focus processing.
+    handled.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
+pub(super) struct Guide {
+    class: WNDCLASSW,
+    hwnd: HWND,
+    registered: bool,
+}
+
+impl Guide {
+    pub(super) fn open() -> Result<Self, u32> {
+        // SAFETY: the class name, title and procedure have static lifetime.
+        // The creating thread owns dispatch, WTS registration and teardown.
+        unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: GetModuleHandleW(null()),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: w!("GlanceK100KeyGuide"),
+                ..Default::default()
+            };
+            if class.hInstance.is_null() || class.hCursor.is_null() || RegisterClassW(&class) == 0 {
+                return Err(GetLastError());
+            }
+            let mut guide = Self {
+                class,
+                hwnd: null_mut(),
+                registered: false,
+            };
+            SIGNALS.set(Signals::default());
+            VIEW.set(View::default());
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // Stay visible after G1/G2 switch to an existing window. Never
+            // reclaim the foreground on the user's behalf after startup.
+            let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+            let mut bounds = rect(0, 0, WIDTH, HEIGHT);
+            if GetMonitorInfoW(monitor, &mut info) == 0
+                || AdjustWindowRectEx(&mut bounds, style, 0, WS_EX_TOPMOST) == 0
+            {
+                return Err(GetLastError());
+            }
+            let area = info.rcWork;
+            let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            guide.hwnd = CreateWindowExW(
+                WS_EX_TOPMOST,
+                guide.class.lpszClassName,
+                w!("Glance  ·  K100 G키와 왼쪽 다이얼"),
+                style,
+                area.left + (area.right - area.left - w) / 2,
+                area.top + (area.bottom - area.top - h) / 2,
+                w,
+                h,
+                null_mut(),
+                null_mut(),
+                guide.class.hInstance,
+                null(),
+            );
+            if guide.hwnd.is_null()
+                || WTSRegisterSessionNotification(guide.hwnd, NOTIFY_FOR_THIS_SESSION) == 0
+            {
+                return Err(GetLastError());
+            }
+            guide.registered = true;
+            ShowWindow(guide.hwnd, SW_SHOW);
+            SetForegroundWindow(guide.hwnd);
+            if UpdateWindow(guide.hwnd) == 0 || !guide.poll() {
+                return Err(ERROR_NOT_READY);
+            }
+            Ok(guide)
+        }
+    }
+
+    pub(super) fn poll(&self) -> bool {
+        // SAFETY: drain only the guide. Do not translate key presses into
+        // text. Bound a backlog so it cannot delay cancellation or cleanup.
+        unsafe {
+            let mut msg = MSG::default();
+            for _ in 0..128 {
+                if PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) == 0 {
+                    return !SIGNALS.get().stopped;
+                }
+                if msg.message == WM_QUIT {
+                    stop();
+                    return false;
+                }
+                DispatchMessageW(&msg);
+                if SIGNALS.get().stopped {
+                    return false;
+                }
+            }
+            if PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_NOREMOVE) != 0 {
+                stop();
+            }
+        }
+        !SIGNALS.get().stopped
+    }
+
+    pub(super) fn active(&self) -> bool {
+        // SAFETY: query only the owned window and current foreground handle.
+        unsafe {
+            IsWindowVisible(self.hwnd) != 0
+                && IsIconic(self.hwnd) == 0
+                && GetForegroundWindow() == self.hwnd
+        }
+    }
+
+    pub(super) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+    pub(super) fn wheel(&self) -> [u32; 2] {
+        SIGNALS.get().wheel
+    }
+    pub(super) fn epoch(&self) -> u64 {
+        SIGNALS.get().epoch
+    }
+    pub(super) fn finished(&self) -> bool {
+        SIGNALS.get().finished
+    }
+
+    pub(super) fn show(&self, view: View) {
+        if !SIGNALS.get().stopped && VIEW.replace(view) != view {
+            // SAFETY: repaint only on a changed indication. No timer or
+            // continuous invalidation is needed while waiting for input.
+            unsafe {
+                if InvalidateRect(self.hwnd, null(), 0) == 0 || UpdateWindow(self.hwnd) == 0 {
+                    stop();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Guide {
+    fn drop(&mut self) {
+        // SAFETY: remove the session subscription before destroying the HWND.
+        unsafe {
+            if self.registered {
+                WTSUnRegisterSessionNotification(self.hwnd);
+            }
+            if !self.hwnd.is_null() {
+                DestroyWindow(self.hwnd);
+            }
+            UnregisterClassW(self.class.lpszClassName, self.class.hInstance);
+        }
+    }
+}
+
+fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+fn prompts(v: View) -> (&'static str, &'static str) {
+    if v.away {
+        (
+            "이 안내창 안을 클릭해 주세요",
+            "다른 창에서는 시험을 멈춥니다. 돌아오면 남은 항목부터 계속하세요.",
+        )
+    } else if v.done {
+        (
+            "입력을 모두 확인했어요",
+            "이제 키에서 손을 떼세요. 원래 조명과 입력이 돌아오는지 확인하세요.",
+        )
+    } else if !v.listening {
+        (
+            "입력 준비 중입니다",
+            "키에서 손을 떼고 포인터를 안내창 안에 두세요.",
+        )
+    } else if !v.ready {
+        (
+            "Shift만 한 번 눌렀다 놓으세요",
+            "마우스 포인터는 이 창 안에 두세요. 준비가 끝나면 남은 항목을 확인하세요.",
+        )
+    } else {
+        (
+            "G키와 왼쪽 다이얼을 한 번씩 사용하세요",
+            "포인터는 이 창 안에 두세요. G1과 G2로 앱이 바뀌면 이 창을 다시 클릭하세요.",
+        )
+    }
+}
+
+fn app_label(status: Option<AppResult>) -> &'static str {
+    match status {
+        Some(AppResult::Focused) => "창 전환",
+        Some(AppResult::Missing) => "창 없음",
+        Some(AppResult::Ambiguous) => "여러 창",
+        Some(AppResult::Denied) => "전환 거부",
+        Some(AppResult::Cancelled) => "전환 중단",
+        None => "대기",
+    }
+}
+
+// COLORREF values are BGR. Pair every color change with a visible text label.
+const INK: u32 = 0x48301a;
+const MUTED: u32 = 0x775d46;
+const GREEN: u32 = 0x594f00;
+const MINT: u32 = 0xebf7de;
+const GRAY: u32 = 0xfaf6f1;
+const GOLD: u32 = 0x135e8a;
+const CREAM: u32 = 0xd9f3ff;
+const WHITE: u32 = 0xffffff;
+
+fn draw(dc: HDC, v: View) -> bool {
+    // SAFETY: the caller owns this paint cycle. The stock brush is borrowed.
+    // Restore the original font before deleting our own.
+    unsafe {
+        let font = CreateFontW(
+            -17,
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            0,
+            0,
+            w!("Malgun Gothic"),
+        );
+        if font.is_null() {
+            return false;
+        }
+        let previous = SelectObject(dc, font);
+        let brush = GetStockObject(DC_BRUSH);
+        let fill = |r: RECT, color| {
+            SetDCBrushColor(dc, color);
+            FillRect(dc, &r, brush) != 0
+        };
+        let text = |mut r: RECT, s: &str, color, align| {
+            let wide: Vec<_> = s.encode_utf16().collect();
+            SetTextColor(dc, color);
+            DrawTextW(
+                dc,
+                wide.as_ptr(),
+                wide.len() as i32,
+                &mut r,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | align,
+            ) != 0
+        };
+        let (title, hint) = prompts(v);
+        let count = v
+            .seen
+            .into_iter()
+            .chain(v.scroll)
+            .filter(|&seen| seen)
+            .count();
+        let mut ok = !previous.is_null()
+            && !brush.is_null()
+            && SetBkMode(dc, TRANSPARENT as i32) != 0
+            && fill(rect(0, 0, WIDTH, HEIGHT), WHITE)
+            && fill(rect(0, 0, WIDTH, 54), if v.away { GOLD } else { INK })
+            && text(rect(22, 0, 550, 54), title, WHITE, DT_LEFT)
+            && text(
+                rect(550, 0, 668, 54),
+                &format!("입력  {count} / 9"),
+                WHITE,
+                DT_RIGHT,
+            )
+            && text(rect(22, 54, 668, 98), hint, INK, DT_LEFT)
+            && text(
+                rect(22, 98, 366, 130),
+                "G키   ·   G1과 G2는 열려 있는 창만 전환",
+                MUTED,
+                DT_LEFT,
+            )
+            && text(
+                rect(386, 98, 668, 130),
+                "왼쪽 다이얼   ·   양쪽으로 한 칸씩",
+                MUTED,
+                DT_LEFT,
+            );
+        let keys = [
+            "ChatGPT",
+            "Windows Terminal",
+            "영역 캡처",
+            "클립보드 기록",
+            "음성 입력",
+            "미할당",
+        ];
+        for (i, name) in keys.into_iter().enumerate() {
+            let y = 134 + i as i32 * 39;
+            let (bg, fg, status) = if !v.seen[i] {
+                (GRAY, MUTED, "대기")
+            } else if i < 2 {
+                let app = v.apps[i];
+                if app == Some(AppResult::Focused) {
+                    (MINT, GREEN, app_label(app))
+                } else {
+                    (CREAM, GOLD, app_label(app))
+                }
+            } else {
+                (
+                    MINT,
+                    GREEN,
+                    if i == 5 {
+                        "동작 없음"
+                    } else {
+                        "미리보기"
+                    },
+                )
+            };
+            ok &= fill(rect(22, y, 366, y + 35), bg)
+                && text(
+                    rect(22, y, 74, y + 35),
+                    &format!("G{}", i + 1),
+                    fg,
+                    DT_CENTER,
+                )
+                && text(rect(78, y, 270, y + 35), name, INK, DT_LEFT)
+                && text(rect(270, y, 354, y + 35), status, fg, DT_RIGHT);
+        }
+        // The rail tracks the first received direction and recenters when
+        // both tagged wheel messages have arrived, in either order.
+        let offset = match v.scroll {
+            [true, false] => 36,
+            [false, true] => -36,
+            _ => 0,
+        };
+        ok &= fill(rect(386, 134, 430, 286), GRAY)
+            && fill(rect(405, 148, 411, 272), 0xddccbd)
+            && fill(rect(396, 198 + offset, 420, 222 + offset), GREEN);
+        for (i, name) in ["반시계 방향  ↑  위로", "시계 방향  ↓  아래로"]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 134 + 78 * i as i32;
+            let (bg, fg, status) = if v.scroll[1 - i] {
+                (MINT, GREEN, "스크롤 확인")
+            } else {
+                (GRAY, MUTED, "대기")
+            };
+            ok &= fill(rect(434, y, 668, y + 74), bg)
+                && text(rect(448, y + 6, 654, y + 38), name, INK, DT_LEFT)
+                && text(rect(448, y + 36, 654, y + 68), status, fg, DT_LEFT);
+        }
+        let (bg, fg, status) = if v.seen[6] {
+            (MINT, GREEN, "미리보기")
+        } else {
+            (GRAY, MUTED, "대기")
+        };
+        ok &= fill(rect(386, 290, 668, 364), bg)
+            && text(
+                rect(400, 296, 654, 328),
+                "가운데 클릭 · 재생/일시정지",
+                INK,
+                DT_LEFT,
+            )
+            && text(rect(400, 326, 654, 358), status, fg, DT_LEFT)
+            && text(
+                rect(22, 368, 442, HEIGHT),
+                "G3~G5와 가운데 클릭은 미리보기만 합니다.",
+                MUTED,
+                DT_LEFT,
+            )
+            && text(
+                rect(442, 368, 668, HEIGHT),
+                if v.away {
+                    "클릭한 뒤 계속"
+                } else {
+                    "Enter 종료  ·  Esc 중단"
+                },
+                INK,
+                DT_RIGHT,
+            );
+        if !previous.is_null() {
+            SelectObject(dc, previous);
+        }
+        DeleteObject(font);
+        ok
+    }
+}
+
+unsafe fn paint(dc: HDC, v: View) -> bool {
+    // SAFETY: compose a complete frame before presenting it. Release both
+    // temporary GDI objects on every path and never delete a selected bitmap.
+    unsafe {
+        let buffer = CreateCompatibleDC(dc);
+        if buffer.is_null() {
+            return false;
+        }
+        let bitmap = CreateCompatibleBitmap(dc, WIDTH, HEIGHT);
+        if bitmap.is_null() {
+            DeleteDC(buffer);
+            return false;
+        }
+        let old = SelectObject(buffer, bitmap);
+        let ok = !old.is_null()
+            && draw(buffer, v)
+            && BitBlt(dc, 0, 0, WIDTH, HEIGHT, buffer, 0, 0, SRCCOPY) != 0;
+        if !old.is_null() {
+            SelectObject(buffer, old);
+        }
+        DeleteDC(buffer);
+        DeleteObject(bitmap);
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tagged_nonzero_wheels_are_counted_in_down_up_order() {
+        let mut state = Signals::default();
+        for (delta, extra) in [(120i16, 0), (0, WHEEL_TAG), (-120, WHEEL_TAG)] {
+            state.message(WM_MOUSEWHEEL, (delta as u16 as usize) << 16 | 8, 0, extra);
+        }
+        assert_eq!(state.wheel, [1, 0]);
+        state.message(WM_MOUSEWHEEL, 120 << 16, 0, WHEEL_TAG);
+        assert_eq!(state.wheel, [1, 1]);
+    }
+
+    #[test]
+    fn app_switch_invalidates_held_inputs_without_cancelling_the_guide() {
+        assert!(prompts(View::default()).0.contains("준비"));
+        assert!(
+            prompts(View {
+                listening: true,
+                ..View::default()
+            })
+            .0
+            .contains("Shift")
+        );
+        let mut state = Signals::default();
+        state.message(WM_ACTIVATE, WA_INACTIVE as usize, 0, 0);
+        state.message(WM_KILLFOCUS, 0, 0, 0);
+        state.message(WM_ACTIVATE, WA_ACTIVE as usize, 0, 0);
+        assert_eq!(state.epoch, 2);
+        assert!(!state.stopped && !state.finished);
+        assert!(
+            prompts(View {
+                away: true,
+                ..View::default()
+            })
+            .0
+            .contains("클릭")
+        );
+    }
+
+    #[test]
+    fn modal_title_bar_actions_are_consumed_but_close_still_stops() {
+        let mut state = Signals::default();
+        for command in [SC_SIZE, SC_MOVE, SC_MOUSEMENU, SC_KEYMENU, SC_CONTEXTHELP] {
+            assert_eq!(
+                state.message(WM_SYSCOMMAND, command as usize | 2, 0, 0),
+                Some(0)
+            );
+        }
+        for (msg, wp) in [
+            (WM_NCLBUTTONDOWN, HTCAPTION as usize),
+            (WM_NCRBUTTONDOWN, HTCAPTION as usize),
+            (WM_SYSKEYDOWN, VK_SPACE as usize),
+            (WM_CONTEXTMENU, 0),
+        ] {
+            assert_eq!(state.message(msg, wp, 0, 0), Some(0));
+        }
+        assert!(!state.stopped);
+        state.message(WM_NCLBUTTONDOWN, HTCLOSE as usize, 0, 0);
+        assert!(state.stopped);
+    }
+
+    #[test]
+    fn enter_excludes_auto_repeat_and_stopping_is_sticky() {
+        let mut state = Signals::default();
+        state.message(WM_KEYDOWN, VK_RETURN as usize, 1 << 30, 0);
+        assert!(!state.finished);
+        state.message(WM_KEYDOWN, VK_RETURN as usize, 1 << 24, 0);
+        assert!(state.finished && !state.stopped);
+        for (msg, wp) in [
+            (WM_CLOSE, 0),
+            (WM_WTSSESSION_CHANGE, 0),
+            (WM_QUERYENDSESSION, 0),
+            (WM_KEYDOWN, VK_ESCAPE as usize),
+            (WM_POWERBROADCAST, PBT_APMSUSPEND as usize),
+        ] {
+            let mut s = Signals::default();
+            s.message(msg, wp, 0, 0);
+            s.message(WM_MOUSEWHEEL, 120 << 16, 0, WHEEL_TAG);
+            assert!(s.stopped);
+            assert_eq!(s.wheel, [0, 0]);
+        }
+    }
+}

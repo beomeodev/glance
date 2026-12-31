@@ -432,6 +432,40 @@ pub fn live_trial() -> Result<crate::live_trial::Summary, ProbeError> {
     })
 }
 
+pub fn key_trial() -> Result<crate::key_trial::Summary, ProbeError> {
+    if !confirm::confirm_keys() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    preflight()?;
+    let guide = super::key_guide::Guide::open().map_err(ProbeError::Guide)?;
+    // Windows may decline the initial foreground request. Let the user
+    // click the guide before acquiring either of the two HID handles.
+    let until = Instant::now() + Duration::from_secs(15);
+    while !guide.active() {
+        if !guide.poll() || guide.finished() || console::interrupted() || Instant::now() >= until {
+            return Err(ProbeError::Cancelled);
+        }
+        guide.show(crate::key_trial::View {
+            away: true,
+            ..Default::default()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    guide.show(crate::key_trial::View::default());
+    let mut trial = crate::key_trial::Trial::new();
+    confirmed_trial(|io, view| {
+        let input = open_input(&view.inputs[0])?;
+        crate::key_trial::run(
+            io,
+            || !guide.poll() || !guide.active() || guide.finished() || console::interrupted(),
+            || super::key_input::capture(&input, &guide, &mut trial),
+        )
+        .map_err(ProbeError::Mode)?
+        .map_err(ProbeError::Capture)
+    })
+}
+
 pub fn event_trial() -> Result<crate::events::Summary, ProbeError> {
     trial(confirm::confirm_events(), |io, view| {
         let input = open_input(&view.inputs[0])?;

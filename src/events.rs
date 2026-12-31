@@ -6,6 +6,31 @@ pub const LEFT_MS: u64 = 13_000;
 pub const WINDOW_MS: u64 = 18_000;
 pub const REPORT_LEN: usize = 65;
 
+/// Common decoder for the two 1B7C diagnostics. Discard all unselected
+/// bits immediately, including standard keyboard and text input.
+pub(crate) enum Selected {
+    Bitmap { left: u8, volume: u8 },
+    Dial(i16),
+    Unrelated,
+}
+
+pub(crate) fn selected(report: &[u8]) -> Option<Selected> {
+    if report.len() != REPORT_LEN || report[..2] != [0, 0] {
+        return None;
+    }
+    Some(match report[2] {
+        // LSB-first bitmap starting at byte 3. Only 131..137 and 103/104.
+        2 => Selected::Bitmap {
+            left: (report[19] >> 3) | ((report[20] & 3) << 5),
+            volume: (report[15] >> 7) | ((report[16] & 1) << 1),
+        },
+        5 if report[3..5] == [0x60, 0] => {
+            Selected::Dial(i16::from_le_bytes([report[5], report[6]]))
+        }
+        _ => Selected::Unrelated,
+    })
+}
+
 #[derive(Default)]
 pub struct Summary {
     previous: Option<u16>,
@@ -30,21 +55,13 @@ impl Summary {
         if elapsed_ms >= WINDOW_MS {
             return;
         }
-        if report.len() != REPORT_LEN || report[..2] != [0, 0] {
-            self.malformed = self.malformed.saturating_add(1);
-            return;
-        }
         let roller = elapsed_ms >= LEFT_MS;
-        match report[2] {
-            2 => {
-                // LSB-first bitmap from byte 3. Extract only 131..137 and
-                // optional volume bits 103/104. Ignore all other keys.
-                let left = (report[19] >> 3) | ((report[20] & 3) << 5);
-                let volume = (report[15] >> 7) | ((report[16] & 1) << 1);
+        match selected(report) {
+            None => self.malformed = self.malformed.saturating_add(1),
+            Some(Selected::Bitmap { left, volume }) => {
                 self.buttons(u16::from(left) | (u16::from(volume) << 7), roller);
             }
-            5 if report[3..5] == [0x60, 0] => {
-                let delta = i16::from_le_bytes([report[5], report[6]]);
+            Some(Selected::Dial(delta)) => {
                 let steps = u32::from(delta.unsigned_abs());
                 if roller {
                     self.roller_dial_steps = self.roller_dial_steps.saturating_add(steps);
@@ -62,7 +79,7 @@ impl Summary {
                     }
                 }
             }
-            _ => {} // No property values, unknown notification IDs or bytes retained.
+            Some(Selected::Unrelated) => {}
         }
     }
 

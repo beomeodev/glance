@@ -85,6 +85,9 @@ fn main() -> ExitCode {
             Some(arg) if arg == "--check-mode" && args.next().is_none() => hold_test(true),
             _ => usage(),
         },
+        (Some("keys-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            keys_test()
+        }
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
         }
@@ -109,7 +112,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -126,6 +129,8 @@ use windows_only as mode_test;
 use windows_only as light_test;
 #[cfg(not(windows))]
 use windows_only as event_test;
+#[cfg(not(windows))]
+use windows_only as keys_test;
 #[cfg(not(windows))]
 use windows_only as ime_test;
 #[cfg(not(windows))]
@@ -706,6 +711,21 @@ fn ime_test() -> ExitCode {
     } else {
         ExitCode::from(3)
     }
+}
+
+#[cfg(windows)]
+fn keys_test() -> ExitCode {
+    println!(
+        "P5 keys | K100 1B7C | existing windows + guide scroll | up to {}s",
+        glance::key_trial::SECONDS
+    );
+    let code = dashboard_result(glance::windows::key_trial(), |s| {
+        (s.expected_attempts(), s.already_hardware, s.passed())
+    });
+    println!(
+        "Check the original profile and typing. No app launch, shortcut, media or terminal input."
+    );
+    code
 }
 
 #[cfg(windows)]

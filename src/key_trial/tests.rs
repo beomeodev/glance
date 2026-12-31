@@ -1,0 +1,261 @@
+use super::*;
+use crate::{mode, status_trial::mock::Device};
+use std::cell::{Cell, RefCell};
+
+struct Sink {
+    apps: RefCell<Vec<NormalAction>>,
+    wheel: RefCell<Vec<i32>>,
+    result: Cell<AppResult>,
+    allow: Cell<Result<bool, ()>>,
+}
+impl Default for Sink {
+    fn default() -> Self {
+        Self {
+            apps: RefCell::default(),
+            wheel: RefCell::default(),
+            result: Cell::new(AppResult::Focused),
+            allow: Cell::new(Ok(true)),
+        }
+    }
+}
+impl Target for Sink {
+    fn activate(&self, app: NormalAction) -> AppResult {
+        self.apps.borrow_mut().push(app);
+        self.result.get()
+    }
+    fn wheel(&self, delta: i32) -> Result<bool, ()> {
+        if self.allow.get() == Ok(true) {
+            self.wheel.borrow_mut().push(delta);
+        }
+        self.allow.get()
+    }
+}
+
+type Packet = [u8; 65];
+fn keys(mask: u8) -> Packet {
+    let mut p = [0; 65];
+    p[2] = 2;
+    for i in 0..7 {
+        if mask & (1 << i) != 0 {
+            let bit = 131 + i;
+            p[3 + bit / 8] |= 1 << (bit % 8);
+        }
+    }
+    p
+}
+fn turn(delta: i16) -> Packet {
+    let mut p = [0; 65];
+    p[2] = 5;
+    p[3] = 0x60;
+    p[5..7].copy_from_slice(&delta.to_le_bytes());
+    p
+}
+fn send(trial: &mut Trial, sink: &Sink, p: Packet) -> View {
+    trial.sample(Some(&p), Some(1), [0; 2], sink).unwrap()
+}
+fn click(trial: &mut Trial, sink: &Sink, i: usize) {
+    send(trial, sink, keys(1 << i));
+    send(trial, sink, keys(1 << i));
+    send(trial, sink, keys(0));
+}
+fn all(trial: &mut Trial, sink: &Sink) {
+    assert!(send(trial, sink, keys(0)).ready);
+    for i in [6, 5, 0, 4, 3, 2, 1] {
+        click(trial, sink, i);
+    }
+    for d in [-2, -3, 1, 1] {
+        send(trial, sink, turn(d));
+    }
+    assert!(!trial.report.view.done);
+    let v = trial.sample(None, Some(1), [1, 1], sink).unwrap();
+    assert!(v.done);
+    trial.report.end = End::Complete;
+}
+#[test]
+fn any_order_confirmed_release_existing_apps_only_and_tagged_guide_scroll() {
+    let mut t = Trial::new();
+    let s = Sink::default();
+    assert_eq!(SECONDS, 55);
+    assert_ne!(WHEEL_TAG, 0);
+    all(&mut t, &s);
+    assert_eq!(t.report.clicks, [1; 7]);
+    assert_eq!(t.report.steps, [2, 5]);
+    assert_eq!(s.wheel.take(), [120, -120]);
+    assert_eq!(
+        s.apps.take(),
+        [NormalAction::Chatgpt, NormalAction::Terminal]
+    );
+    assert!(t.report.passed());
+    let text = t.report.to_string();
+    assert!(text.contains("G6 unassigned=true"));
+    assert!(text.contains("normal routes=MATCH"));
+    assert!(text.contains("result=MATCH"));
+    for end in [End::Enter, End::Deadline, End::Cancelled, End::Controller] {
+        t.report.end = end;
+        assert_eq!(t.report.passed(), end == End::Enter);
+    }
+}
+#[test]
+fn focus_handoffs_cancel_all_held_keys_including_unassigned_g6() {
+    for i in 0..7 {
+        for middle in [None, Some(2)] {
+            let mut t = Trial::new();
+            let s = Sink::default();
+            send(&mut t, &s, keys(0));
+            send(&mut t, &s, keys(1 << i));
+            let v = t.sample(None, middle, [0; 2], &s).unwrap();
+            assert_eq!(v.away, middle.is_none());
+            send(&mut t, &s, keys(0));
+            assert_eq!(t.report.clicks, [0; 7]);
+            assert!(s.apps.take().is_empty());
+            click(&mut t, &s, i);
+            assert!(t.report.view.seen[i]);
+        }
+    }
+}
+#[test]
+fn background_keys_are_never_replayed_returning_to_guide() {
+    let mut t = Trial::new();
+    let s = Sink::default();
+    send(&mut t, &s, keys(0));
+    for i in 0..7 {
+        t.sample(Some(&keys(1 << i)), None, [0; 2], &s).unwrap();
+        t.sample(Some(&keys(0)), None, [0; 2], &s).unwrap();
+    }
+    t.sample(Some(&turn(1)), None, [0; 2], &s).unwrap();
+    t.sample(None, Some(8), [0; 2], &s).unwrap();
+    assert!(s.apps.take().is_empty() && s.wheel.take().is_empty());
+    assert_eq!(t.report.clicks, [0; 7]);
+}
+#[test]
+fn held_at_start_overlaps_unrelated_notifications_and_roller_are_inert() {
+    let mut t = Trial::new();
+    let s = Sink::default();
+    for p in [
+        turn(3),
+        keys(1),
+        keys(1),
+        turn(-1),
+        keys(0),
+        keys(1),
+        keys(3),
+        keys(2),
+        keys(0),
+    ] {
+        send(&mut t, &s, p);
+    }
+    let mut roller = keys(0);
+    roller[15] = 128;
+    roller[16] = 1;
+    let mut other = turn(5);
+    other[3] = 0x61;
+    for p in [roller, keys(0), other, [0; 65]] {
+        send(&mut t, &s, p);
+    }
+    assert_eq!(t.report.clicks, [0; 7]);
+    assert!(s.apps.take().is_empty() && s.wheel.take().is_empty());
+    assert_eq!(
+        t.sample(Some(&[0; 64]), Some(1), [0; 2], &s),
+        Err(End::Malformed)
+    );
+}
+#[test]
+fn missing_denied_or_ambiguous_is_separate_from_routing_without_retry() {
+    for result in [AppResult::Missing, AppResult::Ambiguous, AppResult::Denied] {
+        let mut t = Trial::new();
+        let s = Sink::default();
+        s.result.set(result);
+        send(&mut t, &s, keys(0));
+        click(&mut t, &s, 0);
+        all(&mut t, &s);
+        assert_eq!(t.report.clicks[0], 2);
+        assert_eq!(
+            s.apps.take(),
+            [NormalAction::Chatgpt, NormalAction::Terminal]
+        );
+        assert!(t.report.routes() && !t.report.passed());
+        assert!(t.report.to_string().contains("result=CHECK"));
+    }
+}
+#[test]
+fn changed_focus_before_activation_requires_a_new_click() {
+    let mut t = Trial::new();
+    let s = Sink::default();
+    s.result.set(AppResult::Cancelled);
+    send(&mut t, &s, keys(0));
+    click(&mut t, &s, 0);
+    assert_eq!(t.report.view.apps, [None; 2]);
+    s.result.set(AppResult::Focused);
+    click(&mut t, &s, 0);
+    assert_eq!(t.report.view.apps, [Some(AppResult::Focused), None]);
+}
+#[test]
+fn only_allow_one_acknowledged_wheel_each_way() {
+    let mut t = Trial::new();
+    let s = Sink::default();
+    send(&mut t, &s, keys(0));
+    s.allow.set(Ok(false));
+    send(&mut t, &s, turn(8));
+    assert_eq!(t.report.wheel_sent, [false; 2]);
+    s.allow.set(Ok(true));
+    for d in [0, i16::MAX, 12, 2, i16::MIN, -1] {
+        send(&mut t, &s, turn(d));
+    }
+    assert_eq!(s.wheel.take(), [-120, 120]);
+    assert!(t.sample(None, Some(1), [1, 0], &s).is_ok());
+    assert_eq!(t.sample(None, Some(1), [2, 1], &s), Err(End::ExtraWheel));
+    let mut other = Trial::new();
+    assert_eq!(
+        other.sample(None, Some(1), [0, 1], &s),
+        Err(End::ExtraWheel)
+    );
+    s.allow.set(Err(()));
+    send(&mut other, &s, keys(0));
+    assert_eq!(
+        other.sample(Some(&turn(-1)), Some(1), [0; 2], &s),
+        Err(End::Blocked)
+    );
+}
+#[test]
+fn real_mode_flow_always_checks_return_before_propagating_capture_failure() {
+    for early in [true, false] {
+        let mut io = Device {
+            reverted: early,
+            ..Default::default()
+        };
+        let clock = io.guide.clock.clone();
+        let result = run(
+            &mut io,
+            || false,
+            || {
+                let mut t = Trial::new();
+                all(&mut t, &Sink::default());
+                clock.set(19000);
+                Ok::<_, ()>(t.report)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.passed(), !early);
+        assert_eq!(result.already_hardware, early);
+        assert_eq!(result.expected_attempts(), io.writes.len() + 3);
+        assert!(!io.software && io.frames.is_empty());
+    }
+    let mut io = Device::default();
+    let result = run(&mut io, || false, || Err("read error")).unwrap();
+    assert!(matches!(result, Err("read error")));
+    assert!(!io.software);
+    for fail in 1..=7 {
+        let mut io = Device {
+            fail: Some(fail),
+            ..Default::default()
+        };
+        let result = run(&mut io, || false, || Err(()));
+        assert!(result.is_err());
+        if fail >= 6 {
+            assert!(matches!(result, Err(mode::Error::Restore { .. })));
+        } else {
+            assert!(!io.software);
+        }
+    }
+}
