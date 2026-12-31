@@ -13,6 +13,7 @@ unsafe extern "system" fn interrupt(event: u32) -> i32 {
         // The handler never accesses the device. The owning thread cancels
         // before entry or completes its mandatory restoration if already armed.
         INTERRUPTED.store(true, Ordering::SeqCst);
+        super::tray::interrupt();
         return 1;
     }
     0

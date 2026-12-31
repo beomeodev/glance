@@ -59,6 +59,8 @@ mod shortcuts;
 #[cfg(any(windows, test))]
 pub mod status_trial;
 #[cfg(any(windows, test))]
+pub mod tray_trial;
+#[cfg(any(windows, test))]
 mod volume_feedback;
 #[cfg(windows)]
 #[allow(unsafe_code)]

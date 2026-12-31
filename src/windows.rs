@@ -32,6 +32,7 @@ pub use pane_test::run_pane_test;
 mod query;
 mod scroll_target;
 mod status_metrics;
+mod tray;
 mod tray_access;
 mod tray_pixels;
 mod tsf;
@@ -42,7 +43,7 @@ pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{
     ProbeError, event_trial, focus_trial, hold_trial, ime_trial, key_trial, light_trial,
-    live_trial, mode_trial, preflight, properties, recover, status_trial,
+    live_trial, mode_trial, preflight, properties, recover, status_trial, tray_trial,
 };
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};

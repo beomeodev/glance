@@ -92,6 +92,9 @@ fn main() -> ExitCode {
         (Some("apps-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             keys_test(KeyTrial::Apps)
         }
+        (Some("tray-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            tray_test()
+        }
         // Fixed launcher syntax only. No HID operations in the focus probe.
         (Some("pane-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             pane_test()
@@ -130,7 +133,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -153,6 +156,36 @@ fn keys_test(_: KeyTrial) -> ExitCode {
 }
 #[cfg(not(windows))]
 use windows_only as pane_test;
+#[cfg(not(windows))]
+use windows_only as tray_test;
+
+#[cfg(windows)]
+fn tray_test() -> ExitCode {
+    use glance::windows::{report_write_attempts, tray_trial};
+    println!("P6 tray | K100 1B7C | pause, resume, exit | up to 90s | keep this window open");
+    let result = tray_trial();
+    let attempts = report_write_attempts();
+    match result {
+        Ok(report) => {
+            println!("Session mutex duplicate check passed (same process)");
+            println!("{report}");
+            if !check_attempts(attempts, report.expected_attempts()) {
+                return ExitCode::FAILURE;
+            }
+            println!("Check G1 and the original profile after pause and exit.");
+            if report.passed() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            eprintln!("Stopped: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 #[cfg(windows)]
 fn pane_test() -> ExitCode {

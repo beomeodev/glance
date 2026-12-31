@@ -621,3 +621,25 @@ pub(super) fn confirm_pane() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_tray() -> bool {
+    // SAFETY: static strings and default No before opening either device.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "iCUE를 종료하고 Glance-Recover.cmd와 실행 창을 열어 두세요.\r\n\
+                이 시험은 K100의 G1에만 파란 조명을 켭니다. 키는 누르지 마세요.\r\n\r\n\
+                작업 표시줄 오른쪽의 Glance G 아이콘을 클릭하세요.\r\n\
+                안 보이면 숨겨진 아이콘(∧)을 열어 보세요.\r\n\r\n\
+                1. 일시 중지 → 원래 조명 확인\r\n\
+                2. 재개 → G1 파랑 확인\r\n\
+                3. 종료 → 원래 조명 확인\r\n\r\n\
+                최대 90초 후 복귀합니다. 터미널 실행, SSH 접속, 자동 시작 등록은 없습니다.\r\n\
+                지금 시작할까요?"
+            ),
+            w!("Glance · 트레이와 K100 제어 반환"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

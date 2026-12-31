@@ -100,7 +100,7 @@ fn sequence<T: Display>(io: &mut T) -> Result<(), Error<T::Error>> {
     close(io, frames)
 }
 
-fn close<T: Display>(
+pub(crate) fn close<T: Display>(
     io: &mut T,
     frames: Result<(), (Step, Failure<T::Error>)>,
 ) -> Result<(), Error<T::Error>> {
@@ -142,7 +142,10 @@ impl Hold {
     }
 }
 
-fn single_frame<T: Display>(io: &mut T, guide: &impl HoldGuide) -> Result<(), Error<T::Error>> {
+pub(crate) fn single_frame<T: Display>(
+    io: &mut T,
+    guide: &impl HoldGuide,
+) -> Result<(), Error<T::Error>> {
     let end = io.now_ms().saturating_add(2 * REQUEST_MS);
     check(io).map_err(Error::Open)?;
     if guide.cancelled() {
