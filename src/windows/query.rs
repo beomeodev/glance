@@ -432,13 +432,19 @@ pub fn live_trial() -> Result<crate::live_trial::Summary, ProbeError> {
     })
 }
 
-pub fn key_trial() -> Result<crate::key_trial::Summary, ProbeError> {
-    if !confirm::confirm_keys() {
+pub fn key_trial(apps_only: bool) -> Result<crate::key_trial::Summary, ProbeError> {
+    let approved = if apps_only {
+        confirm::confirm_apps()
+    } else {
+        confirm::confirm_keys()
+    };
+    if !approved {
         return Err(ProbeError::Cancelled);
     }
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     preflight()?;
-    let guide = super::key_guide::Guide::open().map_err(ProbeError::Guide)?;
+    let apps = apps_only.then(super::key_apps::Apps::prepare);
+    let guide = super::key_guide::Guide::open(apps_only).map_err(ProbeError::Guide)?;
     // Windows may decline the initial foreground request. Let the user
     // click the guide before acquiring either of the two HID handles.
     let until = Instant::now() + Duration::from_secs(15);
@@ -447,19 +453,23 @@ pub fn key_trial() -> Result<crate::key_trial::Summary, ProbeError> {
             return Err(ProbeError::Cancelled);
         }
         guide.show(crate::key_trial::View {
+            apps_only,
             away: true,
             ..Default::default()
         });
         std::thread::sleep(Duration::from_millis(50));
     }
-    guide.show(crate::key_trial::View::default());
-    let mut trial = crate::key_trial::Trial::new();
+    guide.show(crate::key_trial::View {
+        apps_only,
+        ..Default::default()
+    });
+    let mut trial = crate::key_trial::Trial::new(apps_only);
     confirmed_trial(|io, view| {
         let input = open_input(&view.inputs[0])?;
         crate::key_trial::run(
             io,
             || !guide.poll() || !guide.active() || guide.finished() || console::interrupted(),
-            || super::key_input::capture(&input, &guide, &mut trial),
+            || super::key_input::capture(&input, &guide, &mut trial, apps.as_ref()),
         )
         .map_err(ProbeError::Mode)?
         .map_err(ProbeError::Capture)

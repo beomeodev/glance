@@ -69,3 +69,7 @@ mod tray_pixels;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/key_apps.rs"]
 mod key_apps;
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/chat_package.rs"]
+mod chat_package;

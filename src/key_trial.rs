@@ -1,5 +1,5 @@
-//! Short K100 1B7C normal-profile exercise. The only real effects are
-//! activation of an existing app and two wheel events for our own guide.
+//! K100 1B7C diagnostics. Only the two-key trial may request registered
+//! app activation. Only the nine-item trial may send wheel events.
 use crate::{
     config::{Config, NormalAction},
     events::{Selected, selected},
@@ -13,6 +13,10 @@ pub(crate) const WHEEL_TAG: isize = 0x474c4e43;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum AppResult {
     Focused,
+    Opening,
+    Opened,
+    Unavailable,
+    Unverified,
     Missing,
     Ambiguous,
     Denied,
@@ -21,6 +25,7 @@ pub(crate) enum AppResult {
 
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct View {
+    pub apps_only: bool,
     pub listening: bool,
     pub ready: bool,
     pub seen: [bool; 7],
@@ -43,8 +48,34 @@ pub(crate) enum End {
     Controller,
 }
 
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub(crate) enum Package {
+    #[default]
+    Unchecked,
+    Classic,
+    Unified,
+    Terminal,
+    Missing,
+    Ambiguous,
+    Unavailable,
+}
+
+/// Counts and bounded status only. No handles, paths, titles or PIDs.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Scan {
+    pub classic: u16,
+    pub unified: u16,
+    pub terminal: u16,
+    pub images: u16,
+    pub eligible: u16,
+    pub minimized: bool,
+    pub package: Package,
+    pub requested: bool,
+}
+
 #[derive(Default)]
 pub struct Summary {
+    pub(crate) scans: [Scan; 2],
     view: View,
     clicks: [u32; 7],
     steps: [u32; 2],
@@ -63,13 +94,58 @@ impl Summary {
     fn routes(&self) -> bool {
         self.view.done && matches!(self.end, End::Complete | End::Enter)
     }
+    fn confirmed(&self) -> usize {
+        self.view
+            .apps
+            .iter()
+            .filter(|s| matches!(s, Some(AppResult::Focused | AppResult::Opened)))
+            .count()
+    }
     pub fn passed(&self) -> bool {
-        !self.already_hardware && self.routes() && self.view.apps == [Some(AppResult::Focused); 2]
+        !self.already_hardware && self.routes() && self.confirmed() == 2
     }
 }
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.view.apps_only {
+            let [chat, terminal] = self.scans;
+            writeln!(
+                f,
+                "App clicks G1/G2={:?} | end={:?}",
+                &self.clicks[..2],
+                self.end
+            )?;
+            writeln!(
+                f,
+                "G1 | Classic={} unified={} images={} eligible={} minimized={} package={:?} requested={} | ChatGPT={:?}",
+                chat.classic,
+                chat.unified,
+                chat.images,
+                chat.eligible,
+                chat.minimized,
+                chat.package,
+                chat.requested,
+                self.view.apps[0]
+            )?;
+            writeln!(
+                f,
+                "G2 | terminal={} images={} eligible={} minimized={} package={:?} requested={} | Terminal={:?}",
+                terminal.terminal,
+                terminal.images,
+                terminal.eligible,
+                terminal.minimized,
+                terminal.package,
+                terminal.requested,
+                self.view.apps[1]
+            )?;
+            return write!(
+                f,
+                "Window switches={}/2 | result={}",
+                self.confirmed(),
+                if self.passed() { "MATCH" } else { "CHECK" }
+            );
+        }
         writeln!(
             f,
             "Guide clicks G1..G6 + center={:?} | normal routes={}",
@@ -119,7 +195,7 @@ pub(crate) struct Trial {
 }
 
 impl Trial {
-    pub fn new() -> Self {
+    pub fn new(apps_only: bool) -> Self {
         let mut keyboard = Keyboard::default();
         let generation = keyboard.connect();
         Self {
@@ -129,7 +205,28 @@ impl Trial {
             focus: Foreground::Unknown,
             previous: None,
             pending: None,
-            report: Summary::default(),
+            report: Summary {
+                view: View {
+                    apps_only,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn settle(&mut self, index: usize, outcome: AppResult) {
+        let view = &mut self.report.view;
+        if view.apps_only
+            && index < 2
+            && view.apps[index] == Some(AppResult::Opening)
+            && matches!(
+                outcome,
+                AppResult::Opened | AppResult::Denied | AppResult::Unverified
+            )
+        {
+            view.apps[index] = Some(outcome);
+            view.seen[index] = true;
         }
     }
 
@@ -151,6 +248,7 @@ impl Trial {
         if mask != 0 {
             self.pending = None;
             if old == Some(0)
+                && !self.report.view.apps.contains(&Some(AppResult::Opening))
                 && mask.count_ones() == 1
                 && focus != Foreground::Unknown
                 && let Some(press) = pressed.pop()
@@ -163,7 +261,7 @@ impl Trial {
         let Some((i, press)) = self.pending.take() else {
             return;
         };
-        if focus == Foreground::Unknown {
+        if focus == Foreground::Unknown || self.report.view.apps_only && i > 1 {
             return;
         }
         let action = self.keyboard.resolve(press, focus, &self.config);
@@ -189,7 +287,7 @@ impl Trial {
             _ => return,
         }
         report.clicks[i] += 1;
-        report.view.seen[i] = true;
+        report.view.seen[i] = i >= 2 || report.view.apps[i] != Some(AppResult::Opening);
     }
 
     fn dial(&mut self, delta: i16, target: &impl Target) -> Result<(), End> {
@@ -243,15 +341,20 @@ impl Trial {
         if let Some(packet) = packet {
             match selected(packet).ok_or(End::Malformed)? {
                 Selected::Bitmap { left, .. } => self.keys(left, focus, target),
-                Selected::Dial(delta) if epoch.is_some() => self.dial(delta, target)?,
+                Selected::Dial(delta) if epoch.is_some() && !self.report.view.apps_only => {
+                    self.dial(delta, target)?
+                }
                 _ => {}
             }
         }
         let view = &mut self.report.view;
         view.done = !view.away
             && self.previous == Some(0)
-            && view.seen == [true; 7]
-            && view.scroll == [true; 2];
+            && if view.apps_only {
+                view.seen[..2] == [true; 2]
+            } else {
+                view.seen == [true; 7] && view.scroll == [true; 2]
+            };
         Ok(*view)
     }
 }

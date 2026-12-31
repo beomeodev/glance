@@ -73,7 +73,7 @@ fn all(trial: &mut Trial, sink: &Sink) {
 }
 #[test]
 fn any_order_confirmed_release_existing_apps_only_and_tagged_guide_scroll() {
-    let mut t = Trial::new();
+    let mut t = Trial::new(false);
     let s = Sink::default();
     assert_eq!(SECONDS, 55);
     assert_ne!(WHEEL_TAG, 0);
@@ -105,7 +105,7 @@ fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
         &mut io,
         || false,
         || {
-            let mut trial = Trial::new();
+            let mut trial = Trial::new(false);
             send(&mut trial, &sink, keys(0));
             sink.result.set(AppResult::Missing);
             click(&mut trial, &sink, 0);
@@ -147,7 +147,7 @@ fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
 fn focus_handoffs_cancel_all_held_keys_including_unassigned_g6() {
     for i in 0..7 {
         for middle in [None, Some(2)] {
-            let mut t = Trial::new();
+            let mut t = Trial::new(false);
             let s = Sink::default();
             send(&mut t, &s, keys(0));
             send(&mut t, &s, keys(1 << i));
@@ -163,7 +163,7 @@ fn focus_handoffs_cancel_all_held_keys_including_unassigned_g6() {
 }
 #[test]
 fn background_keys_are_never_replayed_returning_to_guide() {
-    let mut t = Trial::new();
+    let mut t = Trial::new(false);
     let s = Sink::default();
     send(&mut t, &s, keys(0));
     for i in 0..7 {
@@ -177,7 +177,7 @@ fn background_keys_are_never_replayed_returning_to_guide() {
 }
 #[test]
 fn held_at_start_overlaps_unrelated_notifications_and_roller_are_inert() {
-    let mut t = Trial::new();
+    let mut t = Trial::new(false);
     let s = Sink::default();
     for p in [
         turn(3),
@@ -210,7 +210,7 @@ fn held_at_start_overlaps_unrelated_notifications_and_roller_are_inert() {
 #[test]
 fn missing_denied_or_ambiguous_is_separate_from_routing_without_retry() {
     for result in [AppResult::Missing, AppResult::Ambiguous, AppResult::Denied] {
-        let mut t = Trial::new();
+        let mut t = Trial::new(false);
         let s = Sink::default();
         s.result.set(result);
         send(&mut t, &s, keys(0));
@@ -227,7 +227,7 @@ fn missing_denied_or_ambiguous_is_separate_from_routing_without_retry() {
 }
 #[test]
 fn changed_focus_before_activation_requires_a_new_click() {
-    let mut t = Trial::new();
+    let mut t = Trial::new(false);
     let s = Sink::default();
     s.result.set(AppResult::Cancelled);
     send(&mut t, &s, keys(0));
@@ -239,7 +239,7 @@ fn changed_focus_before_activation_requires_a_new_click() {
 }
 #[test]
 fn only_allow_one_acknowledged_wheel_each_way() {
-    let mut t = Trial::new();
+    let mut t = Trial::new(false);
     let s = Sink::default();
     send(&mut t, &s, keys(0));
     s.allow.set(Ok(false));
@@ -252,7 +252,7 @@ fn only_allow_one_acknowledged_wheel_each_way() {
     assert_eq!(s.wheel.take(), [-120, 120]);
     assert!(t.sample(None, Some(1), [1, 0], &s).is_ok());
     assert_eq!(t.sample(None, Some(1), [2, 1], &s), Err(End::ExtraWheel));
-    let mut other = Trial::new();
+    let mut other = Trial::new(false);
     assert_eq!(
         other.sample(None, Some(1), [0, 1], &s),
         Err(End::ExtraWheel)
@@ -276,7 +276,7 @@ fn real_mode_flow_always_checks_return_before_propagating_capture_failure() {
             &mut io,
             || false,
             || {
-                let mut t = Trial::new();
+                let mut t = Trial::new(false);
                 all(&mut t, &Sink::default());
                 clock.set(19000);
                 Ok::<_, ()>(t.report)
@@ -305,5 +305,78 @@ fn real_mode_flow_always_checks_return_before_propagating_capture_failure() {
         } else {
             assert!(!io.software);
         }
+    }
+}
+
+#[test]
+fn apps_only_requires_both_confirmations_without_repeating_the_other_seven_controls() {
+    let mut t = Trial::new(true);
+    let sink = Sink::default();
+    send(&mut t, &sink, keys(0));
+    for i in 2..7 {
+        click(&mut t, &sink, i);
+    }
+    for delta in [1, -1] {
+        send(&mut t, &sink, turn(delta));
+    }
+    assert_eq!(t.report.clicks, [0; 7]);
+    assert!(sink.wheel.take().is_empty());
+    sink.result.set(AppResult::Opening);
+    click(&mut t, &sink, 0);
+    click(&mut t, &sink, 1);
+    assert_eq!(t.report.clicks, [1, 0, 0, 0, 0, 0, 0]);
+    assert!(!t.report.view.seen[0]);
+    t.settle(1, AppResult::Opened);
+    assert!(!t.report.view.seen[1]);
+    t.settle(0, AppResult::Opened);
+    click(&mut t, &sink, 0);
+    click(&mut t, &sink, 1);
+    assert!(!t.report.view.done);
+    assert_eq!(
+        sink.apps.take(),
+        [NormalAction::Chatgpt, NormalAction::Terminal]
+    );
+    t.settle(1, AppResult::Opened);
+    t.settle(1, AppResult::Denied);
+    assert!(!t.sample(None, None, [0; 2], &sink).unwrap().done);
+    assert!(t.sample(None, Some(2), [0; 2], &sink).unwrap().done);
+    t.report.end = End::Complete;
+    t.report.scans[0].package = Package::Classic;
+    t.report.scans[1].package = Package::Terminal;
+    assert!(t.report.passed());
+    let text = t.report.to_string();
+    assert!(text.contains("Window switches=2/2 | result=MATCH"));
+    assert!(!text.contains("Preview only") && !text.contains("dial"));
+}
+
+#[test]
+fn a_missing_registration_or_timed_out_launch_never_counts_as_a_new_window() {
+    for (package, outcome) in [
+        (Package::Unified, AppResult::Unverified),
+        (Package::Ambiguous, AppResult::Unavailable),
+        (Package::Unavailable, AppResult::Unavailable),
+        (Package::Missing, AppResult::Unavailable),
+    ] {
+        let mut t = Trial::new(true);
+        let sink = Sink::default();
+        send(&mut t, &sink, keys(0));
+        click(&mut t, &sink, 1);
+        sink.result.set(if outcome == AppResult::Unverified {
+            AppResult::Opening
+        } else {
+            outcome
+        });
+        click(&mut t, &sink, 0);
+        t.settle(0, outcome);
+        t.settle(0, AppResult::Opened);
+        t.report.scans[0].package = package;
+        assert!(t.sample(None, Some(2), [0; 2], &sink).unwrap().done);
+        t.report.end = End::Complete;
+        assert!(!t.report.passed());
+        assert!(
+            t.report
+                .to_string()
+                .contains("Window switches=1/2 | result=CHECK")
+        );
     }
 }

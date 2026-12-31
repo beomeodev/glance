@@ -20,6 +20,7 @@ use windows_sys::Win32::{
 
 struct Guard<'a> {
     guide: &'a Guide,
+    apps: Option<&'a key_apps::Apps>,
     epoch: u64,
     arrived: Instant,
     current: &'a dyn Fn() -> bool,
@@ -89,7 +90,7 @@ impl Target for Guard<'_> {
         if !self.check() {
             return AppResult::Cancelled;
         }
-        key_apps::activate(app, || self.permits())
+        key_apps::activate(app, self.apps, || self.permits())
     }
 
     fn wheel(&self, delta: i32) -> Result<bool, ()> {
@@ -123,10 +124,11 @@ pub(super) fn capture(
     handle: &OwnedHandle,
     guide: &Guide,
     trial: &mut Trial,
+    apps: Option<&key_apps::Apps>,
 ) -> Result<Summary, events::Error> {
     let mut completed = None;
     let mut listening = false;
-    events::watch_scheduled::<REPORT_LEN>(
+    let result = events::watch_scheduled::<REPORT_LEN>(
         handle,
         Instant::now(),
         Duration::from_secs(SECONDS),
@@ -147,7 +149,11 @@ pub(super) fn capture(
             if !listening {
                 return Some(Instant::now() + Duration::from_millis(48));
             }
+            if let Some((index, outcome)) = apps.and_then(key_apps::Apps::poll) {
+                trial.settle(index, outcome);
+            }
             let guard = Guard {
+                apps,
                 guide,
                 epoch: guide.epoch(),
                 arrived,
@@ -192,6 +198,11 @@ pub(super) fn capture(
             }
             Some(Instant::now() + Duration::from_millis(48))
         },
-    )?;
+    );
+    if let Some(apps) = apps {
+        apps.cancel();
+        trial.report.scans = apps.scans();
+    }
+    result?;
     Ok(std::mem::take(&mut trial.report))
 }

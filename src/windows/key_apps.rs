@@ -1,6 +1,9 @@
-//! G1/G2 trial. Only existing, visible (possibly minimized) windows of the
-//! two expected packaged desktop apps qualify. No title reads or launches.
-use crate::{config::NormalAction, key_trial::AppResult};
+//! G1/G2. Existing-window activation plus explicitly opted-in, registered
+//! application startup for the two-key trial. No window titles or user text.
+use crate::{
+    config::NormalAction,
+    key_trial::{AppResult, Scan},
+};
 
 #[derive(Clone, Copy)]
 struct Identity {
@@ -21,6 +24,32 @@ impl Identity {
             }),
             _ => None,
         }
+    }
+
+    fn index(self) -> usize {
+        usize::from(self.image == "WindowsTerminal.exe")
+    }
+
+    fn family(self, name: &[u16], allow_unified: bool, scan: &mut Scan) -> Option<bool> {
+        if self.family_matches(name) {
+            if self.index() == 0 {
+                scan.classic += 1;
+            } else {
+                scan.terminal += 1;
+            }
+            return Some(false);
+        }
+        if allow_unified
+            && self.index() == 0
+            && name
+                .iter()
+                .copied()
+                .eq("OpenAI.Codex_2p2nqsd0c76g0".encode_utf16().chain([0]))
+        {
+            scan.unified += 1;
+            return Some(true);
+        }
+        None
     }
 
     fn family_matches(self, name: &[u16]) -> bool {
@@ -44,20 +73,43 @@ impl Identity {
     }
 }
 
-fn unique<T>(mut windows: impl Iterator<Item = T>) -> Result<T, AppResult> {
-    let first = windows.next().ok_or(AppResult::Missing)?;
-    match windows.next() {
-        Some(_) => Err(AppResult::Ambiguous),
-        None => Ok(first),
+#[derive(Debug, Eq, PartialEq)]
+enum Choice {
+    Focus,
+    Open,
+    Stop(AppResult),
+}
+
+fn choose(action: NormalAction, apps_only: bool, scan: Scan) -> Choice {
+    use Choice::*;
+    if !matches!(action, NormalAction::Chatgpt | NormalAction::Terminal) {
+        return Stop(AppResult::Denied);
+    }
+    match scan.eligible {
+        1 => Focus,
+        // A visible matching process with no safe window may be a modal
+        // dialog or an app on a different desktop. Do not launch a duplicate.
+        0 if apps_only && scan.images == 0 => Open,
+        0 => Stop(AppResult::Missing),
+        _ if apps_only && action == NormalAction::Terminal => Open,
+        _ => Stop(AppResult::Ambiguous),
     }
 }
 
 #[cfg(windows)]
-pub(super) use native::activate;
+pub(super) use native::{Apps, activate};
 
 #[cfg(windows)]
 mod native {
     use super::*;
+    use crate::{
+        key_trial::Package,
+        windows::{
+            app_open::Opener,
+            chat_package::{self, Problem, Registration},
+        },
+    };
+    use std::cell::{Cell, RefCell};
     use std::{
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         time::{Duration, Instant},
@@ -117,10 +169,16 @@ mod native {
         hwnd: HWND,
         process: OwnedHandle,
         owner: (u32, u32),
+        unified: bool,
     }
 
     impl Target {
-        fn inspect(hwnd: HWND, app: Identity) -> Option<Self> {
+        fn inspect(
+            hwnd: HWND,
+            app: Identity,
+            allow_unified: bool,
+            scan: &mut Scan,
+        ) -> Option<Self> {
             let owner = owner(hwnd)?;
             if owner.0 == std::process::id() {
                 return None;
@@ -140,11 +198,10 @@ mod native {
                 let process = OwnedHandle::from_raw_handle(raw);
                 let mut name = [0; 128];
                 let mut len = name.len() as u32;
-                if GetPackageFamilyName(raw, &mut len, name.as_mut_ptr()) != ERROR_SUCCESS
-                    || !app.family_matches(name.get(..len as usize)?)
-                {
+                if GetPackageFamilyName(raw, &mut len, name.as_mut_ptr()) != ERROR_SUCCESS {
                     return None;
                 }
+                let unified = app.family(name.get(..len as usize)?, allow_unified, scan)?;
                 let mut path = [0; 1024];
                 len = path.len() as u32;
                 if QueryFullProcessImageNameW(raw, 0, path.as_mut_ptr(), &mut len) == 0
@@ -152,7 +209,9 @@ mod native {
                 {
                     return None;
                 }
+                scan.images += 1;
                 let target = Self {
+                    unified,
                     hwnd,
                     process,
                     owner,
@@ -190,24 +249,159 @@ mod native {
         }
     }
 
-    fn find(app: Identity) -> Result<Target, AppResult> {
+    // Package lookup and COM setup finish before opening K100 handles.
+    // A failed lookup cannot authorize launching a guessed executable.
+    pub(in crate::windows) struct Apps {
+        registrations: [Result<Registration, Problem>; 2],
+        opener: Option<Opener>,
+        scans: Cell<[Scan; 2]>,
+        pending: RefCell<Option<Pending>>,
+        retired: Cell<bool>,
+    }
+    struct Pending {
+        app: Identity,
+        index: usize,
+        previous: Windows,
+        start: Instant,
+        reply: bool,
+        seen: bool,
+    }
+
+    impl Apps {
+        pub(in crate::windows) fn prepare() -> Self {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = tx.try_send([chat_package::discover(), chat_package::terminal()]);
+            });
+            let opener = Opener::prepare();
+            let registrations = rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap_or_else(|_| std::array::from_fn(|_| Err(Problem::Unavailable)));
+            Self {
+                registrations,
+                opener,
+                scans: Cell::default(),
+                pending: RefCell::default(),
+                retired: Cell::new(false),
+            }
+        }
+
+        pub(in crate::windows) fn cancel(&self) {
+            if let Some(opener) = &self.opener {
+                opener.cancel();
+            }
+        }
+
+        pub(in crate::windows) fn scans(&self) -> [Scan; 2] {
+            self.scans.get()
+        }
+
+        fn record(&self, index: usize, mut scan: Scan) {
+            scan.package = match &self.registrations[index] {
+                Ok(_) if index == 1 => Package::Terminal,
+                Ok(reg) if reg.unified => Package::Unified,
+                Ok(_) => Package::Classic,
+                Err(Problem::Missing) => Package::Missing,
+                Err(Problem::Unavailable) => Package::Unavailable,
+                Err(Problem::Ambiguous) => Package::Ambiguous,
+            };
+            let mut scans = self.scans.get();
+            scans[index] = scan;
+            self.scans.set(scans);
+        }
+
+        fn open(
+            &self,
+            action: NormalAction,
+            app: Identity,
+            guide: HWND,
+            previous: Windows,
+        ) -> AppResult {
+            let index = app.index();
+            let (Some(opener), Ok(reg)) = (&self.opener, &self.registrations[index]) else {
+                return AppResult::Unavailable;
+            };
+            if self.retired.get()
+                || self.pending.borrow().is_some()
+                || !opener.request(action, reg, guide)
+            {
+                return AppResult::Denied;
+            }
+            let mut scans = self.scans.get();
+            scans[index].requested = true;
+            self.scans.set(scans);
+            *self.pending.borrow_mut() = Some(Pending {
+                app,
+                index,
+                previous,
+                start: Instant::now(),
+                reply: false,
+                seen: false,
+            });
+            AppResult::Opening
+        }
+
+        pub(in crate::windows) fn poll(&self) -> Option<(usize, AppResult)> {
+            let mut slot = self.pending.borrow_mut();
+            let p = slot.as_mut()?;
+            let index = p.index;
+            let opener = self.opener.as_ref()?;
+            if !p.reply
+                && let Some(ok) = opener.poll()
+            {
+                if !ok {
+                    slot.take();
+                    return Some((index, AppResult::Denied));
+                }
+                p.reply = true;
+            }
+            // Require a newly visible matching HWND, even when Terminal
+            // routes the request to an existing process. Never use the PID
+            // of the activation broker as proof of the resulting window.
+            let reg = self.registrations[index].as_ref().ok()?;
+            if !p.seen {
+                // SAFETY: compare borrowed window handles within this sample.
+                let front = unsafe { GetForegroundWindow() };
+                if !front.is_null()
+                    && !p.previous.slots[..p.previous.count].contains(&front)
+                    && let Some(target) = Target::inspect(front, p.app, true, &mut Scan::default())
+                    && target.unified == reg.unified
+                    && unsafe { IsIconic(front) == 0 && GetForegroundWindow() == front }
+                {
+                    p.seen = true;
+                }
+            }
+            if p.reply && p.seen {
+                slot.take();
+                return Some((index, AppResult::Opened));
+            }
+            if p.start.elapsed() >= Duration::from_secs(10) {
+                // A late result must never be assigned to another request.
+                if !p.reply {
+                    self.retired.set(true);
+                }
+                slot.take();
+                return Some((index, AppResult::Unverified));
+            }
+            None
+        }
+    }
+
+    fn snapshot() -> Result<Windows, AppResult> {
         let mut list = Windows {
             slots: [std::ptr::null_mut(); 256],
             count: 0,
         };
-        // SAFETY: collect borrows list only during this synchronous enumeration.
+        // SAFETY: collect borrows list only during synchronous enumeration.
         if unsafe { EnumWindows(Some(collect), (&raw mut list) as LPARAM) } == 0 {
             return Err(AppResult::Denied);
         }
-        unique(
-            list.slots[..list.count]
-                .iter()
-                .filter_map(|&hwnd| Target::inspect(hwnd, app)),
-        )
+        Ok(list)
     }
 
     pub(in crate::windows) fn activate(
         action: NormalAction,
+        apps: Option<&Apps>,
         allowed: impl Fn() -> bool,
     ) -> AppResult {
         let Some(app) = Identity::for_action(action) else {
@@ -227,9 +421,38 @@ mod native {
         if !permit() {
             return AppResult::Cancelled;
         }
-        let target = match find(app) {
-            Ok(target) => target,
+        let list = match snapshot() {
+            Ok(list) => list,
             Err(reason) => return reason,
+        };
+        let mut target = None;
+        let mut scan = Scan::default();
+        for &hwnd in &list.slots[..list.count] {
+            if let Some(found) = Target::inspect(hwnd, app, apps.is_some(), &mut scan) {
+                scan.eligible += 1;
+                target = Some(found);
+            }
+        }
+        if let Some(apps) = apps {
+            // SAFETY: observational flag only; the handle is revalidated below.
+            scan.minimized = scan.eligible == 1
+                && target
+                    .as_ref()
+                    .is_some_and(|t| unsafe { IsIconic(t.hwnd) != 0 });
+            apps.record(app.index(), scan);
+        }
+        if !permit() {
+            return AppResult::Cancelled;
+        }
+        let target = match choose(action, apps.is_some(), scan) {
+            Choice::Open => {
+                return apps.map_or(AppResult::Denied, |a| a.open(action, app, guide, list));
+            }
+            Choice::Stop(result) => return result,
+            Choice::Focus => match target {
+                Some(t) => t,
+                None => return AppResult::Missing,
+            },
         };
         if !target.valid() || !permit() {
             return AppResult::Cancelled;
@@ -298,15 +521,57 @@ mod tests {
     }
 
     #[test]
-    fn only_one_eligible_window_may_be_activated() {
-        assert!(matches!(
-            unique(std::iter::empty::<usize>()),
-            Err(AppResult::Missing)
-        ));
-        assert!(matches!(unique([2].into_iter()), Ok(2)));
-        assert!(matches!(
-            unique([2, 4].into_iter()),
-            Err(AppResult::Ambiguous)
-        ));
+    fn choose_one_window_or_a_single_registration_request() {
+        use NormalAction::{Chatgpt, Terminal};
+        for action in [Chatgpt, Terminal] {
+            let mut scan = Scan::default();
+            assert_eq!(
+                choose(action, false, scan),
+                Choice::Stop(AppResult::Missing)
+            );
+            assert_eq!(choose(action, true, scan), Choice::Open);
+            scan.images = 1;
+            assert_eq!(choose(action, true, scan), Choice::Stop(AppResult::Missing));
+            scan.eligible = 1;
+            assert_eq!(choose(action, true, scan), Choice::Focus);
+            scan.eligible = 2;
+            assert_eq!(
+                choose(action, false, scan),
+                Choice::Stop(AppResult::Ambiguous)
+            );
+            assert_eq!(
+                choose(action, true, scan),
+                if action == Terminal {
+                    Choice::Open
+                } else {
+                    Choice::Stop(AppResult::Ambiguous)
+                }
+            );
+        }
+        assert_eq!(
+            choose(NormalAction::Dictation, true, Scan::default()),
+            Choice::Stop(AppResult::Denied)
+        );
+    }
+
+    #[test]
+    fn unified_family_requires_chatgpt_executable_and_opt_in() {
+        let mut scan = Scan::default();
+        let chat = Identity::for_action(NormalAction::Chatgpt).unwrap();
+        let terminal = Identity::for_action(NormalAction::Terminal).unwrap();
+        let merged = wide("OpenAI.Codex_2p2nqsd0c76g0\0");
+        assert_eq!(chat.family(&merged, false, &mut scan), None);
+        assert_eq!(terminal.family(&merged, true, &mut scan), None);
+        assert_eq!(chat.family(&merged, true, &mut scan), Some(true));
+        assert_eq!(
+            chat.family(
+                &wide("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0\0"),
+                true,
+                &mut scan
+            ),
+            Some(false)
+        );
+        assert!(!chat.image_matches(&wide(r"C:\test\Codex.exe")));
+        assert_eq!((scan.classic, scan.unified, scan.terminal), (1, 1, 0));
     }
 }

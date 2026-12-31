@@ -26,6 +26,11 @@ use windows_sys::{
 
 const WIDTH: i32 = 690;
 const HEIGHT: i32 = 416;
+const APPS_HEIGHT: i32 = 306;
+
+fn height(apps_only: bool) -> i32 {
+    if apps_only { APPS_HEIGHT } else { HEIGHT }
+}
 
 #[derive(Default, Copy, Clone)]
 struct Signals {
@@ -132,7 +137,7 @@ pub(super) struct Guide {
 }
 
 impl Guide {
-    pub(super) fn open() -> Result<Self, u32> {
+    pub(super) fn open(apps_only: bool) -> Result<Self, u32> {
         // SAFETY: the class name, title and procedure have static lifetime.
         // The creating thread owns dispatch, WTS registration and teardown.
         unsafe {
@@ -152,7 +157,10 @@ impl Guide {
                 registered: false,
             };
             SIGNALS.set(Signals::default());
-            VIEW.set(View::default());
+            VIEW.set(View {
+                apps_only,
+                ..View::default()
+            });
             let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
@@ -161,7 +169,7 @@ impl Guide {
             // Stay visible after G1/G2 switch to an existing window. Never
             // reclaim the foreground on the user's behalf after startup.
             let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-            let mut bounds = rect(0, 0, WIDTH, HEIGHT);
+            let mut bounds = rect(0, 0, WIDTH, height(apps_only));
             if GetMonitorInfoW(monitor, &mut info) == 0
                 || AdjustWindowRectEx(&mut bounds, style, 0, WS_EX_TOPMOST) == 0
             {
@@ -172,7 +180,11 @@ impl Guide {
             guide.hwnd = CreateWindowExW(
                 WS_EX_TOPMOST,
                 guide.class.lpszClassName,
-                w!("Glance  ·  K100 G키와 왼쪽 다이얼"),
+                if apps_only {
+                    w!("Glance  ·  K100 G1과 G2 앱 전환")
+                } else {
+                    w!("Glance  ·  K100 G키와 왼쪽 다이얼")
+                },
                 style,
                 area.left + (area.right - area.left - w) / 2,
                 area.top + (area.bottom - area.top - h) / 2,
@@ -283,7 +295,12 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 }
 
 fn prompts(v: View) -> (&'static str, &'static str) {
-    if v.away {
+    if v.apps_only && v.away {
+        (
+            "Glance 안내창 안을 클릭해 주세요",
+            "이 창에 돌아올 때까지 다른 앱에서 키를 누르지 마세요.",
+        )
+    } else if v.away {
         (
             "이 안내창 안을 클릭해 주세요",
             "다른 창에서는 시험을 멈춥니다. 돌아오면 남은 항목부터 계속하세요.",
@@ -303,6 +320,22 @@ fn prompts(v: View) -> (&'static str, &'static str) {
             "Shift만 한 번 눌렀다 놓으세요",
             "마우스 포인터는 이 창 안에 두세요. 준비가 끝나면 남은 항목을 확인하세요.",
         )
+    } else if v.apps_only && v.apps.contains(&Some(AppResult::Opening)) {
+        (
+            "앱이 열릴 때까지 잠시 기다리세요",
+            "앱이 바뀌면 Glance 안내창 안을 클릭한 뒤 계속하세요.",
+        )
+    } else if v.apps_only {
+        let title = match (v.seen[0], v.seen[1]) {
+            (false, false) => "G1과 G2를 한 번씩 눌렀다 놓으세요",
+            (true, false) => "이제 G2를 한 번 눌렀다 놓으세요",
+            (false, true) => "이제 G1을 한 번 눌렀다 놓으세요",
+            (true, true) => "키에서 손을 떼고 잠시 기다리세요",
+        };
+        (
+            title,
+            "앱이 바뀔 때마다 Glance 안내창 안을 클릭한 뒤 계속하세요.",
+        )
     } else {
         (
             "G키와 왼쪽 다이얼을 한 번씩 사용하세요",
@@ -311,9 +344,25 @@ fn prompts(v: View) -> (&'static str, &'static str) {
     }
 }
 
+fn progress(v: View) -> (usize, usize) {
+    let total = if v.apps_only { 2 } else { 9 };
+    let count = v
+        .seen
+        .into_iter()
+        .chain(v.scroll)
+        .take(total)
+        .filter(|&seen| seen)
+        .count();
+    (count, total)
+}
+
 fn app_label(status: Option<AppResult>) -> &'static str {
     match status {
         Some(AppResult::Focused) => "창 전환",
+        Some(AppResult::Opening) => "실행 중",
+        Some(AppResult::Opened) => "새 창 확인",
+        Some(AppResult::Unavailable) => "등록 미확인",
+        Some(AppResult::Unverified) => "전환 미확인",
         Some(AppResult::Missing) => "창 없음",
         Some(AppResult::Ambiguous) => "여러 창",
         Some(AppResult::Denied) => "전환 거부",
@@ -372,78 +421,111 @@ fn draw(dc: HDC, v: View) -> bool {
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | align,
             ) != 0
         };
-        let (title, hint) = prompts(v);
-        let count = v
-            .seen
-            .into_iter()
-            .chain(v.scroll)
-            .filter(|&seen| seen)
-            .count();
-        let mut ok = !previous.is_null()
+        let ok = !previous.is_null()
             && !brush.is_null()
             && SetBkMode(dc, TRANSPARENT as i32) != 0
-            && fill(rect(0, 0, WIDTH, HEIGHT), WHITE)
-            && fill(rect(0, 0, WIDTH, 54), if v.away { GOLD } else { INK })
-            && text(rect(22, 0, 550, 54), title, WHITE, DT_LEFT)
-            && text(
-                rect(550, 0, 668, 54),
-                &format!("입력  {count} / 9"),
-                WHITE,
-                DT_RIGHT,
-            )
-            && text(rect(22, 54, 668, 98), hint, INK, DT_LEFT)
-            && text(
-                rect(22, 98, 366, 130),
-                "G키   ·   G1과 G2는 열려 있는 창만 전환",
-                MUTED,
-                DT_LEFT,
-            )
-            && text(
-                rect(386, 98, 668, 130),
-                "왼쪽 다이얼   ·   양쪽으로 한 칸씩",
-                MUTED,
-                DT_LEFT,
-            );
-        let keys = [
-            "ChatGPT",
-            "Windows Terminal",
-            "영역 캡처",
-            "클립보드 기록",
-            "음성 입력",
-            "미할당",
-        ];
-        for (i, name) in keys.into_iter().enumerate() {
-            let y = 134 + i as i32 * 39;
-            let (bg, fg, status) = if !v.seen[i] {
-                (GRAY, MUTED, "대기")
-            } else if i < 2 {
-                let app = v.apps[i];
-                if app == Some(AppResult::Focused) {
-                    (MINT, GREEN, app_label(app))
-                } else {
-                    (CREAM, GOLD, app_label(app))
-                }
-            } else {
-                (
-                    MINT,
-                    GREEN,
-                    if i == 5 {
-                        "동작 없음"
-                    } else {
-                        "미리보기"
-                    },
-                )
-            };
-            ok &= fill(rect(22, y, 366, y + 35), bg)
-                && text(
-                    rect(22, y, 74, y + 35),
-                    &format!("G{}", i + 1),
-                    fg,
-                    DT_CENTER,
-                )
-                && text(rect(78, y, 270, y + 35), name, INK, DT_LEFT)
-                && text(rect(270, y, 354, y + 35), status, fg, DT_RIGHT);
+            && draw_view(v, fill, text);
+        if !previous.is_null() {
+            SelectObject(dc, previous);
         }
+        DeleteObject(font);
+        ok
+    }
+}
+
+fn draw_view(
+    v: View,
+    fill: impl Fn(RECT, u32) -> bool,
+    text: impl Fn(RECT, &str, u32, u32) -> bool,
+) -> bool {
+    let (title, hint) = prompts(v);
+    let (count, total) = progress(v);
+    let height = height(v.apps_only);
+    let mut ok = fill(rect(0, 0, WIDTH, height), WHITE)
+        && fill(rect(0, 0, WIDTH, 54), if v.away { GOLD } else { INK })
+        && text(rect(22, 0, 550, 54), title, WHITE, DT_LEFT)
+        && text(
+            rect(550, 0, 668, 54),
+            &format!("입력  {count} / {total}"),
+            WHITE,
+            DT_RIGHT,
+        )
+        && text(rect(22, 54, 668, 98), hint, INK, DT_LEFT);
+    if v.apps_only {
+        ok &= text(
+            rect(22, 98, 668, 130),
+            "G1은 ChatGPT 전환 또는 실행, G2는 터미널 창이 없거나 여러 개면 새 창",
+            MUTED,
+            DT_LEFT,
+        );
+    } else {
+        ok &= text(
+            rect(22, 98, 366, 130),
+            "G키   ·   G1과 G2는 열려 있는 창만 전환",
+            MUTED,
+            DT_LEFT,
+        ) && text(
+            rect(386, 98, 668, 130),
+            "왼쪽 다이얼   ·   양쪽으로 한 칸씩",
+            MUTED,
+            DT_LEFT,
+        );
+    }
+    let keys = [
+        "ChatGPT",
+        "Windows Terminal",
+        "영역 캡처",
+        "클립보드 기록",
+        "음성 입력",
+        "미할당",
+    ];
+
+    let (rows, top, h, gap, right) = if v.apps_only {
+        (2, 138, 52, 8, 668)
+    } else {
+        (6, 134, 35, 4, 366)
+    };
+    let status_left = if v.apps_only { 500 } else { 270 };
+    for (i, name) in keys.into_iter().take(rows).enumerate() {
+        let y = top + i as i32 * (h + gap);
+        let app = v.apps.get(i).copied().flatten();
+        let received = v.seen[i] || (v.apps_only && app.is_some());
+        let (bg, fg, status) = if !received {
+            (GRAY, MUTED, "대기")
+        } else if i < 2 {
+            if matches!(app, Some(AppResult::Focused | AppResult::Opened)) {
+                (MINT, GREEN, app_label(app))
+            } else {
+                (CREAM, GOLD, app_label(app))
+            }
+        } else {
+            (
+                MINT,
+                GREEN,
+                if i == 5 {
+                    "동작 없음"
+                } else {
+                    "미리보기"
+                },
+            )
+        };
+        ok &= fill(rect(22, y, right, y + h), bg)
+            && text(
+                rect(22, y, 74, y + h),
+                &format!("G{}", i + 1),
+                fg,
+                DT_CENTER,
+            )
+            && text(rect(78, y, status_left, y + h), name, INK, DT_LEFT)
+            && text(
+                rect(status_left, y, right - 12, y + h),
+                status,
+                fg,
+                DT_RIGHT,
+            );
+    }
+
+    if !v.apps_only {
         // The rail tracks the first received direction and recenters when
         // both tagged wheel messages have arrived, in either order.
         let offset = match v.scroll {
@@ -480,29 +562,24 @@ fn draw(dc: HDC, v: View) -> bool {
                 INK,
                 DT_LEFT,
             )
-            && text(rect(400, 326, 654, 358), status, fg, DT_LEFT)
-            && text(
-                rect(22, 368, 442, HEIGHT),
-                "G3~G5와 가운데 클릭은 미리보기만 합니다.",
-                MUTED,
-                DT_LEFT,
-            )
-            && text(
-                rect(442, 368, 668, HEIGHT),
-                if v.away {
-                    "클릭한 뒤 계속"
-                } else {
-                    "Enter 종료  ·  Esc 중단"
-                },
-                INK,
-                DT_RIGHT,
-            );
-        if !previous.is_null() {
-            SelectObject(dc, previous);
-        }
-        DeleteObject(font);
-        ok
+            && text(rect(400, 326, 654, 358), status, fg, DT_LEFT);
     }
+    let footer = if v.apps_only {
+        "전환 가능한 창이 하나일 때만 이동합니다."
+    } else {
+        "G3~G5와 가운데 클릭은 미리보기만 합니다."
+    };
+    ok && text(rect(22, height - 48, 442, height), footer, MUTED, DT_LEFT)
+        && text(
+            rect(442, height - 48, 668, height),
+            if v.away {
+                "클릭한 뒤 계속"
+            } else {
+                "Enter 종료  ·  Esc 중단"
+            },
+            INK,
+            DT_RIGHT,
+        )
 }
 
 unsafe fn paint(dc: HDC, v: View) -> bool {
@@ -513,7 +590,8 @@ unsafe fn paint(dc: HDC, v: View) -> bool {
         if buffer.is_null() {
             return false;
         }
-        let bitmap = CreateCompatibleBitmap(dc, WIDTH, HEIGHT);
+        let height = height(v.apps_only);
+        let bitmap = CreateCompatibleBitmap(dc, WIDTH, height);
         if bitmap.is_null() {
             DeleteDC(buffer);
             return false;
@@ -521,7 +599,7 @@ unsafe fn paint(dc: HDC, v: View) -> bool {
         let old = SelectObject(buffer, bitmap);
         let ok = !old.is_null()
             && draw(buffer, v)
-            && BitBlt(dc, 0, 0, WIDTH, HEIGHT, buffer, 0, 0, SRCCOPY) != 0;
+            && BitBlt(dc, 0, 0, WIDTH, height, buffer, 0, 0, SRCCOPY) != 0;
         if !old.is_null() {
             SelectObject(buffer, old);
         }
@@ -534,6 +612,113 @@ unsafe fn paint(dc: HDC, v: View) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn labels(v: View) -> Vec<String> {
+        let result = std::cell::RefCell::new(Vec::new());
+        let inside = |r: RECT| {
+            0 <= r.left
+                && r.left < r.right
+                && r.right <= WIDTH
+                && 0 <= r.top
+                && r.top < r.bottom
+                && r.bottom <= height(v.apps_only)
+        };
+        assert!(draw_view(
+            v,
+            |r, _| inside(r),
+            |r, label, _, _| {
+                result.borrow_mut().push(label.to_owned());
+                inside(r)
+            }
+        ));
+        result.into_inner()
+    }
+
+    #[test]
+    fn app_guide_counts_and_draws_only_the_two_app_keys() {
+        let mut v = View {
+            apps_only: true,
+            listening: true,
+            ready: true,
+            seen: [true; 7],
+            apps: [Some(AppResult::Focused), Some(AppResult::Missing)],
+            scroll: [true; 2],
+            ..View::default()
+        };
+        let compact = labels(v).join("\n");
+        for label in [
+            "입력  2 / 2",
+            "G1",
+            "ChatGPT",
+            "창 전환",
+            "G2",
+            "Windows Terminal",
+            "창 없음",
+        ] {
+            assert!(compact.contains(label));
+        }
+        for other in ["G3", "G6", "다이얼", "클릭 · 재생", "미리보기", "스크롤"] {
+            assert!(!compact.contains(other));
+        }
+        assert!(compact.contains("터미널 창이 없거나 여러 개면 새 창"));
+        assert!(compact.contains("전환 가능한 창이 하나일 때만"));
+        v.apps_only = false;
+        let full = labels(v).join("\n");
+        for label in [
+            "입력  9 / 9",
+            "G6",
+            "스크롤 확인",
+            "왼쪽 다이얼",
+            "재생/일시정지",
+        ] {
+            assert!(full.contains(label));
+        }
+    }
+
+    #[test]
+    fn app_launch_and_verification_outcomes_are_distinct() {
+        let mut v = View {
+            apps_only: true,
+            listening: true,
+            ready: true,
+            apps: [Some(AppResult::Opening), None],
+            ..View::default()
+        };
+        assert!(prompts(v).0.contains("기다리세요"));
+        assert!(labels(v).iter().any(|s| s == "실행 중"));
+        v.seen[0] = true;
+        for (result, expected) in [
+            (AppResult::Opened, "새 창 확인"),
+            (AppResult::Unavailable, "등록 미확인"),
+            (AppResult::Unverified, "전환 미확인"),
+        ] {
+            v.apps[0] = Some(result);
+            assert!(labels(v).iter().any(|s| s == expected));
+        }
+    }
+
+    #[test]
+    fn app_guide_waits_for_input_and_click_back_before_prompting_the_other_key() {
+        let mut v = View {
+            apps_only: true,
+            ..View::default()
+        };
+        assert!(prompts(v).0.contains("준비"));
+        v.listening = true;
+        assert!(prompts(v).0.contains("Shift"));
+        v.ready = true;
+        assert_eq!(progress(v), (0, 2));
+        for (first, remaining) in [(0, "G2"), (1, "G1")] {
+            v.seen[first] = true;
+            v.away = true;
+            assert!(prompts(v).0.contains("Glance"));
+            assert!(!labels(v).join("\n").contains("Enter"));
+            v.away = false;
+            assert!(prompts(v).0.contains(remaining));
+            assert_eq!(progress(v), (1, 2));
+            v.seen[first] = false;
+        }
+    }
 
     #[test]
     fn only_tagged_nonzero_wheels_are_counted_in_down_up_order() {
