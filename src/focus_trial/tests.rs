@@ -40,7 +40,8 @@ struct Page {
     // Simulated glyph changes and hints have independent times.
     changes: &'static [(u64, u8)],
     hints: &'static [u64],
-    notify: bool,
+    subscribed: bool,
+    silent_subscription: bool,
     finish: u64,
     lost: u64,
     stale_on_send: Option<u64>,
@@ -54,7 +55,8 @@ impl Page {
             first: Korean,
             changes: &[(1000, 1), (3500, 0)],
             hints: &[1000, 3500],
-            notify: true,
+            subscribed: true,
+            silent_subscription: false,
             finish: 4500,
             lost: u64::MAX,
             stale_on_send: None,
@@ -112,12 +114,12 @@ impl Observer for Page {
             finish: t >= self.finish,
             glyph,
             label: Unknown,
-            token: self.notify.then_some(498_363_123 + u64::from(id)),
+            token: self.subscribed.then_some(498_363_123 + u64::from(id)),
             activity_age: Some(t - since),
         })
     }
     fn subscribed(&self) -> bool {
-        self.notify
+        self.subscribed
     }
     fn wait(&self, ms: u64) -> Wake {
         assert!((1..=IDLE_MS).contains(&ms));
@@ -126,9 +128,10 @@ impl Observer for Page {
             self.clock.set(now + 1600);
         } else if let Some(&at) = self.hints.iter().find(|&&at| at > now && at <= now + ms) {
             self.clock.set(at.max(now + ms.min(16)));
+            let notice = self.subscribed && !self.silent_subscription;
             return Wake {
-                notice: self.notify,
-                activity: !self.notify,
+                notice,
+                activity: !notice,
             };
         } else {
             self.clock.set(now + ms);
@@ -169,7 +172,7 @@ fn both_starts_allow_one_round_trip_and_exclude_initial_frame_from_timing() {
 #[test]
 fn delayed_activity_can_wake_before_or_after_icon_change_without_uia() {
     let s = exercise(|p| {
-        p.notify = false;
+        p.subscribed = false;
         p.hints = &[940, 3535];
     });
     assert!(s.passed() && !s.subscribed);
@@ -182,7 +185,7 @@ fn delayed_activity_can_wake_before_or_after_icon_change_without_uia() {
 #[test]
 fn slow_fallback_without_any_hints_observes_a_late_pair_and_suppresses_idle_writes() {
     let s = exercise(|p| {
-        p.notify = false;
+        p.subscribed = false;
         p.hints = &[];
         p.changes = &[(16000, 1), (39000, 0)];
         p.finish = 45500;
@@ -207,17 +210,39 @@ fn f33c422_five_transitions_remain_visible_without_claiming_a_return() {
     assert!(fixture.contains(&text.lines().last().unwrap().replace("Lights=", "lights=")));
     assert_eq!(s.expected_attempts(), 18);
     assert!(!s.passed());
-    let twice = exercise(|p| {
+}
+
+#[test]
+fn two_round_trips_match_127e743_with_a_silent_subscription() {
+    // Replay the observed order and wake source. Times and hint counts
+    // are synthetic because the hardware log contains only aggregates.
+    let fixture = include_str!("../../tests/fixtures/focus-127e743.txt");
+    let s = exercise(|p| {
+        p.silent_subscription = true;
+        p.hints = &[960, 3520, 5960, 9020];
         p.changes = &[(1000, 1), (3500, 0), (6000, 1), (9000, 0)];
         p.finish = 11000;
     });
-    assert!(twice.passed());
+    assert!(s.passed() && s.subscribed);
+    assert_eq!((s.notices, s.activity_wakes), (0, 4));
+    assert_eq!(s.sent, 5);
+    let text = s.to_string();
+    let mut lines = fixture.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", s.expected_attempts())
+    );
+    assert_eq!(lines.next(), text.lines().next());
+    assert_eq!(
+        lines.find(|line| line.starts_with("Lights=")),
+        text.lines().last()
+    );
 }
 #[test]
 fn notices_activity_and_enter_cannot_turn_a_static_icon_into_a_pair() {
-    for notify in [true, false] {
+    for subscribed in [true, false] {
         let s = exercise(|p| {
-            p.notify = notify;
+            p.subscribed = subscribed;
             p.changes = &[];
         });
         assert_eq!(&s.frames[..s.sent], &[Korean]);

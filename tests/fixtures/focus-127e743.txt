@@ -1,0 +1,7 @@
+Glance HID write attempts=17
+Tray | declared=Korean | icons=[First, Second, First, Second, First] | accessibility=[First, Second, First, Second, First] | labels=[Unknown]
+Wake | UIA subscribed=true notice wakes=0 activity wakes=22 samples=127
+Timing | first observation to ACK ms=[107, 43, 42, 61] | recent activity to ACK ms=[Some(169), Some(121), Some(120), Some(155)]
+Lights=[Korean, English, Korean, English, Korean] | frame ACKs=5 | end=Complete pair=MATCH
+Mode before cleanup: Software | Hardware return verified
+ExitCode=0
