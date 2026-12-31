@@ -106,7 +106,9 @@ impl Keyboard {
         for (i, down) in keys.g.into_iter().enumerate() {
             if down && !old.g[i] {
                 let request = match foreground {
-                    Foreground::Terminal(_, Some(shell)) => {
+                    Foreground::Terminal(_, Some(shell))
+                        if !keys.dial && keys.g.iter().filter(|&&key| key).count() == 1 =>
+                    {
                         CopyRequest::new(i as u8 + 1, shell, ssh)
                     }
                     _ => None,

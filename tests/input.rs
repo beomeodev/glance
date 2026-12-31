@@ -2,7 +2,7 @@ use glance::config::{Config, NormalAction};
 use glance::input::{
     Action, Direction, Foreground, Keyboard, Keys, MAX_HOLD_MS, Mouse, MouseButtons, volume,
 };
-use glance::session::{Route, Shell, ShellState};
+use glance::session::{CopyChannel, CopyRequest, Route, Shell, ShellState};
 
 const NORMAL: Foreground = Foreground::Normal(1);
 const ROUTE: Route = Route {
@@ -40,6 +40,14 @@ fn press(cfg: &Config, i: usize, at_down: Foreground, before_action: Foreground)
     k.resolve(edge, before_action, cfg)
 }
 
+fn dispatch(request: CopyRequest, current: Option<Shell>, cfg: &Config) -> Option<u8> {
+    let mut channel = CopyChannel::open(READY, &enabled().ssh).unwrap();
+    assert!(channel.queue(request, 10));
+    channel
+        .take_frame(current, &cfg.ssh, 11)
+        .map(|frame| frame[21] - b'0')
+}
+
 #[test]
 fn profiles_and_unassigned() {
     use NormalAction::*;
@@ -52,7 +60,7 @@ fn profiles_and_unassigned() {
         let Some(Action::Copy(request)) = press(&cfg, i, fg, fg) else {
             panic!()
         };
-        assert_eq!(request.accept(Some(READY), &cfg.ssh), Some(i as u8 + 1));
+        assert_eq!(dispatch(request, Some(READY), &cfg), Some(i as u8 + 1));
     }
     assert_eq!(press(&cfg, 5, NORMAL, NORMAL), Some(Action::Normal(Crown)));
     assert!(press(&cfg, 5, fg, fg).is_none());
@@ -167,7 +175,7 @@ fn copy_rechecks_shell_at_down_dispatch_and_receipt() {
             let Some(Action::Copy(request)) = press(&cfg, i, fg, fg) else {
                 panic!()
             };
-            assert_eq!(request.accept(Some(shell), &cfg.ssh), None);
+            assert_eq!(dispatch(request, Some(shell), &cfg), None);
         }
     }
     let next = Shell {
@@ -179,7 +187,7 @@ fn copy_rechecks_shell_at_down_dispatch_and_receipt() {
         let Some(Action::Copy(request)) = press(&cfg, 0, fg, fg) else {
             panic!()
         };
-        assert_eq!(request.accept(current, &cfg.ssh), None);
+        assert_eq!(dispatch(request, current, &cfg), None);
     }
 }
 
@@ -385,6 +393,9 @@ fn queued_copy_is_invalidated_by_policy_changes() {
             panic!()
         };
         assert!(!format!("{request:?}").contains("invalid"));
-        assert_eq!(request.accept(Some(READY), &changed.ssh), None);
+        assert_eq!(dispatch(request, Some(READY), &changed), None);
     }
 }
+
+#[path = "input/copy_channel.rs"]
+mod copy_channel;
