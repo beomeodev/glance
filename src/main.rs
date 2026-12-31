@@ -156,7 +156,9 @@ use windows_only as pane_test;
 
 #[cfg(windows)]
 fn pane_test() -> ExitCode {
-    println!("P5 pane | Windows Terminal | two local tabs A-B-A | mouse only | up to 90s");
+    println!(
+        "P5 pane | Windows Terminal | tab selection A-B-A in one window | mouse only | up to 90s"
+    );
     let report = glance::windows::run_pane_test();
     if !check_attempts(glance::windows::report_write_attempts(), 0) {
         return ExitCode::FAILURE;
@@ -164,9 +166,7 @@ fn pane_test() -> ExitCode {
     match report {
         Ok(result) => {
             println!("{result}");
-            println!(
-                "Focus comparison only. No keyboard control, text, clipboard, SSH or co access."
-            );
+            println!("Tab selection only. No keyboard control, text, clipboard, SSH or co access.");
             if result.matched() {
                 ExitCode::SUCCESS
             } else {

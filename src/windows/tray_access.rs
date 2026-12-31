@@ -1,6 +1,6 @@
 //! One user-pointed tray icon or a separate Terminal focus diagnostic.
-//! No desktop enumeration or control patterns. Only the tray icon path
-//! uses string properties. They never leave this module.
+//! No desktop enumeration. Only the tray icon path uses string properties.
+//! The Terminal probe compares focus and reads tab selection without input.
 use crate::lights::Language;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -101,6 +101,7 @@ mod native {
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
             },
+            System::Variant::VARIANT,
         },
         core::{BSTR, GUID, HRESULT, IUnknown_Vtbl},
     };
@@ -140,7 +141,9 @@ mod native {
         focused: unsafe extern "system" fn(Ptr, *mut Ptr) -> HRESULT,
         _skip9: [usize; 7],
         raw_walker: unsafe extern "system" fn(Ptr, *mut Ptr) -> HRESULT,
-        _skip17: [usize; 17],
+        _skip17: [usize; 6],
+        condition: unsafe extern "system" fn(Ptr, i32, VARIANT, *mut Ptr) -> HRESULT,
+        _skip24: [usize; 10],
         // Slots 34 and 36. NativeArray takes PROPERTYID*, not a SAFEARRAY.
         add: unsafe extern "system" fn(Ptr, Ptr, i32, Ptr, Ptr, *mut i32, i32) -> HRESULT,
         _safe_array: usize,
@@ -153,8 +156,11 @@ mod native {
         assert!(std::mem::offset_of!(Client, handle) == 6 * slot);
         assert!(std::mem::offset_of!(Client, focused) == 8 * slot);
         assert!(std::mem::offset_of!(Client, raw_walker) == 16 * slot);
+        assert!(std::mem::offset_of!(Client, condition) == 23 * slot);
         assert!(std::mem::offset_of!(Client, add) == 34 * slot);
         assert!(std::mem::offset_of!(Client, remove) == 36 * slot);
+        assert!(std::mem::offset_of!(Element, find_all) == 6 * slot);
+        assert!(std::mem::offset_of!(Element, pattern_as) == 14 * slot);
         assert!(std::mem::offset_of!(Element, control_type) == 21 * slot);
         assert!(std::mem::offset_of!(Element, has_focus) == 26 * slot);
         assert!(std::mem::offset_of!(Element, id) == 29 * slot);
@@ -169,7 +175,11 @@ mod native {
     #[repr(C)]
     struct Element {
         base: IUnknown_Vtbl,
-        _skip3: [usize; 17],
+        _skip3: [usize; 3],
+        find_all: unsafe extern "system" fn(Ptr, i32, Ptr, *mut Ptr) -> HRESULT,
+        _skip7: [usize; 7],
+        pattern_as: unsafe extern "system" fn(Ptr, i32, *const GUID, *mut Ptr) -> HRESULT,
+        _skip15: [usize; 5],
         pid: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
         control_type: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
         _localized_type: usize,

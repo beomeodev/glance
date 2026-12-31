@@ -6,7 +6,7 @@ use super::{
     pane_guide::{Event, Guide},
     tray_access::PaneProbe,
 };
-use crate::pane_trial::{End, Report, Trial};
+use crate::pane_trial::{End, Report, Sample, Trial};
 use std::{
     sync::mpsc::{TryRecvError, sync_channel},
     time::Instant,
@@ -29,7 +29,10 @@ pub fn run_pane_test() -> Result<Report, u32> {
                 return;
             };
             while let Ok((root, pid)) = jobs.recv() {
-                let sample = probe.sample(root as _, pid);
+                let sample = Sample {
+                    focus: probe.sample(root as _, pid),
+                    tabs: probe.tabs(root as _, pid),
+                };
                 if return_sample.send(sample).is_err() {
                     break;
                 }

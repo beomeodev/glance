@@ -185,7 +185,7 @@ impl Guide {
             guide.hwnd = CreateWindowExW(
                 EX_STYLE,
                 class.lpszClassName,
-                w!("Glance  ·  Windows Terminal 탭 구분"),
+                w!("Glance  ·  Windows Terminal 한 창에서 A → B → A"),
                 STYLE,
                 (work.right - w - 20).max(work.left),
                 (work.bottom - h - 20).max(work.top),
@@ -288,16 +288,16 @@ impl Drop for Guide {
 
 unsafe fn draw(dc: HDC, view: View) -> bool {
     let title = match view.step {
-        0 => "1 / 3    첫 번째 로컬 탭을 선택하세요",
-        1 => "2 / 3    같은 창의 다른 로컬 탭으로 이동하세요",
-        _ => "3 / 3    처음 확인한 탭으로 돌아가세요",
+        0 => "1 / 3    로컬 탭 두 개 중 하나를 선택하세요 (A)",
+        1 => "2 / 3    같은 창 위쪽에서 다른 탭을 선택하세요 (B)",
+        _ => "3 / 3    같은 창에서 처음 탭(A)으로 돌아가세요",
     };
     let hint = if view.busy {
         "확인이 끝날 때까지 탭을 바꾸지 마세요."
     } else if view.retry {
-        "같은 터미널 창에서 탭 본문을 클릭하고 다시 확인하세요."
+        "재시도  ·  탭 본문 빈 곳 한 번 클릭 → ‘현재 탭 확인’"
     } else {
-        "탭 본문을 클릭한 뒤 ‘현재 탭 확인’을 누르세요."
+        "탭 본문 빈 곳 한 번 클릭 → 아래 ‘현재 탭 확인’"
     };
     // SAFETY: the paint cycle owns the DC. Borrow system brushes and
     // restore the original font before releasing our single GDI object.

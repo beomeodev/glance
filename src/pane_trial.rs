@@ -1,5 +1,5 @@
-//! A focused accessibility element may distinguish tabs. This does not
-//! identify a remote shell and never authorizes an input or copy action.
+//! Compare explicit tab selections while retaining focus data for diagnosis.
+//! Even a perfect round trip does not identify or authorize a shell.
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,6 +12,59 @@ pub(crate) enum End {
     FocusChanged,
     ProbeTimeout,
     ProbeStopped,
+}
+
+/// One-based selection and local equality group, never a persistent tab ID.
+/// `stable` requires a distinct, ordered list matching the first observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tabs {
+    pub count: u8,
+    pub selected: u8,
+    pub group: u8,
+    pub source: &'static str,
+    pub stable: bool,
+}
+
+/// Reconcile the state on individual TabItems with the selection returned
+/// by their container. Any disagreement, including partial evidence, vetoes
+/// the sample. Return a zero-based index into this snapshot only.
+pub(crate) fn selection(
+    flags: &[Option<bool>],
+    matches: Option<&[bool]>,
+) -> Result<(usize, &'static str), &'static str> {
+    if flags.is_empty() {
+        return Err("NoTabs");
+    }
+    if let Some(container) = matches {
+        if container.len() != flags.len()
+            || flags
+                .iter()
+                .zip(container)
+                .any(|(item, &selected)| item.is_some_and(|observed| observed != selected))
+        {
+            return Err("SelectionConflict");
+        }
+    } else if flags.contains(&None) {
+        return Err("SelectionMissing");
+    }
+    let source = match (matches.is_some(), flags.contains(&None)) {
+        (false, _) => "Item",
+        (true, false) => "Both",
+        (true, true) => "Container",
+    };
+    let mut selected = (0..flags.len())
+        .filter(|&i| matches.map_or(flags[i] == Some(true), |container| container[i]));
+    let index = selected.next().ok_or("NoSelection")?;
+    if selected.next().is_some() {
+        return Err("MultipleTabs");
+    }
+    Ok((index, source))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub focus: Result<(i32, u8), &'static str>,
+    pub tabs: Result<Tabs, &'static str>,
 }
 
 /// Opaque window, process and focus generation. Do not log any of these.
@@ -62,12 +115,7 @@ impl Trial {
         }
     }
 
-    pub(crate) fn finish(
-        &mut self,
-        after: Option<Target>,
-        now: u64,
-        sample: Result<(i32, u8), &'static str>,
-    ) {
+    pub(crate) fn finish(&mut self, after: Option<Target>, now: u64, sample: Sample) {
         self.check_time(now);
         if self.report.end != End::Incomplete {
             return;
@@ -86,6 +134,7 @@ impl Trial {
 /// observer. Zero denotes a failed sample. No HWND, PID or runtime ID.
 #[derive(Default)]
 pub struct Report {
+    tabs: [Option<Result<Tabs, &'static str>>; 3],
     groups: [u8; 3],
     types: [i32; 3],
     errors: [Option<&'static str>; 3],
@@ -95,11 +144,12 @@ pub struct Report {
 }
 
 impl Report {
-    pub(crate) fn record(&mut self, sample: Result<(i32, u8), &'static str>) {
+    pub(crate) fn record(&mut self, sample: Sample) {
         if self.step >= 3 || self.end != End::Incomplete {
             return;
         }
-        match sample {
+        self.tabs[self.step] = Some(sample.tabs);
+        match sample.focus {
             Ok((kind, group @ 1..=3)) if kind > 0 => {
                 self.groups[self.step] = group;
                 self.types[self.step] = kind;
@@ -113,13 +163,34 @@ impl Report {
         }
     }
 
-    /// Equality of the two A samples plus a distinct B of the same type.
-    /// Does not establish a durable identity or prove pane isolation.
-    pub fn matched(&self) -> bool {
+    // The bd7c99e fixture shows that equal focus elements can span tabs.
+    // This signal is retained for comparison, never as a fallback.
+    #[cfg(test)]
+    fn focus_matched(&self) -> bool {
         self.end == End::Complete
             && self.groups == [1, 2, 1]
             && self.types == [self.types[0]; 3]
             && self.errors == [None; 3]
+    }
+
+    pub fn matched(&self) -> bool {
+        let [Some(Ok(a)), Some(Ok(b)), Some(Ok(back))] = self.tabs else {
+            return false;
+        };
+        self.end == End::Complete
+            && self.errors == [None; 3]
+            && a == back
+            && a.stable
+            && b.stable
+            && a.count >= 2
+            && a.count == b.count
+            && a.source == b.source
+            && matches!(a.source, "Both" | "Item" | "Container")
+            && (1..=a.count).contains(&a.selected)
+            && (1..=a.count).contains(&b.selected)
+            && a.selected != b.selected
+            && a.group == 1
+            && b.group == 2
     }
 }
 
@@ -130,9 +201,23 @@ impl fmt::Display for Report {
             "Terminal focus | samples={}/3 retries={} | groups={:?} controlTypes={:?}",
             self.step, self.retries, self.groups, self.types
         )?;
+        let tabs = self.tabs.map(|t| t.and_then(Result::ok));
+        writeln!(
+            f,
+            "Tabs | count={:?} selected={:?} groups={:?} stable={:?}",
+            tabs.map(|t| t.map_or(0, |v| v.count)),
+            tabs.map(|t| t.map_or(0, |v| v.selected)),
+            tabs.map(|t| t.map_or(0, |v| v.group)),
+            tabs.map(|t| t.is_some_and(|v| v.stable))
+        )?;
+        let sources = self.tabs.map(|t| match t {
+            None => "Pending",
+            Some(Err(code)) => code,
+            Some(Ok(value)) => value.source,
+        });
         write!(
             f,
-            "UIA errors={:?} | end={:?} | A-B-A={}",
+            "Selection={sources:?} | focus errors={:?} | end={:?} | tab A-B-A={}",
             self.errors,
             self.end,
             if self.matched() { "MATCH" } else { "CHECK" }
@@ -144,6 +229,44 @@ impl fmt::Display for Report {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tab_sources_can_agree_or_be_absent_but_must_never_conflict() {
+        let yes = Some(true);
+        let no = Some(false);
+        let second = Some(&[false, true][..]);
+        assert_eq!(selection(&[no, yes], second), Ok((1, "Both")));
+        assert_eq!(selection(&[no, yes], None), Ok((1, "Item")));
+        for flags in [[None, None], [None, yes], [no, None]] {
+            assert_eq!(selection(&flags, second), Ok((1, "Container")));
+            assert_eq!(selection(&flags, None), Err("SelectionMissing"));
+        }
+        for flags in [[yes, no], [yes, None], [None, no], [yes, yes]] {
+            assert_eq!(selection(&flags, second), Err("SelectionConflict"));
+        }
+        assert_eq!(selection(&[no], second), Err("SelectionConflict"));
+        assert_eq!(selection(&[], None), Err("NoTabs"));
+        for matches in [None, Some(&[false, false][..])] {
+            assert_eq!(selection(&[no, no], matches), Err("NoSelection"));
+        }
+        for matches in [None, Some(&[true, true][..])] {
+            assert_eq!(selection(&[yes, yes], matches), Err("MultipleTabs"));
+        }
+    }
+
+    fn sample(group: u8) -> Sample {
+        Sample {
+            // Same pane in all three samples, as observed on Windows.
+            focus: Ok((50033, 1)),
+            tabs: Ok(Tabs {
+                count: 3,
+                selected: 4 - group,
+                group,
+                source: "Both",
+                stable: true,
+            }),
+        }
+    }
+
     const FIRST: Option<Target> = Some((1, 2, 3));
 
     #[test]
@@ -154,8 +277,8 @@ mod tests {
         assert_eq!(t.begin(FIRST, 1), Some((1, 2)));
         assert!(t.busy());
         assert_eq!(t.begin(FIRST, 2), None);
-        t.finish(FIRST, 3, Ok((50030, 1)));
-        t.finish(FIRST, 4, Ok((50030, 1)));
+        t.finish(FIRST, 3, sample(1));
+        t.finish(FIRST, 4, sample(1));
         assert_eq!(t.report.step, 1);
         for target in [(2, 2, 4), (1, 3, 4), (1, 2, 0)] {
             assert_eq!(t.begin(Some(target), 5), None);
@@ -164,7 +287,7 @@ mod tests {
         for (epoch, group) in [(4, 2), (5, 1)] {
             let same = Some((1, 2, epoch));
             assert_eq!(t.begin(same, epoch * 10), Some((1, 2)));
-            t.finish(same, epoch * 10 + 1, Ok((50030, group)));
+            t.finish(same, epoch * 10 + 1, sample(group));
         }
         assert!(t.report.matched());
         assert_eq!(t.begin(FIRST, 60), None);
@@ -181,59 +304,112 @@ mod tests {
         ] {
             let mut t = Trial::default();
             assert!(t.begin(FIRST, start).is_some());
-            t.finish(after, now, Ok((50030, 1)));
+            t.finish(after, now, sample(1));
             assert_eq!(t.report.end, end);
             assert_eq!(t.report.step, 0);
         }
     }
 
-    fn trial(groups: [u8; 3]) -> Report {
+    fn trial(samples: [Sample; 3]) -> Report {
         let mut report = Report::default();
-        for group in groups {
-            report.record(Ok((50030, group)));
+        for sample in samples {
+            report.record(sample);
         }
         report
     }
 
     #[test]
     fn bd7c99e_equal_panes_despite_a_real_tab_switch() {
-        // The user confirmed two tabs in one window. The UIA provider
-        // returned a single focus group for all three observations.
-        let mut report = Report::default();
-        for _ in 0..3 {
-            report.record(Ok((50033, 1)));
-        }
+        let report = trial(
+            [Sample {
+                focus: Ok((50033, 1)),
+                tabs: Err("NotMeasured"),
+            }; 3],
+        );
         assert_eq!(report.end, End::Complete);
-        assert!(!report.matched());
+        assert!(!report.focus_matched() && !report.matched());
         let mut lines = include_str!("../tests/fixtures/pane-bd7c99e.txt").lines();
         assert_eq!(lines.next(), Some("Glance HID write attempts=0"));
+        assert_eq!(lines.next(), report.to_string().lines().next());
         assert_eq!(
-            lines.by_ref().take(2).collect::<Vec<_>>().join("\n"),
-            report.to_string()
+            lines.next().unwrap(),
+            format!(
+                "UIA errors={:?} | end={:?} | A-B-A=CHECK",
+                report.errors, report.end
+            )
         );
         assert_eq!(lines.next_back(), Some("ExitCode=3"));
     }
 
     #[test]
-    fn only_a_distinct_second_and_repeated_first_control_match() {
-        for groups in [[1, 1, 1], [1, 2, 2], [1, 2, 3], [1, 0, 1], [1, 4, 1]] {
-            assert!(!trial(groups).matched());
+    fn selection_can_change_under_identical_focus() {
+        for source in ["Item", "Container", "Both"] {
+            let r = trial([1, 2, 1].map(|g| {
+                let mut s = sample(g);
+                s.tabs.as_mut().unwrap().source = source;
+                s
+            }));
+            assert!(!r.focus_matched());
+            assert!(r.matched());
+            let text = r.to_string();
+            assert!(text.contains("selected=[3, 2, 3] groups=[1, 2, 1]"));
+            assert!(text.contains("tab A-B-A=MATCH"));
         }
-        let mut r = trial([1, 2, 1]);
-        r.record(Err("late"));
-        assert!(r.matched());
-        assert!(r.to_string().contains("A-B-A=MATCH"));
-        r.types[1] = 50019;
-        assert!(!r.matched());
     }
 
     #[test]
-    fn missing_values_and_interrupted_samples_are_never_a_match() {
+    fn a_focus_transition_never_substitutes_for_tab_selection() {
+        for groups in [[1, 1, 1], [1, 2, 2], [1, 2, 3]] {
+            let mut samples = groups.map(sample);
+            samples[1].focus = Ok((50033, 2));
+            let report = trial(samples);
+            assert!(report.focus_matched());
+            assert!(!report.matched());
+        }
+        let mut missing = sample(2);
+        missing.tabs = Err("SelectionConflict");
+        let report = trial([sample(1), missing, sample(1)]);
+        assert!(!report.matched());
+        assert!(report.to_string().contains("SelectionConflict"));
+    }
+
+    #[test]
+    fn unstable_or_inconsistent_tabs_are_never_accepted() {
+        let b = sample(2).tabs.unwrap();
+        for invalid in [
+            Tabs { selected: 0, ..b },
+            Tabs { selected: 3, ..b },
+            Tabs { selected: 4, ..b },
+            Tabs { count: 4, ..b },
+            Tabs { group: 1, ..b },
+            Tabs { stable: false, ..b },
+            Tabs {
+                source: "Item",
+                ..b
+            },
+        ] {
+            let middle = Sample {
+                tabs: Ok(invalid),
+                ..sample(2)
+            };
+            assert!(!trial([sample(1), middle, sample(1)]).matched());
+        }
+        let mut moved = sample(1);
+        moved.tabs.as_mut().unwrap().selected = 1;
+        assert!(!trial([sample(1), sample(2), moved]).matched());
+    }
+
+    #[test]
+    fn missing_focus_and_interrupted_samples_are_never_a_match() {
         let mut r = Report::default();
-        r.record(Ok((50030, 1)));
-        r.record(Err("Focus"));
+        r.record(sample(1));
+        r.record(Sample {
+            focus: Err("Focus"),
+            ..sample(2)
+        });
         assert!(!r.matched());
-        r.record(Ok((50030, 1)));
+        r.record(sample(1));
+        r.record(sample(2));
         assert!(!r.matched() && r.to_string().contains("Focus"));
         for end in [
             End::Cancel,
@@ -246,7 +422,7 @@ mod tests {
                 end,
                 ..Default::default()
             };
-            r.record(Ok((50030, 1)));
+            r.record(sample(1));
             assert_eq!(r.step, 0);
             assert!(!r.matched());
         }
