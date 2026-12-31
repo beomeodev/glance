@@ -9,6 +9,7 @@ mod chat_package;
 mod confirm;
 mod conflict;
 mod console;
+use crate::crown_link;
 mod desktop;
 mod event_guide;
 mod events;

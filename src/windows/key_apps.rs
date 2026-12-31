@@ -1,5 +1,5 @@
-//! G1/G2. Existing-window activation plus explicitly opted-in, registered
-//! application startup for the two-key trial. No window titles or user text.
+//! G1/G2/G6. Existing-window activation plus explicitly opted-in, registered
+//! application startup for the three-key trial. No window titles or user text.
 use crate::{
     config::NormalAction,
     key_trial::{AppResult, Scan},
@@ -107,6 +107,7 @@ mod native {
         windows::{
             app_open::Opener,
             chat_package::{self, Problem, Registration},
+            crown_link::{self, Crown},
         },
     };
     use std::cell::{Cell, RefCell};
@@ -254,17 +255,20 @@ mod native {
     pub(in crate::windows) struct Apps {
         registrations: [Result<Registration, Problem>; 2],
         opener: Option<Opener>,
+        crown: Result<Crown, crown_link::Problem>,
         scans: Cell<[Scan; 2]>,
         pending: RefCell<Option<Pending>>,
         retired: Cell<bool>,
     }
-    struct Pending {
+    struct WindowCheck {
         app: Identity,
-        index: usize,
         previous: Windows,
+        seen: bool,
+    }
+    struct Pending {
+        window: Option<WindowCheck>,
         start: Instant,
         reply: bool,
-        seen: bool,
     }
 
     impl Apps {
@@ -273,11 +277,19 @@ mod native {
             let _ = std::thread::Builder::new().spawn(move || {
                 let _ = tx.try_send([chat_package::discover(), chat_package::terminal()]);
             });
+            let (crown_tx, crown_rx) = std::sync::mpsc::sync_channel(1);
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = crown_tx.try_send(crown_link::discover());
+            });
             let opener = Opener::prepare();
             let registrations = rx
                 .recv_timeout(Duration::from_secs(3))
                 .unwrap_or_else(|_| std::array::from_fn(|_| Err(Problem::Unavailable)));
+            let crown = crown_rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap_or(Err(crown_link::Problem::Unavailable));
             Self {
+                crown,
                 registrations,
                 opener,
                 scans: Cell::default(),
@@ -294,6 +306,26 @@ mod native {
 
         pub(in crate::windows) fn scans(&self) -> [Scan; 2] {
             self.scans.get()
+        }
+
+        pub(in crate::windows) fn crown_problem(&self) -> Option<crown_link::Problem> {
+            self.crown.as_ref().err().copied()
+        }
+
+        fn request_crown(&self, guide: HWND) -> AppResult {
+            let (Some(opener), Ok(crown)) = (&self.opener, &self.crown) else {
+                return AppResult::Unavailable;
+            };
+            if self.retired.get() || self.pending.borrow().is_some() || !opener.crown(crown, guide)
+            {
+                return AppResult::Denied;
+            }
+            *self.pending.borrow_mut() = Some(Pending {
+                window: None,
+                start: Instant::now(),
+                reply: false,
+            });
+            AppResult::Opening
         }
 
         fn record(&self, index: usize, mut scan: Scan) {
@@ -331,12 +363,13 @@ mod native {
             scans[index].requested = true;
             self.scans.set(scans);
             *self.pending.borrow_mut() = Some(Pending {
-                app,
-                index,
-                previous,
+                window: Some(WindowCheck {
+                    app,
+                    previous,
+                    seen: false,
+                }),
                 start: Instant::now(),
                 reply: false,
-                seen: false,
             });
             AppResult::Opening
         }
@@ -344,7 +377,7 @@ mod native {
         pub(in crate::windows) fn poll(&self) -> Option<(usize, AppResult)> {
             let mut slot = self.pending.borrow_mut();
             let p = slot.as_mut()?;
-            let index = p.index;
+            let index = p.window.as_ref().map_or(2, |w| w.app.index());
             let opener = self.opener.as_ref()?;
             if !p.reply
                 && let Some(ok) = opener.poll()
@@ -358,22 +391,30 @@ mod native {
             // Require a newly visible matching HWND, even when Terminal
             // routes the request to an existing process. Never use the PID
             // of the activation broker as proof of the resulting window.
-            let reg = self.registrations[index].as_ref().ok()?;
-            if !p.seen {
-                // SAFETY: compare borrowed window handles within this sample.
-                let front = unsafe { GetForegroundWindow() };
-                if !front.is_null()
-                    && !p.previous.slots[..p.previous.count].contains(&front)
-                    && let Some(target) = Target::inspect(front, p.app, true, &mut Scan::default())
-                    && target.unified == reg.unified
-                    && unsafe { IsIconic(front) == 0 && GetForegroundWindow() == front }
-                {
-                    p.seen = true;
+            if let Some(w) = &mut p.window {
+                let reg = self.registrations[index].as_ref().ok()?;
+                if !w.seen {
+                    // SAFETY: compare borrowed window handles within this sample.
+                    let front = unsafe { GetForegroundWindow() };
+                    if !front.is_null()
+                        && !w.previous.slots[..w.previous.count].contains(&front)
+                        && let Some(target) =
+                            Target::inspect(front, w.app, true, &mut Scan::default())
+                        && target.unified == reg.unified
+                        && unsafe { IsIconic(front) == 0 && GetForegroundWindow() == front }
+                    {
+                        w.seen = true;
+                    }
                 }
-            }
-            if p.reply && p.seen {
+                if p.reply && w.seen {
+                    slot.take();
+                    return Some((index, AppResult::Opened));
+                }
+            } else if p.reply {
+                // A browser process may hand off to an existing profile.
+                // The user must confirm that the PWA actually appeared.
                 slot.take();
-                return Some((index, AppResult::Opened));
+                return Some((index, AppResult::Dispatched));
             }
             if p.start.elapsed() >= Duration::from_secs(10) {
                 // A late result must never be assigned to another request.
@@ -404,9 +445,6 @@ mod native {
         apps: Option<&Apps>,
         allowed: impl Fn() -> bool,
     ) -> AppResult {
-        let Some(app) = Identity::for_action(action) else {
-            return AppResult::Denied;
-        };
         // SAFETY: the guide is a borrowed top-level window of this process.
         let guide = unsafe { GetForegroundWindow() };
         let permit = || {
@@ -421,6 +459,12 @@ mod native {
         if !permit() {
             return AppResult::Cancelled;
         }
+        if action == NormalAction::Crown {
+            return apps.map_or(AppResult::Denied, |a| a.request_crown(guide));
+        }
+        let Some(app) = Identity::for_action(action) else {
+            return AppResult::Denied;
+        };
         let list = match snapshot() {
             Ok(list) => list,
             Err(reason) => return reason,

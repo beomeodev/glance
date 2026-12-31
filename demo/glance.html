@@ -163,8 +163,8 @@ main{padding-top:16px}.grid{grid-template-columns:1fr;gap:12px}.stage{padding-to
 <script>
 'use strict'
 const $=id=>document.getElementById(id), all=q=>Array.from(document.querySelectorAll(q))
-const base={brightness:80,soft:15,idle:true,auto:true,keys:['ChatGPT','Windows Terminal','영역 캡처','클립보드 기록','음성 입력','미할당'],colors:{blue:'#54a4ff',orange:'#ff983f',red:'#ff626f',green:'#55df9b',yellow:'#ffd35d',unknown:'#c7b0ff'}}
-const actions=[...base.keys], lockNames=['Caps','Num','Scroll','Insert'], names={blue:'파랑',orange:'주황',red:'빨강',green:'초록',yellow:'노랑',unknown:'미확인'}
+const base={brightness:80,soft:15,idle:true,auto:true,keys:['ChatGPT','Windows Terminal','영역 캡처','클립보드 기록','음성 입력','Crown'],colors:{blue:'#54a4ff',orange:'#ff983f',red:'#ff626f',green:'#55df9b',yellow:'#ffd35d',unknown:'#c7b0ff'}}
+const actions=[...base.keys,'미할당'], lockNames=['Caps','Num','Scroll','Insert'], names={blue:'파랑',orange:'주황',red:'빨강',green:'초록',yellow:'노랑',unknown:'미확인'}
 let p=JSON.parse(JSON.stringify(base)), timer, repeat, start
 const storageKey='glance-demo-v1'
 try{let v=JSON.parse(localStorage.getItem(storageKey))

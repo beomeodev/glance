@@ -1,6 +1,6 @@
 //! One short-lived trial. Prepare the out-of-process activation manager
 //! before HID mode and keep every COM call on one dedicated MTA thread.
-use super::{chat_package::Registration, console};
+use super::{chat_package::Registration, console, crown_link::Crown};
 use crate::config::NormalAction;
 use std::{
     cell::Cell,
@@ -79,8 +79,15 @@ impl Manager {
         unsafe { &**self.0.cast::<*const Vtable>() }
     }
 
-    fn activate(&self, job: &Job, terminal: Option<&[u16]>, stopped: &AtomicBool) -> bool {
-        let arguments = match (job.terminal, terminal) {
+    fn activate(
+        &self,
+        job: &Job,
+        id: &[u16],
+        is_terminal: bool,
+        terminal: Option<&[u16]>,
+        stopped: &AtomicBool,
+    ) -> bool {
+        let arguments = match (is_terminal, terminal) {
             (false, _) => null(),
             (true, None) => return false,
             (true, Some(args)) => args.as_ptr(),
@@ -100,7 +107,7 @@ impl Manager {
         // SAFETY: owned NUL-terminated ID, optional fixed NUL-terminated
         // arguments and a local DWORD output all live through the call.
         let status = unsafe {
-            (self.table().activate)(self.0, job.id.as_ptr(), arguments, AO_NOERRORUI, &mut pid)
+            (self.table().activate)(self.0, id.as_ptr(), arguments, AO_NOERRORUI, &mut pid)
         };
         status == S_OK && pid != 0
     }
@@ -155,8 +162,11 @@ fn terminal_arguments() -> Option<Vec<u16>> {
 struct Job {
     guide: usize,
     posted: Instant,
-    terminal: bool,
-    id: Vec<u16>,
+    launch: Launch,
+}
+enum Launch {
+    Package { terminal: bool, id: Vec<u16> },
+    Crown(Crown),
 }
 impl Job {
     fn current(&self, stopped: &AtomicBool) -> bool {
@@ -189,15 +199,13 @@ pub(super) struct Opener {
 }
 impl Opener {
     pub(super) fn prepare() -> Option<Self> {
-        let (jobs, work) = sync_channel(1);
+        let (jobs, work) = sync_channel::<Job>(1);
         let (reply, replies) = sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopped);
         std::thread::Builder::new()
             .spawn(move || {
-                let Some(manager) = Manager::create() else {
-                    return;
-                };
+                let manager = Manager::create();
                 let terminal = terminal_arguments();
                 // First message is readiness only. No jobs can be submitted
                 // until prepare consumes it.
@@ -205,7 +213,18 @@ impl Opener {
                     return;
                 }
                 while let Ok(job) = work.recv() {
-                    let result = manager.activate(&job, terminal.as_deref(), &stop);
+                    let result = match &job.launch {
+                        Launch::Package {
+                            terminal: is_terminal,
+                            id,
+                        } => manager.as_ref().is_some_and(|m| {
+                            m.activate(&job, id, *is_terminal, terminal.as_deref(), &stop)
+                        }),
+                        Launch::Crown(crown) => {
+                            let mut command = crown.command();
+                            job.current(&stop) && command.spawn().is_ok()
+                        }
+                    };
                     if reply.try_send(result).is_err() {
                         break;
                     }
@@ -222,19 +241,32 @@ impl Opener {
     }
 
     pub(super) fn request(&self, app: NormalAction, reg: &Registration, guide: HWND) -> bool {
-        if self.pending.get() || guide.is_null() || self.stopped.load(Ordering::Acquire) {
-            return false;
-        }
         let terminal = match app {
             NormalAction::Chatgpt if reg.is_chat() => false,
             NormalAction::Terminal if reg.is_terminal() => true,
             _ => return false,
         };
+        self.submit(
+            guide,
+            Launch::Package {
+                terminal,
+                id: reg.id.clone(),
+            },
+        )
+    }
+
+    pub(super) fn crown(&self, crown: &Crown, guide: HWND) -> bool {
+        self.submit(guide, Launch::Crown(crown.clone()))
+    }
+
+    fn submit(&self, guide: HWND, launch: Launch) -> bool {
+        if self.pending.get() || guide.is_null() || self.stopped.load(Ordering::Acquire) {
+            return false;
+        }
         let job = Job {
             guide: guide as usize,
             posted: Instant::now(),
-            terminal,
-            id: reg.id.clone(),
+            launch,
         };
         let sent = self.jobs.try_send(job).is_ok();
         self.pending.set(sent);
@@ -275,7 +307,7 @@ mod tests {
     #[test]
     fn one_outstanding_request_until_reply_and_drop_cancels() {
         // No worker, COM, guide or real activation.
-        let (jobs, work) = sync_channel(1);
+        let (jobs, work) = sync_channel::<Job>(1);
         let (reply, replies) = sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let opener = Opener {
@@ -295,14 +327,20 @@ mod tests {
         assert!(!opener.request(NormalAction::Terminal, &terminal, null_mut()));
         assert!(opener.request(NormalAction::Terminal, &terminal, guide));
         let job = work.try_recv().unwrap();
-        assert!(job.terminal);
-        assert_eq!(job.id, terminal.id);
+        assert!(matches!(job.launch, Launch::Package{terminal:true,id} if id==terminal.id));
+        let crown = Crown {
+            exe: "browser.exe".into(),
+            app_id: "a".repeat(32),
+            profile: None,
+        };
+        assert!(!opener.crown(&crown, guide));
         assert_eq!(opener.poll(), None);
         assert!(!opener.request(NormalAction::Terminal, &terminal, guide));
         reply.try_send(true).unwrap();
         assert_eq!(opener.poll(), Some(true));
         assert_eq!(opener.poll(), None);
-        assert!(opener.request(NormalAction::Terminal, &terminal, guide));
+        assert!(opener.crown(&crown, guide));
+        assert!(!opener.request(NormalAction::Terminal, &terminal, guide));
         drop(reply);
         assert_eq!(opener.poll(), Some(false));
         assert_eq!(opener.poll(), None);

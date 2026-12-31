@@ -22,7 +22,7 @@ function leds(){
   return Object.fromEntries([...id('board').innerHTML.matchAll(/data-key="([^"]+)" data-color="([^"]+)"/g)].map(([,key,col])=>[key,col]))
 }
 const initial=id('board').innerHTML
-assert.equal(p.keys.join(','),'ChatGPT,Windows Terminal,영역 캡처,클립보드 기록,음성 입력,미할당')
+assert.equal(p.keys.join(','),'ChatGPT,Windows Terminal,영역 캡처,클립보드 기록,음성 입력,Crown')
 assert.deepEqual(Array.from({length:6},(_,i)=>terminalKey(i)),['co1','co2','co3','co4','co5','미할당'])
 for(const [language,alpha,num] of [['ko','blue','blue'],['en','orange','off'],['unknown','unknown','unknown']]){
   s.lang=language
@@ -60,16 +60,22 @@ for(let flag of [true,false]){
     for(let k=1;k<=6;k++){
       assert.equal(map['G'+k],flag?'green':'red')
       interact({target:{closest:()=>({dataset:{do:'g'+(k-1)}})}})
-      assert.ok(id('toast').textContent.includes(profile==='normal'?p.keys[k-1]:terminalKey(k-1)))
+      const action=profile==='normal'?p.keys[k-1]:terminalKey(k-1)
+      assert.equal(id('toast').textContent,`G${k} · ${action}  (모의 동작)`)
     }
   }
 }
 p.brightness=41
+p.keys[5]='미할당'
 id('save').onclick()
-assert.equal(run().p.brightness,41)
-assert.equal(run().s.charging,false)
+const restored=run()
+assert.equal(restored.p.brightness,41)
+assert.equal(restored.p.keys[5],'미할당')
+assert.equal(restored.s.charging,false)
 stored.set('glance-demo-v1','{bad')
-assert.equal(run().p.brightness,80)
+const fallback=run()
+assert.equal(fallback.p.brightness,80)
+assert.equal(fallback.p.keys[5],'Crown')
 if(process.argv.includes('--svg')){
   const image='<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="508" viewBox="0 0 1180 508"><rect width="1180" height="508" fill="#151a22" rx="15"/><text x="25" y="46" fill="#95e8d0" style="font: bold 26px Arial">Glance</text><text x="1155" y="44" text-anchor="end" fill="#dde5f5" style="font: 16px Arial">K100 RGB   /   MX MASTER 3S</text><g transform="translate(25 68)" font-family="Arial,sans-serif" font-weight="bold" font-size="10">'+initial+'</g><text x="26" y="480" fill="#bdc9df" style="font: 16px Arial">CPU 32%　　RAM 61%　　GPU 8%　　 /　　 IME　KO　　 /　　 SSH　ON　　 /　　 MX　84%</text></svg>'
   writeFileSync(new URL('../demo/keyboard.svg',import.meta.url),image)

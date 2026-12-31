@@ -721,7 +721,7 @@ fn ime_test() -> ExitCode {
 #[cfg(windows)]
 fn keys_test(apps_only: bool) -> ExitCode {
     let mode = if apps_only {
-        "apps | G1/G2 only"
+        "apps | G1/G2/G6 only"
     } else {
         "keys | existing windows + guide scroll"
     };
@@ -734,7 +734,7 @@ fn keys_test(apps_only: bool) -> ExitCode {
     });
     if apps_only {
         println!(
-            "Check the two windows, typing and original profile. No simulated keys or terminal input."
+            "Check ChatGPT, Terminal, Crown, typing and original profile. No simulated keys or terminal input."
         );
     } else {
         println!(

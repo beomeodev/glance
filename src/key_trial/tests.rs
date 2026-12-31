@@ -87,7 +87,7 @@ fn any_order_confirmed_release_existing_apps_only_and_tagged_guide_scroll() {
     );
     assert!(t.report.passed());
     let text = t.report.to_string();
-    assert!(text.contains("G6 unassigned=true"));
+    assert!(text.contains("G6 Crown preview=true"));
     assert!(text.contains("normal routes=MATCH"));
     assert!(text.contains("result=MATCH"));
     for end in [End::Enter, End::Deadline, End::Cancelled, End::Controller] {
@@ -106,6 +106,8 @@ fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
         || false,
         || {
             let mut trial = Trial::new(false);
+            // This build predates the Crown assignment.
+            trial.config.actions.normal[5] = NormalAction::None;
             send(&mut trial, &sink, keys(0));
             sink.result.set(AppResult::Missing);
             click(&mut trial, &sink, 0);
@@ -144,7 +146,7 @@ fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
 }
 
 #[test]
-fn focus_handoffs_cancel_all_held_keys_including_unassigned_g6() {
+fn focus_handoffs_cancel_all_held_keys_including_g6() {
     for i in 0..7 {
         for middle in [None, Some(2)] {
             let mut t = Trial::new(false);
@@ -232,10 +234,10 @@ fn changed_focus_before_activation_requires_a_new_click() {
     s.result.set(AppResult::Cancelled);
     send(&mut t, &s, keys(0));
     click(&mut t, &s, 0);
-    assert_eq!(t.report.view.apps, [None; 2]);
+    assert_eq!(t.report.view.apps, [None; 3]);
     s.result.set(AppResult::Focused);
     click(&mut t, &s, 0);
-    assert_eq!(t.report.view.apps, [Some(AppResult::Focused), None]);
+    assert_eq!(t.report.view.apps, [Some(AppResult::Focused), None, None]);
 }
 #[test]
 fn only_allow_one_acknowledged_wheel_each_way() {
@@ -309,11 +311,11 @@ fn real_mode_flow_always_checks_return_before_propagating_capture_failure() {
 }
 
 #[test]
-fn apps_only_requires_both_confirmations_without_repeating_the_other_seven_controls() {
+fn apps_verify_two_windows_and_separate_crown_dispatch_without_wheel() {
     let mut t = Trial::new(true);
     let sink = Sink::default();
     send(&mut t, &sink, keys(0));
-    for i in 2..7 {
+    for i in [2, 3, 4, 6] {
         click(&mut t, &sink, i);
     }
     for delta in [1, -1] {
@@ -338,6 +340,11 @@ fn apps_only_requires_both_confirmations_without_repeating_the_other_seven_contr
     );
     t.settle(1, AppResult::Opened);
     t.settle(1, AppResult::Denied);
+    click(&mut t, &sink, 5);
+    t.settle(2, AppResult::Opened);
+    assert!(!t.report.view.seen[5]);
+    t.settle(2, AppResult::Dispatched);
+    assert_eq!(sink.apps.take(), [NormalAction::Crown]);
     assert!(!t.sample(None, None, [0; 2], &sink).unwrap().done);
     assert!(t.sample(None, Some(2), [0; 2], &sink).unwrap().done);
     t.report.end = End::Complete;
@@ -369,6 +376,8 @@ fn a_missing_registration_or_timed_out_launch_never_counts_as_a_new_window() {
         click(&mut t, &sink, 0);
         t.settle(0, outcome);
         t.settle(0, AppResult::Opened);
+        sink.result.set(AppResult::Unavailable);
+        click(&mut t, &sink, 5);
         t.report.scans[0].package = package;
         assert!(t.sample(None, Some(2), [0; 2], &sink).unwrap().done);
         t.report.end = End::Complete;
@@ -379,4 +388,45 @@ fn a_missing_registration_or_timed_out_launch_never_counts_as_a_new_window() {
                 .contains("Window switches=1/2 | result=CHECK")
         );
     }
+}
+
+#[test]
+fn g6_requires_an_uninterrupted_click_and_reports_dispatch_only_once() {
+    let mut t = Trial::new(true);
+    let s = Sink::default();
+    s.result.set(AppResult::Opening);
+    send(&mut t, &s, keys(0));
+    send(&mut t, &s, keys(32));
+    t.sample(None, None, [0; 2], &s).unwrap();
+    send(&mut t, &s, keys(0));
+    assert!(s.apps.take().is_empty());
+    click(&mut t, &s, 5);
+    click(&mut t, &s, 5);
+    t.settle(2, AppResult::Dispatched);
+    click(&mut t, &s, 5);
+    assert_eq!(s.apps.take(), [NormalAction::Crown]);
+    assert_eq!(t.report.confirmed(), 0);
+    let text = t.report.to_string();
+    assert!(text.contains("Crown=Some(Dispatched) | visual check required"));
+    assert!(!t.report.passed());
+}
+
+#[test]
+fn missing_crown_link_cannot_pass_even_when_both_windows_switched() {
+    let mut t = Trial::new(true);
+    let s = Sink::default();
+    send(&mut t, &s, keys(0));
+    click(&mut t, &s, 0);
+    click(&mut t, &s, 1);
+    s.result.set(AppResult::Unavailable);
+    click(&mut t, &s, 5);
+    t.report.end = End::Complete;
+    t.report.crown_link = Some(crate::crown_link::Problem::Missing);
+    assert!(t.report.routes());
+    assert!(!t.report.passed());
+    assert!(
+        t.report
+            .to_string()
+            .contains("PWA link=Missing | Crown=Some(Unavailable)")
+    );
 }

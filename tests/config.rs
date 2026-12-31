@@ -26,8 +26,19 @@ fn example_and_safe_defaults() {
     assert_eq!(config.mouse.repeat_ms, 95);
     assert_eq!(
         config.actions.normal,
-        [Chatgpt, Terminal, Snip, ClipboardHistory, Dictation, None]
+        [Chatgpt, Terminal, Snip, ClipboardHistory, Dictation, Crown]
     );
+    assert_eq!(config.actions.terminal[5], "none");
+}
+
+#[test]
+fn explicit_unassigned_g6_survives_round_trip() {
+    let previous = EXAMPLE.replace("\"crown\"", "\"none\"");
+    let config = Config::parse(&previous).unwrap();
+    assert_eq!(config.actions.normal[5], None);
+    assert_eq!(config.actions.terminal[5], "none");
+    let saved = toml::to_string_pretty(&config).unwrap();
+    assert_eq!(Config::parse(&saved), Ok(config));
 }
 
 #[test]
@@ -80,6 +91,8 @@ fn rejects_invalid_settings_and_arbitrary_actions() {
         ("repeat_ms = 95", "repeat_ms = \"95\""),
         ("repeat_ms", "unknown_field"),
         ("chatgpt", "co1"),
+        ("\"co5\", \"none\"", "\"co5\", \"crown\""),
+        ("\"crown\"", "\"crown --arg\""),
         ("snip", "shell"),
         ("\"snip\", ", ""),
         ("co1", "co3"),

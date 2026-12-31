@@ -1,4 +1,4 @@
-//! K100 1B7C diagnostics. Only the two-key trial may request registered
+//! K100 1B7C diagnostics. Only the three-key trial may request registered
 //! app activation. Only the nine-item trial may send wheel events.
 use crate::{
     config::{Config, NormalAction},
@@ -15,6 +15,7 @@ pub(crate) enum AppResult {
     Focused,
     Opening,
     Opened,
+    Dispatched,
     Unavailable,
     Unverified,
     Missing,
@@ -29,7 +30,7 @@ pub(crate) struct View {
     pub listening: bool,
     pub ready: bool,
     pub seen: [bool; 7],
-    pub apps: [Option<AppResult>; 2],
+    pub apps: [Option<AppResult>; 3],
     pub scroll: [bool; 2],
     pub away: bool,
     pub done: bool,
@@ -76,6 +77,8 @@ pub(crate) struct Scan {
 #[derive(Default)]
 pub struct Summary {
     pub(crate) scans: [Scan; 2],
+    pub(crate) crown_link: Option<crate::crown_link::Problem>,
+    crown_preview: bool,
     view: View,
     clicks: [u32; 7],
     steps: [u32; 2],
@@ -95,14 +98,16 @@ impl Summary {
         self.view.done && matches!(self.end, End::Complete | End::Enter)
     }
     fn confirmed(&self) -> usize {
-        self.view
-            .apps
+        self.view.apps[..2]
             .iter()
             .filter(|s| matches!(s, Some(AppResult::Focused | AppResult::Opened)))
             .count()
     }
     pub fn passed(&self) -> bool {
-        !self.already_hardware && self.routes() && self.confirmed() == 2
+        !self.already_hardware
+            && self.routes()
+            && self.confirmed() == 2
+            && (!self.view.apps_only || self.view.apps[2] == Some(AppResult::Dispatched))
     }
 }
 
@@ -112,8 +117,8 @@ impl fmt::Display for Summary {
             let [chat, terminal] = self.scans;
             writeln!(
                 f,
-                "App clicks G1/G2={:?} | end={:?}",
-                &self.clicks[..2],
+                "App clicks G1/G2/G6={:?} | end={:?}",
+                [self.clicks[0], self.clicks[1], self.clicks[5]],
                 self.end
             )?;
             writeln!(
@@ -139,6 +144,15 @@ impl fmt::Display for Summary {
                 terminal.requested,
                 self.view.apps[1]
             )?;
+            writeln!(
+                f,
+                "G6 | PWA link={} | Crown={:?} | visual check required",
+                match self.crown_link {
+                    Some(reason) => format!("{reason:?}"),
+                    None => "Ready".to_owned(),
+                },
+                self.view.apps[2]
+            )?;
             return write!(
                 f,
                 "Window switches={}/2 | result={}",
@@ -159,11 +173,16 @@ impl fmt::Display for Summary {
         )?;
         writeln!(
             f,
-            "Preview only | Snip={} ClipboardHistory={} Dictation={} PlayPause={} | G6 unassigned={}",
+            "Preview only | Snip={} ClipboardHistory={} Dictation={} PlayPause={} | {}={}",
             self.view.seen[2],
             self.view.seen[3],
             self.view.seen[4],
             self.view.seen[6],
+            if self.crown_preview {
+                "G6 Crown preview"
+            } else {
+                "G6 unassigned"
+            },
             self.view.seen[5]
         )?;
         write!(
@@ -217,21 +236,25 @@ impl Trial {
 
     pub fn settle(&mut self, index: usize, outcome: AppResult) {
         let view = &mut self.report.view;
+        let Some(&key) = [0, 1, 5].get(index) else {
+            return;
+        };
         if view.apps_only
-            && index < 2
             && view.apps[index] == Some(AppResult::Opening)
             && matches!(
-                outcome,
-                AppResult::Opened | AppResult::Denied | AppResult::Unverified
+                (index, outcome),
+                (0 | 1, AppResult::Opened)
+                    | (2, AppResult::Dispatched)
+                    | (_, AppResult::Denied | AppResult::Unverified)
             )
         {
             view.apps[index] = Some(outcome);
-            view.seen[index] = true;
+            view.seen[key] = true;
         }
     }
 
     // A guide click is a clean down/up in the same foreground generation.
-    // Release before activating an app, so holding G1/G2 cannot repeat and
+    // Release before activating an app, so holding G1/G2/G6 cannot repeat and
     // a focus loss, missed release or overlapping press cancels the request.
     fn keys(&mut self, mask: u8, focus: Foreground, target: &impl Target) {
         let old = self.previous.replace(mask);
@@ -261,22 +284,28 @@ impl Trial {
         let Some((i, press)) = self.pending.take() else {
             return;
         };
-        if focus == Foreground::Unknown || self.report.view.apps_only && i > 1 {
+        if focus == Foreground::Unknown || self.report.view.apps_only && !matches!(i, 0 | 1 | 5) {
             return;
         }
         let action = self.keyboard.resolve(press, focus, &self.config);
         let report = &mut self.report;
         // Match exact default slots. None from a stale resolve must never
         // count as an unassigned key. The caller clears pending on epoch change.
-        use NormalAction::{Chatgpt, ClipboardHistory, Dictation, Snip, Terminal};
+        use NormalAction::{Chatgpt, ClipboardHistory, Crown, Dictation, Snip, Terminal};
         match (i, action) {
-            (0, Some(Action::Normal(Chatgpt))) | (1, Some(Action::Normal(Terminal))) => {
-                if report.view.apps[i].is_none() {
+            (5, Some(Action::Normal(Crown))) if !report.view.apps_only => {
+                report.crown_preview = true
+            }
+            (0, Some(Action::Normal(Chatgpt)))
+            | (1, Some(Action::Normal(Terminal)))
+            | (5, Some(Action::Normal(Crown))) => {
+                let slot = if i == 5 { 2 } else { i };
+                if report.view.apps[slot].is_none() {
                     let result = target.activate(self.config.actions.normal[i]);
                     if result == AppResult::Cancelled {
                         return;
                     }
-                    report.view.apps[i] = Some(result);
+                    report.view.apps[slot] = Some(result);
                 }
             }
             (2, Some(Action::Normal(Snip)))
@@ -287,7 +316,7 @@ impl Trial {
             _ => return,
         }
         report.clicks[i] += 1;
-        report.view.seen[i] = i >= 2 || report.view.apps[i] != Some(AppResult::Opening);
+        report.view.seen[i] = !report.view.apps.contains(&Some(AppResult::Opening));
     }
 
     fn dial(&mut self, delta: i16, target: &impl Target) -> Result<(), End> {
@@ -351,7 +380,7 @@ impl Trial {
         view.done = !view.away
             && self.previous == Some(0)
             && if view.apps_only {
-                view.seen[..2] == [true; 2]
+                view.seen[0] && view.seen[1] && view.seen[5]
             } else {
                 view.seen == [true; 7] && view.scroll == [true; 2]
             };

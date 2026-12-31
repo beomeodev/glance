@@ -54,8 +54,10 @@ fn profiles_and_unassigned() {
         };
         assert_eq!(request.accept(Some(READY), &cfg.ssh), Some(i as u8 + 1));
     }
-    assert!(press(&cfg, 5, NORMAL, NORMAL).is_none());
+    assert_eq!(press(&cfg, 5, NORMAL, NORMAL), Some(Action::Normal(Crown)));
     assert!(press(&cfg, 5, fg, fg).is_none());
+    cfg.actions.normal[5] = None;
+    assert!(press(&cfg, 5, NORMAL, NORMAL).is_none());
     cfg.actions.normal[5] = Snip;
     cfg.actions.normal[0] = None;
     assert_eq!(press(&cfg, 5, NORMAL, NORMAL), Some(Action::Normal(Snip)));
@@ -80,6 +82,8 @@ fn ambiguous_or_changed_focus_and_unlinked_sessions_do_nothing() {
         (NORMAL, Foreground::Normal(2)),
         (NORMAL, fg),
         (fg, NORMAL),
+        (NORMAL, local),
+        (local, NORMAL),
         (unknown, unknown),
         (unknown, NORMAL),
         (NORMAL, unknown),

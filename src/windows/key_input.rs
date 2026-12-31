@@ -202,6 +202,7 @@ pub(super) fn capture(
     if let Some(apps) = apps {
         apps.cancel();
         trial.report.scans = apps.scans();
+        trial.report.crown_link = apps.crown_problem();
     }
     result?;
     Ok(std::mem::take(&mut trial.report))

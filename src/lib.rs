@@ -73,3 +73,8 @@ mod key_apps;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/chat_package.rs"]
 mod chat_package;
+
+#[cfg(any(windows, test))]
+#[path = "windows/crown_link.rs"]
+#[cfg_attr(windows, allow(unsafe_code))]
+mod crown_link;

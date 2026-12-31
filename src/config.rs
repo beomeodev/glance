@@ -125,6 +125,7 @@ pub enum NormalAction {
     Snip,
     ClipboardHistory,
     Dictation,
+    Crown,
     None,
 }
 
