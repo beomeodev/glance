@@ -342,6 +342,25 @@ mod tests {
     }
 
     #[test]
+    fn b1c27ea_no_tab_items_is_not_a_tab_count_or_a_match() {
+        let report = trial(
+            [Sample {
+                focus: Ok((50033, 1)),
+                tabs: Err("NoTabs"),
+            }; 3],
+        );
+        assert_eq!(report.end, End::Complete);
+        assert!(!report.matched());
+        let mut lines = include_str!("../tests/fixtures/pane-b1c27ea.txt").lines();
+        assert_eq!(lines.next(), Some("Glance HID write attempts=0"));
+        assert_eq!(
+            lines.by_ref().take(3).collect::<Vec<_>>().join("\n"),
+            report.to_string()
+        );
+        assert_eq!(lines.next_back(), Some("ExitCode=3"));
+    }
+
+    #[test]
     fn selection_can_change_under_identical_focus() {
         for source in ["Item", "Container", "Both"] {
             let r = trial([1, 2, 1].map(|g| {

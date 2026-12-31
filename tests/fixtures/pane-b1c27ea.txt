@@ -1,0 +1,6 @@
+Glance HID write attempts=0
+Terminal focus | samples=3/3 retries=0 | groups=[1, 1, 1] controlTypes=[50033, 50033, 50033]
+Tabs | count=[0, 0, 0] selected=[0, 0, 0] groups=[0, 0, 0] stable=[false, false, false]
+Selection=["NoTabs", "NoTabs", "NoTabs"] | focus errors=[None, None, None] | end=Complete | tab A-B-A=CHECK
+Tab selection only. No keyboard control, text, clipboard, SSH or co access.
+ExitCode=3
