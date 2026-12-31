@@ -670,3 +670,53 @@ fn existing_diagnostics_never_send_shortcuts_and_remaps_are_not_guessed() {
         assert!(s.shortcuts.take().is_empty());
     }
 }
+
+#[test]
+fn shortcuts_d6b176e_delivered_all_four_and_restored_the_device() {
+    // The fixture has totals only. Order and HID reports here are synthetic.
+    let fixture = include_str!("../../tests/fixtures/shortcuts-d6b176e.txt");
+    let mut device = Device::default();
+    let s = Sink::default();
+    let summary = run(
+        &mut device,
+        || false,
+        || {
+            let mut t = Trial::new(Kind::Shortcuts);
+            send(&mut t, &s, keys(0));
+            for i in [2, 3, 4, 6] {
+                click(&mut t, &s, i);
+                s.guide.set(s.guide.get() + 1);
+                t.sample(None, Some(1), [0; 2], &s).unwrap();
+            }
+            t.report.end = End::Complete;
+            Ok::<_, ()>(t.report)
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(summary.passed() && !device.software);
+    assert_eq!(summary.expected_attempts(), device.writes.len() + 3);
+    assert_eq!(
+        s.shortcuts.take(),
+        [
+            Shortcut::Snip,
+            Shortcut::ClipboardHistory,
+            Shortcut::Dictation,
+            Shortcut::PlayPause
+        ]
+    );
+    let mut lines = fixture.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", summary.expected_attempts())
+    );
+    assert_eq!(
+        lines.by_ref().take(2).collect::<Vec<_>>().join("\n"),
+        summary.to_string()
+    );
+    assert_eq!(
+        lines.next(),
+        Some("Mode before cleanup: Software | Hardware return verified")
+    );
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}

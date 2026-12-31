@@ -1,0 +1,6 @@
+Glance HID write attempts=10
+Shortcut batches G3/G4/G5/Center=[true, true, true, true] | sent=4/4 | end=Complete
+Guide click pending=false | delivery=MATCH | visual check required
+Mode before cleanup: Software | Hardware return verified
+Close Windows panels and stop voice typing. Check playback, released keys, typing and original profile.
+ExitCode=0
