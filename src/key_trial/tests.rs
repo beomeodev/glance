@@ -4,6 +4,9 @@ use std::cell::{Cell, RefCell};
 
 struct Sink {
     apps: RefCell<Vec<NormalAction>>,
+    shortcuts: RefCell<Vec<Shortcut>>,
+    delivery: Cell<Outcome>,
+    guide: Cell<u64>,
     wheel: RefCell<Vec<i32>>,
     result: Cell<AppResult>,
     allow: Cell<Result<bool, ()>>,
@@ -12,6 +15,9 @@ impl Default for Sink {
     fn default() -> Self {
         Self {
             apps: RefCell::default(),
+            shortcuts: RefCell::default(),
+            delivery: Cell::new(Outcome::Sent),
+            guide: Cell::new(0),
             wheel: RefCell::default(),
             result: Cell::new(AppResult::Focused),
             allow: Cell::new(Ok(true)),
@@ -19,6 +25,13 @@ impl Default for Sink {
     }
 }
 impl Target for Sink {
+    fn guide_clicks(&self) -> u64 {
+        self.guide.get()
+    }
+    fn shortcut(&self, action: Shortcut) -> Outcome {
+        self.shortcuts.borrow_mut().push(action);
+        self.delivery.get()
+    }
     fn activate(&self, app: NormalAction) -> AppResult {
         self.apps.borrow_mut().push(app);
         self.result.get()
@@ -73,7 +86,7 @@ fn all(trial: &mut Trial, sink: &Sink) {
 }
 #[test]
 fn any_order_confirmed_release_existing_apps_only_and_tagged_guide_scroll() {
-    let mut t = Trial::new(false);
+    let mut t = Trial::new(Kind::Keys);
     let s = Sink::default();
     assert_eq!(SECONDS, 55);
     assert_ne!(WHEEL_TAG, 0);
@@ -105,7 +118,7 @@ fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
         &mut io,
         || false,
         || {
-            let mut trial = Trial::new(false);
+            let mut trial = Trial::new(Kind::Keys);
             // This build predates the Crown assignment.
             trial.config.actions.normal[5] = NormalAction::None;
             send(&mut trial, &sink, keys(0));
@@ -149,7 +162,7 @@ fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
 fn focus_handoffs_cancel_all_held_keys_including_g6() {
     for i in 0..7 {
         for middle in [None, Some(2)] {
-            let mut t = Trial::new(false);
+            let mut t = Trial::new(Kind::Keys);
             let s = Sink::default();
             send(&mut t, &s, keys(0));
             send(&mut t, &s, keys(1 << i));
@@ -165,7 +178,7 @@ fn focus_handoffs_cancel_all_held_keys_including_g6() {
 }
 #[test]
 fn background_keys_are_never_replayed_returning_to_guide() {
-    let mut t = Trial::new(false);
+    let mut t = Trial::new(Kind::Keys);
     let s = Sink::default();
     send(&mut t, &s, keys(0));
     for i in 0..7 {
@@ -179,7 +192,7 @@ fn background_keys_are_never_replayed_returning_to_guide() {
 }
 #[test]
 fn held_at_start_overlaps_unrelated_notifications_and_roller_are_inert() {
-    let mut t = Trial::new(false);
+    let mut t = Trial::new(Kind::Keys);
     let s = Sink::default();
     for p in [
         turn(3),
@@ -212,7 +225,7 @@ fn held_at_start_overlaps_unrelated_notifications_and_roller_are_inert() {
 #[test]
 fn missing_denied_or_ambiguous_is_separate_from_routing_without_retry() {
     for result in [AppResult::Missing, AppResult::Ambiguous, AppResult::Denied] {
-        let mut t = Trial::new(false);
+        let mut t = Trial::new(Kind::Keys);
         let s = Sink::default();
         s.result.set(result);
         send(&mut t, &s, keys(0));
@@ -229,7 +242,7 @@ fn missing_denied_or_ambiguous_is_separate_from_routing_without_retry() {
 }
 #[test]
 fn changed_focus_before_activation_requires_a_new_click() {
-    let mut t = Trial::new(false);
+    let mut t = Trial::new(Kind::Keys);
     let s = Sink::default();
     s.result.set(AppResult::Cancelled);
     send(&mut t, &s, keys(0));
@@ -241,7 +254,7 @@ fn changed_focus_before_activation_requires_a_new_click() {
 }
 #[test]
 fn only_allow_one_acknowledged_wheel_each_way() {
-    let mut t = Trial::new(false);
+    let mut t = Trial::new(Kind::Keys);
     let s = Sink::default();
     send(&mut t, &s, keys(0));
     s.allow.set(Ok(false));
@@ -254,7 +267,7 @@ fn only_allow_one_acknowledged_wheel_each_way() {
     assert_eq!(s.wheel.take(), [-120, 120]);
     assert!(t.sample(None, Some(1), [1, 0], &s).is_ok());
     assert_eq!(t.sample(None, Some(1), [2, 1], &s), Err(End::ExtraWheel));
-    let mut other = Trial::new(false);
+    let mut other = Trial::new(Kind::Keys);
     assert_eq!(
         other.sample(None, Some(1), [0, 1], &s),
         Err(End::ExtraWheel)
@@ -278,7 +291,7 @@ fn real_mode_flow_always_checks_return_before_propagating_capture_failure() {
             &mut io,
             || false,
             || {
-                let mut t = Trial::new(false);
+                let mut t = Trial::new(Kind::Keys);
                 all(&mut t, &Sink::default());
                 clock.set(19000);
                 Ok::<_, ()>(t.report)
@@ -312,7 +325,7 @@ fn real_mode_flow_always_checks_return_before_propagating_capture_failure() {
 
 #[test]
 fn apps_verify_two_windows_and_separate_crown_dispatch_without_wheel() {
-    let mut t = Trial::new(true);
+    let mut t = Trial::new(Kind::Apps);
     let sink = Sink::default();
     send(&mut t, &sink, keys(0));
     for i in [2, 3, 4, 6] {
@@ -364,7 +377,7 @@ fn a_missing_registration_or_timed_out_launch_never_counts_as_a_new_window() {
         (Package::Unavailable, AppResult::Unavailable),
         (Package::Missing, AppResult::Unavailable),
     ] {
-        let mut t = Trial::new(true);
+        let mut t = Trial::new(Kind::Apps);
         let sink = Sink::default();
         send(&mut t, &sink, keys(0));
         click(&mut t, &sink, 1);
@@ -392,7 +405,7 @@ fn a_missing_registration_or_timed_out_launch_never_counts_as_a_new_window() {
 
 #[test]
 fn g6_requires_an_uninterrupted_click_and_reports_dispatch_only_once() {
-    let mut t = Trial::new(true);
+    let mut t = Trial::new(Kind::Apps);
     let s = Sink::default();
     s.result.set(AppResult::Opening);
     send(&mut t, &s, keys(0));
@@ -413,7 +426,7 @@ fn g6_requires_an_uninterrupted_click_and_reports_dispatch_only_once() {
 
 #[test]
 fn missing_crown_link_cannot_pass_even_when_both_windows_switched() {
-    let mut t = Trial::new(true);
+    let mut t = Trial::new(Kind::Apps);
     let s = Sink::default();
     send(&mut t, &s, keys(0));
     click(&mut t, &s, 0);
@@ -442,7 +455,7 @@ fn apps_825c3fb_matches_two_new_windows_and_separate_crown_dispatch() {
         &mut io,
         || false,
         || {
-            let mut t = Trial::new(true);
+            let mut t = Trial::new(Kind::Apps);
             send(&mut t, &sink, keys(0));
             for (slot, key) in [0, 1, 5].into_iter().enumerate() {
                 click(&mut t, &sink, key);
@@ -496,4 +509,164 @@ fn apps_825c3fb_matches_two_new_windows_and_separate_crown_dispatch() {
         Some("Mode before cleanup: Software | Hardware return verified")
     );
     assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
+fn shortcut_batches_are_isolated_one_shot_and_require_four_return_clicks() {
+    let mut io = Device::default();
+    let s = Sink::default();
+    let result = run(
+        &mut io,
+        || false,
+        || {
+            let mut t = Trial::new(Kind::Shortcuts);
+            s.guide.set(8); // earlier guide clicks never acknowledge a new panel
+            send(&mut t, &s, keys(0));
+            for i in [0, 1, 5] {
+                click(&mut t, &s, i);
+            }
+            for delta in [1, -1] {
+                send(&mut t, &s, turn(delta));
+            }
+            assert!(s.apps.take().is_empty() && s.wheel.take().is_empty());
+            assert_eq!(t.report.clicks, [0; 7]);
+            for (slot, key) in [4, 6, 2, 3].into_iter().enumerate() {
+                click(&mut t, &s, key);
+                assert!(t.report.view.rearm && !t.report.view.done);
+                for blocked in [2, 3, 4, 6] {
+                    click(&mut t, &s, blocked);
+                }
+                assert_eq!(s.shortcuts.borrow().len(), slot + 1);
+                t.sample(None, None, [0; 2], &s).unwrap();
+                assert!(t.sample(None, Some(1), [0; 2], &s).unwrap().rearm);
+                s.guide.set(s.guide.get() + 1);
+                let v = t.sample(None, Some(1), [0; 2], &s).unwrap();
+                assert!(!v.rearm);
+                assert_eq!(v.done, slot == 3);
+                click(&mut t, &s, key); // a previously sent key stays inactive
+                assert!(!t.report.view.rearm);
+            }
+            assert_eq!(t.report.clicks, [0, 0, 1, 1, 1, 0, 1]);
+            t.report.end = End::Complete;
+            Ok::<_, ()>(t.report)
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        s.shortcuts.take(),
+        [
+            Shortcut::Dictation,
+            Shortcut::PlayPause,
+            Shortcut::Snip,
+            Shortcut::ClipboardHistory
+        ]
+    );
+    assert!(result.passed());
+    assert!(!io.software && io.frames.is_empty());
+    assert_eq!(result.expected_attempts(), io.writes.len() + 3);
+    let text = result.to_string();
+    assert!(text.contains("sent=4/4") && text.contains("delivery=MATCH | visual check required"));
+    assert!(!text.contains("window") && !text.contains("Crown"));
+}
+
+#[test]
+fn shortcut_overlaps_stale_focus_and_held_keys_do_not_leak() {
+    let mut t = Trial::new(Kind::Shortcuts);
+    let s = Sink::default();
+    for mask in [4, 0, 8, 12, 4, 0, 64] {
+        send(&mut t, &s, keys(mask));
+    }
+    t.sample(None, Some(2), [0; 2], &s).unwrap();
+    send(&mut t, &s, keys(0));
+    for mask in [4, 0] {
+        t.sample(Some(&keys(mask)), None, [0; 2], &s).unwrap();
+    }
+    assert!(s.shortcuts.borrow().is_empty());
+    click(&mut t, &s, 2);
+    send(&mut t, &s, keys(8));
+    s.guide.set(1);
+    t.sample(None, Some(1), [0; 2], &s).unwrap();
+    assert!(send(&mut t, &s, keys(0)).rearm);
+    s.guide.set(2);
+    t.sample(None, None, [0; 2], &s).unwrap();
+    assert!(t.sample(None, Some(1), [0; 2], &s).unwrap().rearm);
+    s.guide.set(3);
+    assert!(!t.sample(None, Some(1), [0; 2], &s).unwrap().rearm);
+    assert_eq!(s.shortcuts.take(), [Shortcut::Snip]);
+}
+
+#[test]
+fn a_refused_shortcut_can_only_be_issued_from_a_fresh_press() {
+    let mut t = Trial::new(Kind::Shortcuts);
+    let s = Sink::default();
+    send(&mut t, &s, keys(0));
+    s.delivery.set(Outcome::Cancelled);
+    click(&mut t, &s, 3);
+    s.delivery.set(Outcome::Sent);
+    for _ in 0..2 {
+        send(&mut t, &s, keys(0));
+    }
+    assert_eq!(s.shortcuts.take(), [Shortcut::ClipboardHistory]);
+    assert_eq!(t.report.clicks, [0; 7]);
+    click(&mut t, &s, 3);
+    assert!(t.report.view.rearm);
+    t.report.end = End::Enter;
+    assert!(!t.report.passed());
+}
+
+#[test]
+fn partial_shortcuts_end_capture_without_retry_and_restore_keyboard() {
+    for (failure, end) in [
+        (Outcome::Failed, End::Blocked),
+        (Outcome::ReleaseFailed, End::ReleaseFailed),
+    ] {
+        let mut io = Device::default();
+        let s = Sink::default();
+        let report = run(
+            &mut io,
+            || false,
+            || {
+                let mut t = Trial::new(Kind::Shortcuts);
+                s.delivery.set(failure);
+                send(&mut t, &s, keys(0));
+                send(&mut t, &s, keys(4));
+                t.report.end = t.sample(Some(&keys(0)), Some(1), [0; 2], &s).unwrap_err();
+                assert_eq!(t.report.end, end);
+                click(&mut t, &s, 2);
+                click(&mut t, &s, 4);
+                Ok::<_, ()>(t.report)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!report.passed() && !io.software);
+        assert_eq!(s.shortcuts.take(), [Shortcut::Snip]);
+        assert!(report.to_string().contains("Input failure=Snip"));
+        assert_eq!(
+            report.to_string().contains("WARNING"),
+            failure == Outcome::ReleaseFailed
+        );
+    }
+}
+
+#[test]
+fn existing_diagnostics_never_send_shortcuts_and_remaps_are_not_guessed() {
+    for kind in [Kind::Keys, Kind::Apps, Kind::Shortcuts] {
+        let mut t = Trial::new(kind);
+        let s = Sink::default();
+        if kind == Kind::Shortcuts {
+            t.config.actions.normal.swap(2, 4);
+        }
+        send(&mut t, &s, keys(0));
+        for key in [2, 4] {
+            click(&mut t, &s, key);
+        }
+        if kind != Kind::Shortcuts {
+            for key in [3, 6] {
+                click(&mut t, &s, key);
+            }
+        }
+        assert!(s.shortcuts.take().is_empty());
+    }
 }

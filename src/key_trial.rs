@@ -1,9 +1,12 @@
 //! K100 1B7C diagnostics. Only the three-key trial may request registered
 //! app activation. Only the nine-item trial may send wheel events.
+//! System shortcuts require their own confirmation and guide.
+pub(crate) use crate::events::KeyTrial as Kind;
 use crate::{
     config::{Config, NormalAction},
     events::{Selected, selected},
     input::{Action, Foreground, Keyboard, Keys, Press},
+    shortcuts::{Outcome, Shortcut},
 };
 use std::fmt;
 
@@ -26,7 +29,8 @@ pub(crate) enum AppResult {
 
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct View {
-    pub apps_only: bool,
+    pub kind: Kind,
+    pub rearm: bool,
     pub listening: bool,
     pub ready: bool,
     pub seen: [bool; 7],
@@ -46,6 +50,7 @@ pub(crate) enum End {
     Malformed,
     Blocked,
     ExtraWheel,
+    ReleaseFailed,
     Controller,
 }
 
@@ -77,6 +82,7 @@ pub(crate) struct Scan {
 #[derive(Default)]
 pub struct Summary {
     pub(crate) scans: [Scan; 2],
+    failed_shortcut: Option<Shortcut>,
     pub(crate) crown_link: Option<crate::crown_link::Problem>,
     crown_preview: bool,
     view: View,
@@ -106,14 +112,43 @@ impl Summary {
     pub fn passed(&self) -> bool {
         !self.already_hardware
             && self.routes()
-            && self.confirmed() == 2
-            && (!self.view.apps_only || self.view.apps[2] == Some(AppResult::Dispatched))
+            && match self.view.kind {
+                Kind::Keys => self.confirmed() == 2,
+                Kind::Apps => {
+                    self.confirmed() == 2 && self.view.apps[2] == Some(AppResult::Dispatched)
+                }
+                Kind::Shortcuts => self.failed_shortcut.is_none() && !self.view.rearm,
+            }
     }
 }
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.view.apps_only {
+        if self.view.kind == Kind::Shortcuts {
+            let sent = [2, 3, 4, 6].map(|i| self.view.seen[i]);
+            writeln!(
+                f,
+                "Shortcut batches G3/G4/G5/Center={sent:?} | sent={}/4 | end={:?}",
+                sent.iter().filter(|&&s| s).count(),
+                self.end
+            )?;
+            if let Some(action) = self.failed_shortcut {
+                writeln!(f, "Input failure={action:?} | no retry")?;
+            }
+            if self.end == End::ReleaseFailed {
+                writeln!(
+                    f,
+                    "WARNING: key release incomplete. Check Win, Shift and the action key before typing."
+                )?;
+            }
+            return write!(
+                f,
+                "Guide click pending={} | delivery={} | visual check required",
+                self.view.rearm,
+                if self.passed() { "MATCH" } else { "CHECK" }
+            );
+        }
+        if self.view.kind == Kind::Apps {
             let [chat, terminal] = self.scans;
             writeln!(
                 f,
@@ -198,6 +233,8 @@ impl fmt::Display for Summary {
 }
 
 pub(crate) trait Target {
+    fn shortcut(&self, action: Shortcut) -> Outcome;
+    fn guide_clicks(&self) -> u64;
     fn activate(&self, app: NormalAction) -> AppResult;
     // Ok(false) means the pointer or foreground was not eligible.
     fn wheel(&self, delta: i32) -> Result<bool, ()>;
@@ -210,11 +247,12 @@ pub(crate) struct Trial {
     focus: Foreground,
     previous: Option<u8>,
     pending: Option<(usize, Press)>,
+    wait_after: u64,
     pub report: Summary,
 }
 
 impl Trial {
-    pub fn new(apps_only: bool) -> Self {
+    pub fn new(kind: Kind) -> Self {
         let mut keyboard = Keyboard::default();
         let generation = keyboard.connect();
         Self {
@@ -224,9 +262,10 @@ impl Trial {
             focus: Foreground::Unknown,
             previous: None,
             pending: None,
+            wait_after: 0,
             report: Summary {
                 view: View {
-                    apps_only,
+                    kind,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -234,12 +273,16 @@ impl Trial {
         }
     }
 
+    pub fn kind(&self) -> Kind {
+        self.report.view.kind
+    }
+
     pub fn settle(&mut self, index: usize, outcome: AppResult) {
         let view = &mut self.report.view;
         let Some(&key) = [0, 1, 5].get(index) else {
             return;
         };
-        if view.apps_only
+        if view.kind == Kind::Apps
             && view.apps[index] == Some(AppResult::Opening)
             && matches!(
                 (index, outcome),
@@ -256,10 +299,10 @@ impl Trial {
     // A guide click is a clean down/up in the same foreground generation.
     // Release before activating an app, so holding G1/G2/G6 cannot repeat and
     // a focus loss, missed release or overlapping press cancels the request.
-    fn keys(&mut self, mask: u8, focus: Foreground, target: &impl Target) {
+    fn keys(&mut self, mask: u8, focus: Foreground, target: &impl Target) -> Result<(), End> {
         let old = self.previous.replace(mask);
         if old == Some(mask) {
-            return;
+            return Ok(());
         }
         let keys = Keys {
             g: std::array::from_fn(|i| mask & (1 << i) != 0),
@@ -271,6 +314,7 @@ impl Trial {
         if mask != 0 {
             self.pending = None;
             if old == Some(0)
+                && !self.report.view.rearm
                 && !self.report.view.apps.contains(&Some(AppResult::Opening))
                 && mask.count_ones() == 1
                 && focus != Foreground::Unknown
@@ -278,22 +322,27 @@ impl Trial {
             {
                 self.pending = Some((mask.trailing_zeros() as usize, press));
             }
-            return;
+            return Ok(());
         }
         self.report.view.ready = true;
         let Some((i, press)) = self.pending.take() else {
-            return;
+            return Ok(());
         };
-        if focus == Foreground::Unknown || self.report.view.apps_only && !matches!(i, 0 | 1 | 5) {
-            return;
+        if focus == Foreground::Unknown
+            || self.report.view.kind == Kind::Apps && !matches!(i, 0 | 1 | 5)
+        {
+            return Ok(());
         }
         let action = self.keyboard.resolve(press, focus, &self.config);
         let report = &mut self.report;
         // Match exact default slots. None from a stale resolve must never
         // count as an unassigned key. The caller clears pending on epoch change.
         use NormalAction::{Chatgpt, ClipboardHistory, Crown, Dictation, Snip, Terminal};
+        if report.view.kind == Kind::Shortcuts {
+            return self.dispatch_shortcut(i, action, target);
+        }
         match (i, action) {
-            (5, Some(Action::Normal(Crown))) if !report.view.apps_only => {
+            (5, Some(Action::Normal(Crown))) if report.view.kind == Kind::Keys => {
                 report.crown_preview = true
             }
             (0, Some(Action::Normal(Chatgpt)))
@@ -303,7 +352,7 @@ impl Trial {
                 if report.view.apps[slot].is_none() {
                     let result = target.activate(self.config.actions.normal[i]);
                     if result == AppResult::Cancelled {
-                        return;
+                        return Ok(());
                     }
                     report.view.apps[slot] = Some(result);
                 }
@@ -313,10 +362,48 @@ impl Trial {
             | (4, Some(Action::Normal(Dictation)))
             | (5, Option::None)
             | (6, Some(Action::PlayPause)) => {}
-            _ => return,
+            _ => return Ok(()),
         }
         report.clicks[i] += 1;
         report.view.seen[i] = !report.view.apps.contains(&Some(AppResult::Opening));
+        Ok(())
+    }
+
+    fn dispatch_shortcut(
+        &mut self,
+        i: usize,
+        action: Option<Action>,
+        target: &impl Target,
+    ) -> Result<(), End> {
+        let report = &mut self.report;
+        let shortcut = match (i, action) {
+            (2, Some(Action::Normal(NormalAction::Snip))) => Shortcut::Snip,
+            (3, Some(Action::Normal(NormalAction::ClipboardHistory))) => Shortcut::ClipboardHistory,
+            (4, Some(Action::Normal(NormalAction::Dictation))) => Shortcut::Dictation,
+            (6, Some(Action::PlayPause)) => Shortcut::PlayPause,
+            _ => return Ok(()),
+        };
+        if report.view.seen[i] || report.view.rearm || report.failed_shortcut.is_some() {
+            return Ok(());
+        }
+        match target.shortcut(shortcut) {
+            Outcome::Sent => {
+                self.wait_after = target.guide_clicks();
+                report.view.rearm = true;
+                report.view.seen[i] = true;
+                report.clicks[i] += 1;
+                Ok(())
+            }
+            Outcome::Cancelled => Ok(()),
+            failure => {
+                report.failed_shortcut = Some(shortcut);
+                Err(if failure == Outcome::ReleaseFailed {
+                    End::ReleaseFailed
+                } else {
+                    End::Blocked
+                })
+            }
+        }
     }
 
     fn dial(&mut self, delta: i16, target: &impl Target) -> Result<(), End> {
@@ -369,20 +456,31 @@ impl Trial {
         }
         if let Some(packet) = packet {
             match selected(packet).ok_or(End::Malformed)? {
-                Selected::Bitmap { left, .. } => self.keys(left, focus, target),
-                Selected::Dial(delta) if epoch.is_some() && !self.report.view.apps_only => {
+                Selected::Bitmap { left, .. } => self.keys(left, focus, target)?,
+                Selected::Dial(delta) if epoch.is_some() && self.kind() == Kind::Keys => {
                     self.dial(delta, target)?
                 }
                 _ => {}
             }
         }
         let view = &mut self.report.view;
+        // Never reuse an earlier click or replay a key held while a panel
+        // was open. Require a return click even after the final action.
+        if view.rearm {
+            let clicks = target.guide_clicks();
+            if clicks != self.wait_after {
+                self.wait_after = clicks;
+                if !view.away && self.previous == Some(0) {
+                    view.rearm = false;
+                }
+            }
+        }
         view.done = !view.away
             && self.previous == Some(0)
-            && if view.apps_only {
-                view.seen[0] && view.seen[1] && view.seen[5]
-            } else {
-                view.seen == [true; 7] && view.scroll == [true; 2]
+            && match view.kind {
+                Kind::Apps => view.seen[0] && view.seen[1] && view.seen[5],
+                Kind::Keys => view.seen == [true; 7] && view.scroll == [true; 2],
+                Kind::Shortcuts => !view.rearm && [2, 3, 4, 6].iter().all(|&i| view.seen[i]),
             };
         Ok(*view)
     }

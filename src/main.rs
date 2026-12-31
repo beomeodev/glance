@@ -4,6 +4,7 @@ use glance::{
     bolt::Trial as BoltTest,
     config::Config,
     devices,
+    events::KeyTrial,
     input::{Action, Foreground, Keyboard, Keys, Mouse, MouseButtons, volume},
     lights::{Charge, Dashboard, Focus, Key, Language, Locks, Reading, Source},
     mocks::{Clock, Recorder},
@@ -86,10 +87,15 @@ fn main() -> ExitCode {
             _ => usage(),
         },
         (Some("keys-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
-            keys_test(false)
+            keys_test(KeyTrial::Keys)
         }
         (Some("apps-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
-            keys_test(true)
+            keys_test(KeyTrial::Apps)
+        }
+        (Some("shortcuts-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            keys_test(KeyTrial::Shortcuts)
         }
         (Some("event-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             event_test()
@@ -115,7 +121,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -133,7 +139,7 @@ use windows_only as light_test;
 #[cfg(not(windows))]
 use windows_only as event_test;
 #[cfg(not(windows))]
-fn keys_test(_: bool) -> ExitCode {
+fn keys_test(_: KeyTrial) -> ExitCode {
     windows_only()
 }
 #[cfg(not(windows))]
@@ -719,27 +725,29 @@ fn ime_test() -> ExitCode {
 }
 
 #[cfg(windows)]
-fn keys_test(apps_only: bool) -> ExitCode {
-    let mode = if apps_only {
-        "apps | G1/G2/G6 only"
-    } else {
-        "keys | existing windows + guide scroll"
+fn keys_test(kind: KeyTrial) -> ExitCode {
+    let mode = match kind {
+        KeyTrial::Apps => "apps | G1/G2/G6 only",
+        KeyTrial::Keys => "keys | existing windows + guide scroll",
+        KeyTrial::Shortcuts => "shortcuts | G3/G4/G5 + left dial press | real Windows input",
     };
     println!(
         "P5 {mode} | K100 1B7C | up to {}s",
         glance::key_trial::SECONDS
     );
-    let code = dashboard_result(glance::windows::key_trial(apps_only), |s| {
+    let code = dashboard_result(glance::windows::key_trial(kind), |s| {
         (s.expected_attempts(), s.already_hardware, s.passed())
     });
-    if apps_only {
-        println!(
+    match kind {
+        KeyTrial::Apps => println!(
             "Check ChatGPT, Terminal, Crown, typing and original profile. No simulated keys or terminal input."
-        );
-    } else {
-        println!(
+        ),
+        KeyTrial::Keys => println!(
             "Check the original profile and typing. No app launch, shortcut, media or terminal input."
-        );
+        ),
+        KeyTrial::Shortcuts => println!(
+            "Close Windows panels and stop voice typing. Check playback, released keys, typing and original profile."
+        ),
     }
     code
 }

@@ -1,11 +1,12 @@
 //! Dispatch only while our native guide is still active. No global hook,
-//! no window titles or input strings, and no shell or system shortcuts.
+//! no window titles, no shell commands. Shortcuts require separate consent.
 use super::{conflict, events, key_apps, key_guide::Guide};
 use crate::{
     config::NormalAction,
     events::REPORT_LEN,
-    key_trial::{AppResult, End, SECONDS, Summary, Target, Trial, WHEEL_TAG},
+    key_trial::{AppResult, End, Kind, SECONDS, Summary, Target, Trial, WHEEL_TAG},
     properties::Clearance,
+    shortcuts::{self, Outcome, Shortcut},
 };
 use std::{
     cell::Cell,
@@ -20,6 +21,7 @@ use windows_sys::Win32::{
 
 struct Guard<'a> {
     guide: &'a Guide,
+    kind: Kind,
     apps: Option<&'a key_apps::Apps>,
     epoch: u64,
     arrived: Instant,
@@ -43,16 +45,13 @@ impl Guard<'_> {
         }
         self.permits()
     }
-    fn pointer(&self) -> bool {
+    fn focused(&self) -> bool {
         let hwnd = self.guide.hwnd();
-        let mut pt = POINT::default();
-        let mut area = RECT::default();
         let mut gui = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        // SAFETY: only query our client area and the foreground thread.
-        // No coordinates are retained. Exclude capture, menus and modifiers.
+        // SAFETY: reject a foreground switch, menu, modal loop or capture.
         unsafe {
             GetGUIThreadInfo(0, &mut gui) != 0
                 && gui.hwndActive == hwnd
@@ -61,40 +60,61 @@ impl Guard<'_> {
                 && gui.flags
                     & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)
                     == 0
-                && [
-                    VK_CONTROL,
-                    VK_SHIFT,
-                    VK_MENU,
-                    VK_LWIN,
-                    VK_RWIN,
-                    VK_ESCAPE,
-                    VK_LBUTTON,
-                    VK_RBUTTON,
-                    VK_MBUTTON,
-                    VK_XBUTTON1,
-                    VK_XBUTTON2,
-                ]
-                .into_iter()
-                .all(|key| GetAsyncKeyState(key.into()) >= 0)
+                && GetForegroundWindow() == hwnd
+        }
+    }
+    fn pointer(&self) -> bool {
+        let hwnd = self.guide.hwnd();
+        let mut pt = POINT::default();
+        let mut area = RECT::default();
+        // SAFETY: check the guide client area. Do not retain coordinates.
+        unsafe {
+            [
+                VK_CONTROL,
+                VK_SHIFT,
+                VK_MENU,
+                VK_LWIN,
+                VK_RWIN,
+                VK_ESCAPE,
+                VK_LBUTTON,
+                VK_RBUTTON,
+                VK_MBUTTON,
+                VK_XBUTTON1,
+                VK_XBUTTON2,
+            ]
+            .into_iter()
+            .all(|key| GetAsyncKeyState(key.into()) >= 0)
                 && GetCursorPos(&mut pt) != 0
                 && WindowFromPoint(pt) == hwnd
                 && ScreenToClient(hwnd, &mut pt) != 0
                 && GetClientRect(hwnd, &mut area) != 0
                 && PtInRect(&area, pt) != 0
-                && GetForegroundWindow() == hwnd
+                && self.focused()
         }
     }
 }
 impl Target for Guard<'_> {
+    fn guide_clicks(&self) -> u64 {
+        self.guide.clicks()
+    }
+    fn shortcut(&self, action: Shortcut) -> Outcome {
+        if self.kind != Kind::Shortcuts || !self.check() {
+            return Outcome::Cancelled;
+        }
+        shortcuts::send(action, || {
+            self.permits() && self.focused() && (self.current)()
+        })
+    }
+
     fn activate(&self, app: NormalAction) -> AppResult {
-        if !self.check() {
+        if self.kind == Kind::Shortcuts || !self.check() {
             return AppResult::Cancelled;
         }
         key_apps::activate(app, self.apps, || self.permits())
     }
 
     fn wheel(&self, delta: i32) -> Result<bool, ()> {
-        if !matches!(delta, -120 | 120) {
+        if self.kind != Kind::Keys || !matches!(delta, -120 | 120) {
             return Err(());
         }
         if !self.pointer() || !self.check() || !self.pointer() || !(self.current)() {
@@ -153,6 +173,7 @@ pub(super) fn capture(
                 trial.settle(index, outcome);
             }
             let guard = Guard {
+                kind: trial.kind(),
                 apps,
                 guide,
                 epoch: guide.epoch(),

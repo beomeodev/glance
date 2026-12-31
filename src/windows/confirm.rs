@@ -551,3 +551,26 @@ pub(super) fn confirm_apps() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_shortcuts() -> bool {
+    // SAFETY: default-No prompt before acquiring any HID handles.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("K100 1B7C에서 실제 Windows 단축키를 한 번씩 보냅니다.\r\n\
+                iCUE를 닫고 기존 입력과 복구 파일을 확인하세요. G키에 위험한 매크로가\r\n\
+                있거나 화면이 공유 중이면 시작하지 마세요.\r\n\r\n\
+                G3 영역 캡처와 G4 클립보드 기록은 선택 없이 Esc로 닫으세요.\r\n\
+                기록 내용이 화면에 보일 수 있습니다.\r\n\
+                G5 음성 입력은 마이크와 온라인 음성 인식을 사용할 수 있습니다.\r\n\
+                말하거나 설정을 켜지 말고 패널을 닫으세요. 입력란 안내만 뜰 수도 있습니다.\r\n\
+                왼쪽 다이얼 가운데는 미디어 재생 또는 일시정지입니다. 음량을 확인하세요.\r\n\r\n\
+                조작할 때마다 패널을 닫고 Glance 창 안을 클릭하세요.\r\n\
+                원하지 않는 항목은 누르지 말고 안내창에서 Enter로 끝내세요.\r\n\
+                최대 55초입니다. 안내창의 닫기 버튼으로 중단할 수 있습니다.\r\n\r\n\
+                지금 단축키와 미디어 키를 시험할까요?"),
+            w!("Glance · Windows 단축키와 미디어 키 확인"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

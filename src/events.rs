@@ -2,11 +2,20 @@
 //! No input dispatch, raw reports, text, timestamps or OS identifiers.
 use std::fmt;
 
+/// Select exactly one set of effects for a confirmed K100 guide.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub enum KeyTrial {
+    #[default]
+    Keys,
+    Apps,
+    Shortcuts,
+}
+
 pub const LEFT_MS: u64 = 13_000;
 pub const WINDOW_MS: u64 = 18_000;
 pub const REPORT_LEN: usize = 65;
 
-/// Common decoder for the two 1B7C diagnostics. Discard all unselected
+/// Common decoder for 1B7C input diagnostics. Discard all unselected
 /// bits immediately, including standard keyboard and text input.
 pub(crate) enum Selected {
     Bitmap { left: u8, volume: u8 },

@@ -52,6 +52,9 @@ pub mod reachability;
 pub mod rgb;
 pub mod session;
 #[cfg(any(windows, test))]
+#[cfg_attr(windows, allow(unsafe_code))]
+mod shortcuts;
+#[cfg(any(windows, test))]
 pub mod status_trial;
 #[cfg(any(windows, test))]
 mod volume_feedback;

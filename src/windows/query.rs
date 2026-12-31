@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     bragi::REPORT_LEN,
+    events::KeyTrial,
     ime_trial, light_trial, mode,
     probe::{self, BUDGET_MS, Transport},
     properties::{Clearance, candidate},
@@ -432,19 +433,19 @@ pub fn live_trial() -> Result<crate::live_trial::Summary, ProbeError> {
     })
 }
 
-pub fn key_trial(apps_only: bool) -> Result<crate::key_trial::Summary, ProbeError> {
-    let approved = if apps_only {
-        confirm::confirm_apps()
-    } else {
-        confirm::confirm_keys()
+pub fn key_trial(kind: KeyTrial) -> Result<crate::key_trial::Summary, ProbeError> {
+    let approved = match kind {
+        KeyTrial::Keys => confirm::confirm_keys(),
+        KeyTrial::Apps => confirm::confirm_apps(),
+        KeyTrial::Shortcuts => confirm::confirm_shortcuts(),
     };
     if !approved {
         return Err(ProbeError::Cancelled);
     }
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     preflight()?;
-    let apps = apps_only.then(super::key_apps::Apps::prepare);
-    let guide = super::key_guide::Guide::open(apps_only).map_err(ProbeError::Guide)?;
+    let apps = (kind == KeyTrial::Apps).then(super::key_apps::Apps::prepare);
+    let guide = super::key_guide::Guide::open(kind).map_err(ProbeError::Guide)?;
     // Windows may decline the initial foreground request. Let the user
     // click the guide before acquiring either of the two HID handles.
     let until = Instant::now() + Duration::from_secs(15);
@@ -453,17 +454,17 @@ pub fn key_trial(apps_only: bool) -> Result<crate::key_trial::Summary, ProbeErro
             return Err(ProbeError::Cancelled);
         }
         guide.show(crate::key_trial::View {
-            apps_only,
+            kind,
             away: true,
             ..Default::default()
         });
         std::thread::sleep(Duration::from_millis(50));
     }
     guide.show(crate::key_trial::View {
-        apps_only,
+        kind,
         ..Default::default()
     });
-    let mut trial = crate::key_trial::Trial::new(apps_only);
+    let mut trial = crate::key_trial::Trial::new(kind);
     confirmed_trial(|io, view| {
         let input = open_input(&view.inputs[0])?;
         crate::key_trial::run(

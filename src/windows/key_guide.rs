@@ -1,6 +1,6 @@
 //! One native, childless guide. The caller owns the trial clock and HID
 //! stream. A deliberate app switch suspends input without closing the guide.
-use crate::key_trial::{AppResult, View, WHEEL_TAG};
+use crate::key_trial::{AppResult, Kind, View, WHEEL_TAG};
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
@@ -29,20 +29,35 @@ const HEIGHT: i32 = 416;
 const APPS_HEIGHT: i32 = 366;
 // App slots are dense, but the "seen" bitmap always uses the physical key.
 const APP_KEYS: [usize; 3] = [0, 1, 5];
+const SHORTCUT_KEYS: [usize; 4] = [2, 3, 4, 6];
 
-fn height(apps_only: bool) -> i32 {
-    if apps_only { APPS_HEIGHT } else { HEIGHT }
+fn height(kind: Kind) -> i32 {
+    match kind {
+        Kind::Apps => APPS_HEIGHT,
+        Kind::Keys | Kind::Shortcuts => HEIGHT,
+    }
 }
 
 #[derive(Default, Copy, Clone)]
 struct Signals {
+    kind: Kind,
     stopped: bool,
     finished: bool,
     epoch: u64,
     wheel: [u32; 2],
+    rearm_visible: bool,
+    left_down: bool,
+    clicks: u64,
 }
 
 impl Signals {
+    // Arm only after presenting the notice. A focus repaint between down
+    // and up is harmless, but a new notice needs a fresh complete click.
+    fn painted(&mut self, rearm: bool) {
+        self.rearm_visible = self.kind == Kind::Shortcuts && rearm;
+        self.left_down &= self.rearm_visible;
+    }
+
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, extra: isize) -> Option<LRESULT> {
         match msg {
             WM_CLOSE | WM_WTSSESSION_CHANGE => self.stopped = true,
@@ -58,9 +73,28 @@ impl Signals {
                 if msg == WM_KILLFOCUS || wp as u16 == WA_INACTIVE as u16 =>
             {
                 self.epoch = self.epoch.wrapping_add(1);
+                self.left_down = false;
                 return None;
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN if wp == VK_ESCAPE as usize => self.stopped = true,
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                self.left_down = false;
+                return None;
+            }
+            WM_LBUTTONDOWN if self.rearm_visible => {
+                self.left_down = !self.stopped && !self.finished;
+            }
+            WM_LBUTTONUP if self.rearm_visible => {
+                if self.left_down && !self.stopped && !self.finished {
+                    self.clicks = self.clicks.wrapping_add(1);
+                }
+                self.left_down = false;
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if wp == VK_ESCAPE as usize => {
+                // Esc dismisses transient Windows panels in the shortcut trial.
+                if self.kind != Kind::Shortcuts {
+                    self.stopped = true;
+                }
+            }
             // Both Enter keys have the same VK. Ignore a held confirmation key.
             WM_KEYDOWN if wp == VK_RETURN as usize && lp & (1 << 30) == 0 => self.finished = true,
             WM_MOUSEWHEEL => {
@@ -112,8 +146,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            if dc.is_null() || !paint(dc, VIEW.get()) {
+            let view = VIEW.get();
+            if dc.is_null() || !paint(dc, view) {
                 stop();
+            } else {
+                let mut signals = SIGNALS.get();
+                signals.painted(view.rearm);
+                SIGNALS.set(signals);
             }
             EndPaint(hwnd, &ps);
         }
@@ -139,7 +178,7 @@ pub(super) struct Guide {
 }
 
 impl Guide {
-    pub(super) fn open(apps_only: bool) -> Result<Self, u32> {
+    pub(super) fn open(kind: Kind) -> Result<Self, u32> {
         // SAFETY: the class name, title and procedure have static lifetime.
         // The creating thread owns dispatch, WTS registration and teardown.
         unsafe {
@@ -158,9 +197,12 @@ impl Guide {
                 hwnd: null_mut(),
                 registered: false,
             };
-            SIGNALS.set(Signals::default());
+            SIGNALS.set(Signals {
+                kind,
+                ..Signals::default()
+            });
             VIEW.set(View {
-                apps_only,
+                kind,
                 ..View::default()
             });
             let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
@@ -168,10 +210,9 @@ impl Guide {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            // Stay visible after an app switch. Never
-            // reclaim the foreground on the user's behalf after startup.
+            // Stay visible after an app switch. Do not reclaim foreground.
             let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-            let mut bounds = rect(0, 0, WIDTH, height(apps_only));
+            let mut bounds = rect(0, 0, WIDTH, height(kind));
             if GetMonitorInfoW(monitor, &mut info) == 0
                 || AdjustWindowRectEx(&mut bounds, style, 0, WS_EX_TOPMOST) == 0
             {
@@ -179,17 +220,24 @@ impl Guide {
             }
             let area = info.rcWork;
             let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            // Keep the lower area clear for the voice typing controls.
+            let center = (area.bottom - area.top - h) / 2;
+            let offset = if kind == Kind::Shortcuts {
+                center.clamp(0, 32)
+            } else {
+                center
+            };
             guide.hwnd = CreateWindowExW(
                 WS_EX_TOPMOST,
                 guide.class.lpszClassName,
-                if apps_only {
-                    w!("Glance  ·  K100 G1·G2·G6 앱 실행과 전환")
-                } else {
-                    w!("Glance  ·  K100 G키와 왼쪽 다이얼")
+                match kind {
+                    Kind::Apps => w!("Glance  ·  K100 G1·G2·G6 앱 실행과 전환"),
+                    Kind::Keys => w!("Glance  ·  K100 G키와 왼쪽 다이얼"),
+                    Kind::Shortcuts => w!("Glance  ·  K100 Windows 단축키와 미디어 키"),
                 },
                 style,
                 area.left + (area.right - area.left - w) / 2,
-                area.top + (area.bottom - area.top - h) / 2,
+                area.top + offset,
                 w,
                 h,
                 null_mut(),
@@ -252,6 +300,9 @@ impl Guide {
     pub(super) fn wheel(&self) -> [u32; 2] {
         SIGNALS.get().wheel
     }
+    pub(super) fn clicks(&self) -> u64 {
+        SIGNALS.get().clicks
+    }
     pub(super) fn epoch(&self) -> u64 {
         SIGNALS.get().epoch
     }
@@ -297,7 +348,12 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 }
 
 fn prompts(v: View) -> (&'static str, &'static str) {
-    if v.apps_only && v.away {
+    if v.kind == Kind::Shortcuts && v.rearm {
+        (
+            "패널을 닫은 뒤 Glance 안내창 안을 클릭하세요",
+            "창이 뜨지 않았어도 클릭하세요. 음성 입력 중이면 마이크부터 끄세요.",
+        )
+    } else if v.kind != Kind::Keys && v.away {
         (
             "Glance 안내창 안을 클릭해 주세요",
             "이 창에 돌아올 때까지 다른 앱에서 키를 누르지 마세요.",
@@ -306,6 +362,11 @@ fn prompts(v: View) -> (&'static str, &'static str) {
         (
             "이 안내창 안을 클릭해 주세요",
             "다른 창에서는 시험을 멈춥니다. 돌아오면 남은 항목부터 계속하세요.",
+        )
+    } else if v.kind == Kind::Shortcuts && v.done {
+        (
+            "네 가지 키 입력 전송을 마쳤어요",
+            "원래 조명과 입력이 돌아오는지 확인하세요.",
         )
     } else if v.done {
         (
@@ -322,12 +383,17 @@ fn prompts(v: View) -> (&'static str, &'static str) {
             "Shift만 한 번 눌렀다 놓으세요",
             "마우스 포인터는 이 창 안에 두세요. 준비가 끝나면 남은 항목을 확인하세요.",
         )
-    } else if v.apps_only && v.apps.contains(&Some(AppResult::Opening)) {
+    } else if v.kind == Kind::Shortcuts {
+        (
+            "원하는 순서로 한 번씩 눌렀다 놓으세요",
+            "매번 패널을 닫고 이 창을 클릭하세요. 마지막 입력 뒤에도 클릭해야 끝나요.",
+        )
+    } else if v.kind == Kind::Apps && v.apps.contains(&Some(AppResult::Opening)) {
         (
             "앱이 열릴 때까지 잠시 기다리세요",
             "앱이 바뀌면 Glance 안내창 안을 클릭한 뒤 계속하세요.",
         )
-    } else if v.apps_only {
+    } else if v.kind == Kind::Apps {
         let title = match APP_KEYS.map(|key| v.seen[key]) {
             [false, false, false] => "G1, G2, G6을 한 번씩 눌렀다 놓으세요",
             [false, ..] => "이제 G1을 한 번 눌렀다 놓으세요",
@@ -348,17 +414,20 @@ fn prompts(v: View) -> (&'static str, &'static str) {
 }
 
 fn progress(v: View) -> (usize, usize) {
-    if v.apps_only {
-        let count = APP_KEYS.into_iter().filter(|&key| v.seen[key]).count();
-        return (count, APP_KEYS.len());
-    }
-    let count = v
-        .seen
-        .into_iter()
-        .chain(v.scroll)
-        .filter(|&seen| seen)
-        .count();
-    (count, v.seen.len() + v.scroll.len())
+    let keys = match v.kind {
+        Kind::Apps => &APP_KEYS[..],
+        Kind::Shortcuts => &SHORTCUT_KEYS[..],
+        Kind::Keys => {
+            let count = v
+                .seen
+                .into_iter()
+                .chain(v.scroll)
+                .filter(|&seen| seen)
+                .count();
+            return (count, v.seen.len() + v.scroll.len());
+        }
+    };
+    (keys.iter().filter(|&&key| v.seen[key]).count(), keys.len())
 }
 
 fn app_label(status: Option<AppResult>) -> &'static str {
@@ -446,18 +515,29 @@ fn draw_view(
 ) -> bool {
     let (title, hint) = prompts(v);
     let (count, total) = progress(v);
-    let height = height(v.apps_only);
+    let height = height(v.kind);
+    let unit = if v.kind == Kind::Shortcuts {
+        "전송"
+    } else {
+        "입력"
+    };
     let mut ok = fill(rect(0, 0, WIDTH, height), WHITE)
-        && fill(rect(0, 0, WIDTH, 54), if v.away { GOLD } else { INK })
+        && fill(
+            rect(0, 0, WIDTH, 54),
+            if v.away || v.rearm { GOLD } else { INK },
+        )
         && text(rect(22, 0, 550, 54), title, WHITE, DT_LEFT)
         && text(
             rect(550, 0, 668, 54),
-            &format!("입력  {count} / {total}"),
+            &format!("{unit}  {count} / {total}"),
             WHITE,
             DT_RIGHT,
         )
         && text(rect(22, 54, 668, 98), hint, INK, DT_LEFT);
-    if v.apps_only {
+    if v.kind == Kind::Shortcuts {
+        return ok && draw_shortcuts(v, fill, text);
+    }
+    if v.kind == Kind::Apps {
         ok &= text(
             rect(22, 98, 668, 130),
             "G1은 ChatGPT 전환 또는 실행, G2는 터미널 창이 없거나 여러 개면 새 창",
@@ -483,20 +563,24 @@ fn draw_view(
         "영역 캡처",
         "클립보드 기록",
         "음성 입력",
-        if v.apps_only { "Crown PWA" } else { "Crown" },
+        if v.kind == Kind::Apps {
+            "Crown PWA"
+        } else {
+            "Crown"
+        },
     ];
 
-    let (indices, top, h, gap, right) = if v.apps_only {
+    let (indices, top, h, gap, right) = if v.kind == Kind::Apps {
         (&APP_KEYS[..], 138, 52, 8, 668)
     } else {
         (&[0, 1, 2, 3, 4, 5][..], 134, 35, 4, 366)
     };
-    let status_left = if v.apps_only { 500 } else { 270 };
+    let status_left = if v.kind == Kind::Apps { 500 } else { 270 };
     for (row, &key) in indices.iter().enumerate() {
         let y = top + row as i32 * (h + gap);
-        let app_row = v.apps_only || key < 2;
+        let app_row = v.kind == Kind::Apps || key < 2;
         let app = if app_row { v.apps[row] } else { None };
-        let received = v.seen[key] || (v.apps_only && app.is_some());
+        let received = v.seen[key] || (v.kind == Kind::Apps && app.is_some());
         let (bg, fg, status) = if !received {
             (GRAY, MUTED, "대기")
         } else if app_row {
@@ -524,7 +608,7 @@ fn draw_view(
             );
     }
 
-    if !v.apps_only {
+    if v.kind == Kind::Keys {
         // The rail tracks the first received direction and recenters when
         // both tagged wheel messages have arrived, in either order.
         let offset = match v.scroll {
@@ -563,9 +647,9 @@ fn draw_view(
             )
             && text(rect(400, 327, 654, 357), status, fg, DT_LEFT);
     }
-    let footer = if v.apps_only && v.apps[2] == Some(AppResult::Dispatched) {
+    let footer = if v.kind == Kind::Apps && v.apps[2] == Some(AppResult::Dispatched) {
         "Crown 창이 열렸는지 직접 확인하세요."
-    } else if v.apps_only {
+    } else if v.kind == Kind::Apps {
         "전환 가능한 창이 하나일 때만 이동합니다."
     } else {
         "G3~G6과 가운데 클릭은 미리보기만 합니다."
@@ -583,6 +667,82 @@ fn draw_view(
         )
 }
 
+fn draw_shortcuts(
+    v: View,
+    fill: impl Fn(RECT, u32) -> bool,
+    text: impl Fn(RECT, &str, u32, u32) -> bool,
+) -> bool {
+    let rows = [
+        (
+            "G3",
+            "영역 캡처  ·  Win+Shift+S",
+            "영역을 선택하지 말고 Esc로 닫으세요.",
+        ),
+        (
+            "G4",
+            "클립보드 기록  ·  Win+V",
+            "항목을 선택하지 말고 Esc로 닫으세요.",
+        ),
+        (
+            "G5",
+            "음성 입력  ·  Win+H",
+            "마이크를 끄고 음성 창이나 입력란 경고를 닫으세요.",
+        ),
+        (
+            "다이얼",
+            "왼쪽 다이얼 가운데  ·  재생/일시정지",
+            "돌리지 말고 가운데를 한 번만 누르세요.",
+        ),
+    ];
+    for (row, (key, title, hint)) in rows.into_iter().enumerate() {
+        let y = 98 + row as i32 * 58;
+        let (bg, fg, status) = if v.seen[SHORTCUT_KEYS[row]] {
+            (MINT, GREEN, "전송함")
+        } else {
+            (GRAY, MUTED, "대기")
+        };
+        let ok = fill(rect(22, y, 668, y + 54), bg)
+            && text(rect(22, y, 112, y + 54), key, fg, DT_CENTER)
+            && text(rect(116, y + 1, 576, y + 27), title, INK, DT_LEFT)
+            && text(rect(116, y + 27, 576, y + 53), hint, MUTED, DT_LEFT)
+            && text(rect(580, y, 668, y + 54), status, fg, DT_CENTER);
+        if !ok {
+            return false;
+        }
+    }
+    let (bg, color, note) = if v.rearm {
+        if SHORTCUT_KEYS.into_iter().all(|key| v.seen[key]) {
+            (
+                CREAM,
+                GOLD,
+                "마지막 단계  ·  이 창을 클릭하면 시험이 끝납니다",
+            )
+        } else {
+            (CREAM, GOLD, "이 창을 클릭하면 다음 입력을 받을 수 있어요")
+        }
+    } else {
+        (
+            GRAY,
+            MUTED,
+            "전송 여부만 표시합니다. 실제 반응은 직접 확인하세요.",
+        )
+    };
+    let footer = if v.away || v.rearm {
+        "오른쪽 위 × 중단"
+    } else {
+        "이 창에서 Enter 종료  ·  오른쪽 위 × 중단"
+    };
+    fill(rect(22, 332, 668, 374), bg)
+        && text(rect(22, 332, 668, 374), note, color, DT_CENTER)
+        && text(
+            rect(22, 374, 294, HEIGHT),
+            "Esc로 캡처·클립보드 닫기",
+            MUTED,
+            DT_LEFT,
+        )
+        && text(rect(294, 374, 668, HEIGHT), footer, INK, DT_RIGHT)
+}
+
 unsafe fn paint(dc: HDC, v: View) -> bool {
     // SAFETY: compose a complete frame before presenting it. Release both
     // temporary GDI objects on every path and never delete a selected bitmap.
@@ -591,7 +751,7 @@ unsafe fn paint(dc: HDC, v: View) -> bool {
         if buffer.is_null() {
             return false;
         }
-        let height = height(v.apps_only);
+        let height = height(v.kind);
         let bitmap = CreateCompatibleBitmap(dc, WIDTH, height);
         if bitmap.is_null() {
             DeleteDC(buffer);
@@ -623,7 +783,7 @@ mod tests {
                 && r.right <= WIDTH
                 && 0 <= r.top
                 && r.top < r.bottom
-                && r.bottom <= height(v.apps_only)
+                && r.bottom <= height(v.kind)
         };
         assert!(draw_view(
             v,
@@ -648,9 +808,114 @@ mod tests {
     }
 
     #[test]
+    fn shortcuts_show_each_sent_key_and_require_a_final_click() {
+        let mut v = View {
+            kind: Kind::Shortcuts,
+            seen: [true, true, false, false, false, true, false],
+            scroll: [true; 2],
+            ..View::default()
+        };
+        assert_eq!(progress(v), (0, 4));
+        assert!(prompts(v).0.contains("준비"));
+        v.listening = true;
+        assert!(prompts(v).0.contains("Shift"));
+        v.ready = true;
+        let start = labels(v).join("\n");
+        for shown in [
+            "G3",
+            "Win+Shift+S",
+            "G4",
+            "Win+V",
+            "G5",
+            "Win+H",
+            "마이크를 끄고",
+            "돌리지 말고",
+            "Enter 종료",
+        ] {
+            assert!(start.contains(shown));
+        }
+        for hidden in ["G1", "G2", "G6", "스크롤", "미리보기", "Esc 중단"] {
+            assert!(!start.contains(hidden));
+        }
+        for (n, key) in [6, 4, 2, 3].into_iter().enumerate() {
+            v.seen[key] = true;
+            v.rearm = true;
+            assert_eq!(progress(v), (n + 1, 4));
+            for away in [false, true] {
+                v.away = away;
+                let notice = labels(v).join("\n");
+                assert_eq!(notice.matches("전송함").count(), n + 1);
+                assert!(notice.contains("클릭"));
+                assert!(!notice.contains("Enter"));
+                assert_eq!(notice.contains("마지막 단계"), n == 3);
+            }
+            v.away = false;
+            v.rearm = false;
+        }
+        v.done = true;
+        assert!(labels(v).join("\n").contains("전송  4 / 4"));
+    }
+
+    #[test]
+    fn shortcuts_click_requires_a_full_client_click_on_the_painted_notice() {
+        let mut s = Signals {
+            kind: Kind::Shortcuts,
+            ..Signals::default()
+        };
+        s.message(WM_LBUTTONDOWN, 0, 0, 0);
+        s.painted(true);
+        s.message(WM_LBUTTONUP, 0, 0, 0);
+        for msg in [WM_KILLFOCUS, WM_CANCELMODE, WM_CAPTURECHANGED] {
+            s.message(WM_LBUTTONDOWN, 0, 0, 0);
+            s.message(msg, 0, 0, 0);
+            s.message(WM_LBUTTONUP, 0, 0, 0);
+        }
+        s.message(WM_LBUTTONDOWN, 0, 0, 0);
+        s.painted(false);
+        s.painted(true);
+        s.message(WM_LBUTTONUP, 0, 0, 0);
+        assert_eq!(s.clicks, 0);
+        s.message(WM_LBUTTONDOWN, 0, 0, 0);
+        s.painted(true);
+        s.message(WM_LBUTTONUP, 0, 0, 0);
+        s.message(WM_LBUTTONUP, 0, 0, 0);
+        assert_eq!(s.clicks, 1);
+        s.clicks = u64::MAX;
+        s.message(WM_LBUTTONDOWN, 0, 0, 0);
+        s.message(WM_LBUTTONUP, 0, 0, 0);
+        assert_eq!(s.clicks, 0);
+    }
+
+    #[test]
+    fn esc_can_dismiss_shortcut_panels_but_close_and_enter_are_still_terminal() {
+        for kind in [Kind::Keys, Kind::Apps, Kind::Shortcuts] {
+            let mut s = Signals {
+                kind,
+                ..Signals::default()
+            };
+            for msg in [WM_KEYDOWN, WM_SYSKEYDOWN] {
+                s.message(msg, VK_ESCAPE as usize, 0, 0);
+                assert_eq!(s.stopped, kind != Kind::Shortcuts);
+            }
+            s.painted(true);
+            s.message(WM_LBUTTONDOWN, 0, 0, 0);
+            s.message(WM_LBUTTONUP, 0, 0, 0);
+            assert_eq!(s.clicks, u64::from(kind == Kind::Shortcuts));
+            s.message(WM_NCLBUTTONDOWN, HTCLOSE as usize, 0, 0);
+            assert!(s.stopped);
+        }
+        let mut s = Signals {
+            kind: Kind::Shortcuts,
+            ..Signals::default()
+        };
+        s.message(WM_KEYDOWN, VK_RETURN as usize, 0, 0);
+        assert!(s.finished);
+    }
+
+    #[test]
     fn app_guide_counts_and_draws_only_the_three_app_keys() {
         let mut v = View {
-            apps_only: true,
+            kind: Kind::Apps,
             listening: true,
             ready: true,
             seen: [true; 7],
@@ -689,7 +954,7 @@ mod tests {
             assert!(!compact.contains(other));
         }
         assert!(compact.contains("터미널 창이 없거나 여러 개면 새 창"));
-        v.apps_only = false;
+        v.kind = Kind::Keys;
         let full = labels(v).join("\n");
         assert!(!full.contains("실행 요청"));
         for label in [
@@ -707,7 +972,7 @@ mod tests {
     #[test]
     fn app_launch_and_verification_outcomes_are_distinct() {
         let mut v = View {
-            apps_only: true,
+            kind: Kind::Apps,
             listening: true,
             ready: true,
             apps: [Some(AppResult::Opening), None, None],
@@ -729,7 +994,7 @@ mod tests {
     #[test]
     fn app_guide_waits_for_input_and_click_back_before_prompting_any_remaining_key() {
         let mut v = View {
-            apps_only: true,
+            kind: Kind::Apps,
             // Neither G3..G5 nor any dial input counts towards the three apps.
             seen: [false, false, true, true, true, false, true],
             scroll: [true; 2],
