@@ -321,3 +321,10 @@ cargo run --release --locked -- enumerate
 - `c8304f0`에 [두 로컬 탭의 A → B → A 시험](P5-PANE.md)을 추가했다. 사용자가 직접 클릭할 때만 UIA 포커스를 대조한다. 기존 의존성을 사용하며 HID 보고서, 키 주입, 셸 실행 경로가 없다.
 - macOS에서 Rust 372건, fmt·Clippy, Release 모의 실행, 탭 명령행 4건, Node 데모·로컬 페이지 2종, PowerShell 실행기 29건·기준선 12건을 통과했다. Windows MSVC 대상 check·Clippy, x64 GNU LLVM Release 및 테스트 교차 링크를 확인했다. Windows 전용 코드의 실기 동작은 미확인이다.
 - 다음은 공용 실행기에서 한 창의 로컬 탭 두 개를 왕복하고 결과를 대조한다. 성공해도 탭과 SSH·TTY·tmux 연결을 검증하기 전에는 복사를 활성화하지 않는다. 기존 단일 창 전환, 장치 복구·상주 통합과 성능 목표는 남아 있다.
+
+### 2026-12-31 · P5 탭 선택 상태 대조
+
+- `05bd6c8`에 [bd7c99e 실기 결과](P5-PANE.md)를 기록했다. 사용자가 같은 창에서 두 탭을 왕복했다. 3/3 조회와 재시도·HID 송신·접근성 오류 0건을 확인했다. 세 표본 모두 같은 Pane으로 관측되어 종료 코드는 3이었다.
+- `278eb34`는 같은 안내창에서 탭 항목의 선택 여부와 컨테이너가 제공하는 선택을 대조한다. 포커스 그룹은 진단용으로 유지한다. 선택 상태 충돌, 탭 위치만 같고 요소가 다른 경우, 목록 변경, 누락을 확인한다. 의존성 변경은 없다. 입력 내용, 창과 탭 제목, 클립보드와 셸을 읽지 않는다.
+- macOS에서 Rust 376건, fmt·Clippy, Release 모의 실행, 명령행 4건, Node 3종, PowerShell 실행기 29건·기준선 12건과 격리된 ZLE·tmux 검사를 통과했다. Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 및 새 UIA 호출의 ABI를 확인했다.
+- 다음은 Windows Terminal 한 창에서 두 로컬 탭을 A → B → A로 선택해 `Tabs`와 `Selection`을 확인한다. 실제 탭 구분과 WSL·SSH 대상 식별은 미검증이다. 이 결과만으로 원격 복사를 켜지 않는다.
