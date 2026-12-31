@@ -1,8 +1,8 @@
 {
-  "build": "127e743",
-  "archive": "Glance-P3Speed-win-x64-127e743.zip",
-  "sha256": "92dbded9ec1d6432f085cd657fcbaa09b8f61a5a2395eabd0e8e8164514bde41",
-  "exe": "922e4bd968d082f79a51436fa2ef5f64705765b114f69dd3d52260f965ce3760",
+  "build": "2aa4e95",
+  "archive": "Glance-P5Keys-win-x64-2aa4e95.zip",
+  "sha256": "24f9772fa26e3695ff12f49be8101bc3986f072451365d976eb495c49a4b6c1e",
+  "exe": "316999953e1cd720507aa0ad1b1e0d741f9de94c7b40dd6cb120b21a243f8e05",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "focus-test"
+  "test": "keys-test"
 }
