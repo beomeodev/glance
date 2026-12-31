@@ -1,0 +1,6 @@
+Session mutex duplicate check passed (same process)
+Tray | G1 frame ACKs=2 pauses=1 resumes=1 | mode checks=0 end=Exit
+Hardware returns verified=2 | result=MATCH
+Glance HID write attempts=26
+Check G1 and the original profile after pause and exit.
+ExitCode=0

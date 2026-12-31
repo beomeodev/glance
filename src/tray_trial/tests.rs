@@ -91,6 +91,35 @@ impl Guide for Fake {
 }
 
 #[test]
+fn tray_11b1b5b_matches_both_hardware_returns_without_intermediate_reads() {
+    // Only the order and totals were observed. The event times are synthetic.
+    let g = Fake::new(&[
+        (3_000, Event::Pause),
+        (6_000, Event::Resume),
+        (9_000, Event::Exit),
+    ]);
+    let (report, devices) = g.simulate();
+    assert!(report.passed());
+    assert_eq!(devices.len(), 2);
+    assert_eq!(report.checks, 0);
+    let mut lines = include_str!("../../tests/fixtures/tray-11b1b5b.txt").lines();
+    // The mutex check is a Windows-only observation, not part of the replay.
+    assert_eq!(
+        lines.next(),
+        Some("Session mutex duplicate check passed (same process)")
+    );
+    assert_eq!(
+        lines.by_ref().take(2).collect::<Vec<_>>().join("\n"),
+        report.to_string()
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", report.expected_attempts())
+    );
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
 fn one_frame_per_acquisition_and_no_device_until_explicit_resume() {
     let g = Fake::new(&[
         (1000, Event::Pause),
