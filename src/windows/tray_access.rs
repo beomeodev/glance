@@ -170,7 +170,16 @@ mod native {
     struct Walker {
         base: IUnknown_Vtbl,
         parent: unsafe extern "system" fn(Ptr, Ptr, *mut Ptr) -> HRESULT,
+        first_child: unsafe extern "system" fn(Ptr, Ptr, *mut Ptr) -> HRESULT,
+        _last_child: usize,
+        next_sibling: unsafe extern "system" fn(Ptr, Ptr, *mut Ptr) -> HRESULT,
     }
+
+    const _: () = {
+        let slot = size_of::<usize>();
+        assert!(std::mem::offset_of!(Walker, first_child) == 4 * slot);
+        assert!(std::mem::offset_of!(Walker, next_sibling) == 6 * slot);
+    };
 
     #[repr(C)]
     struct Element {

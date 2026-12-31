@@ -11,7 +11,81 @@ use std::{
     sync::mpsc::{TryRecvError, sync_channel},
     time::Instant,
 };
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_NOT_READY};
+use windows_sys::Win32::{
+    Foundation::{ERROR_CANCELLED, ERROR_NOT_READY, HWND, LPARAM},
+    UI::WindowsAndMessaging::{
+        EnumChildWindows, GetForegroundWindow, GetWindowThreadProcessId, IsChild,
+    },
+};
+
+fn owned(hwnd: HWND, pid: u32) -> bool {
+    let mut actual = 0;
+    // SAFETY: borrowed HWND and writable process ID. Stale handles fail.
+    !hwnd.is_null()
+        && pid != 0
+        && unsafe { GetWindowThreadProcessId(hwnd, &mut actual) } != 0
+        && actual == pid
+}
+
+pub(super) fn child_valid(root: HWND, pid: u32, child: HWND) -> bool {
+    // SAFETY: only observe descendants of the live foreground window.
+    child != root
+        && owned(root, pid)
+        && owned(child, pid)
+        && unsafe { GetForegroundWindow() == root && IsChild(root, child) != 0 }
+}
+
+/// Never enumerate the desktop. The verified input child gets the first
+/// attempt. A full buffer is a refusal, never a truncated list of candidates.
+pub(super) fn children(root: HWND, pid: u32, focus: HWND) -> Result<Vec<HWND>, &'static str> {
+    struct Query {
+        root: HWND,
+        pid: u32,
+        list: Vec<HWND>,
+        overflow: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
+        // SAFETY: synchronous callback with the live Query from below.
+        let q = unsafe { &mut *(param as *mut Query) };
+        if child_valid(q.root, q.pid, hwnd) && !q.list.contains(&hwnd) {
+            if q.list.len() >= 8 {
+                q.overflow = true;
+                return 0;
+            }
+            q.list.push(hwnd);
+        }
+        1
+    }
+    // SAFETY: reject NULL explicitly. NULL would enumerate all top-level windows.
+    if !owned(root, pid) || unsafe { GetForegroundWindow() } != root {
+        return Err("Foreground");
+    }
+    let mut q = Query {
+        root,
+        pid,
+        list: Vec::with_capacity(8),
+        overflow: false,
+    };
+    if focus != root {
+        if !child_valid(root, pid, focus) {
+            return Err("FocusChild");
+        }
+        q.list.push(focus);
+    }
+    // SAFETY: q does not move during this synchronous enumeration. The API
+    // does not give a meaningful return value, so recheck the snapshot.
+    unsafe { EnumChildWindows(root, Some(visit), (&raw mut q) as LPARAM) };
+    if q.overflow {
+        return Err("ChildLimit");
+    }
+    if !owned(root, pid)
+        || unsafe { GetForegroundWindow() } != root
+        || q.list.iter().any(|&child| !child_valid(root, pid, child))
+    {
+        return Err("ChildChanged");
+    }
+    Ok(q.list)
+}
 
 pub fn run_pane_test() -> Result<Report, u32> {
     if !confirm::confirm_pane() {
@@ -19,7 +93,7 @@ pub fn run_pane_test() -> Result<Report, u32> {
     }
     let mut observer = ForegroundObserver::start()?;
     let mut guide = Guide::open()?;
-    let (send, jobs) = sync_channel::<(usize, u32)>(1);
+    let (send, jobs) = sync_channel::<(usize, u32, usize)>(1);
     let (return_sample, samples) = sync_channel(1);
     // UIA calls can block on another process. Keep the guide responsive,
     // never move an apartment-bound interface, and allow at most one job.
@@ -28,11 +102,14 @@ pub fn run_pane_test() -> Result<Report, u32> {
             let Some(mut probe) = PaneProbe::new() else {
                 return;
             };
-            while let Ok((root, pid)) = jobs.recv() {
-                let sample = Sample {
-                    focus: probe.sample(root as _, pid),
-                    tabs: probe.tabs(root as _, pid),
+            while let Ok((root, pid, child)) = jobs.recv() {
+                let focus = probe.sample(root as _, pid);
+                let (tabs, scan) = if focus.is_ok() {
+                    probe.tabs(root as _, pid, child as _)
+                } else {
+                    (Err("NoFocus"), Default::default())
                 };
+                let sample = Sample { focus, tabs, scan };
                 if return_sample.send(sample).is_err() {
                     break;
                 }

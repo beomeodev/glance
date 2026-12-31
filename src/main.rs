@@ -157,7 +157,7 @@ use windows_only as pane_test;
 #[cfg(windows)]
 fn pane_test() -> ExitCode {
     println!(
-        "P5 pane | Windows Terminal | tab selection A-B-A in one window | mouse only | up to 90s"
+        "P5 pane | Windows Terminal | tab discovery A-B-A in one window | mouse only | up to 90s"
     );
     let report = glance::windows::run_pane_test();
     if !check_attempts(glance::windows::report_write_attempts(), 0) {

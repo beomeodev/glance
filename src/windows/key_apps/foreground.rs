@@ -169,14 +169,19 @@ mod observer {
         }
 
         /// Internal probe arguments only. Never log or persist them.
-        pub(in crate::windows) fn terminal_target(&mut self) -> Option<(usize, u32, u64)> {
+        pub(in crate::windows) fn terminal_target(&mut self) -> Option<crate::pane_trial::Target> {
             let Foreground::Terminal(generation, None) = self.observe(null_mut(), 0, true) else {
                 return None;
             };
             let (stamp, Role::Terminal) = self.history.last? else {
                 return None;
             };
-            Some((stamp.root, stamp.process, generation))
+            Some(crate::pane_trial::Target {
+                root: stamp.root,
+                pid: stamp.process,
+                generation,
+                focus: stamp.focus,
+            })
         }
 
         pub(in crate::windows) fn observe(

@@ -4,7 +4,9 @@ use super::{
     Apartment, Client, Com, Element, GUID, HRESULT, HWND, IUnknown_Vtbl, Ptr, S_OK, VARIANT,
     Walker, automation,
 };
-use crate::pane_trial::{Tabs, selection};
+use crate::pane_trial::{Scan, Tabs, selection};
+mod scan;
+use scan::{Binding, Candidate, Node};
 use std::rc::Rc;
 use windows_sys::Win32::{
     System::Variant::VT_I4,
@@ -96,6 +98,8 @@ pub(in crate::windows) struct PaneProbe {
     groups: Vec<Com<Element>>,
     baseline: Vec<Rc<Com<Element>>>,
     tab_groups: Vec<Rc<Com<Element>>>,
+    strip: Option<Binding>,
+    selections: Vec<Node>,
     walker: Com<Walker>,
     client: Com<Client>,
     // All interface references must be released before CoUninitialize.
@@ -112,6 +116,8 @@ impl PaneProbe {
             groups: Vec::with_capacity(3),
             baseline: Vec::new(),
             tab_groups: Vec::new(),
+            strip: None,
+            selections: Vec::new(),
             walker,
             client,
             _apartment: apartment,
@@ -149,6 +155,10 @@ impl PaneProbe {
         if root.is_null() || pid == 0 || self.bound.is_some_and(|b| b != (root, pid)) {
             return Err("Window");
         }
+        self.element(root, pid)
+    }
+
+    fn element(&self, root: HWND, pid: u32) -> Result<Com<Element>, &'static str> {
         let client = &self.client;
         // SAFETY: ElementFromHandle returns an owned IUIAutomationElement.
         let window = unsafe {
@@ -214,8 +224,13 @@ impl PaneProbe {
         Ok((kind, group as u8))
     }
 
-    /// Only two numeric predicates are used, both under the verified HWND.
-    fn find(&self, root: &Com<Element>, kind: i32) -> Result<Com<Elements>, &'static str> {
+    /// Numeric control types only. Never search the desktop.
+    fn find(
+        &self,
+        root: &Com<Element>,
+        scope: i32,
+        kind: i32,
+    ) -> Result<Com<Elements>, &'static str> {
         let mut value = VARIANT::default();
         let client = &self.client;
         // SAFETY: VT_I4 selects lVal. The VARIANT owns no resources.
@@ -228,30 +243,16 @@ impl PaneProbe {
                 (client.table().condition)(client.0.cast(), UIA_ControlTypePropertyId, value, out)
             })
             .ok_or("TabCondition")?;
-            Com::get(|out| {
-                (root.table().find_all)(
-                    root.0.cast(),
-                    TreeScope_Descendants,
-                    condition.0.cast(),
-                    out,
-                )
-            })
-            .ok_or("TabFind")
+            Com::get(|out| (root.table().find_all)(root.0.cast(), scope, condition.0.cast(), out))
+                .ok_or("TabFind")
         }
     }
 
     fn container_selection(
         &self,
-        root: &Com<Element>,
+        tab: &Com<Element>,
         pid: u32,
     ) -> Result<Option<Com<Element>>, &'static str> {
-        let containers = self.find(root, UIA_TabControlTypeId)?;
-        match containers.length()? {
-            0 => return Ok(None),
-            1 => {}
-            _ => return Err("TabContainers"),
-        }
-        let tab = containers.at(0, pid, UIA_TabControlTypeId)?;
         // SAFETY: request IUIAutomationSelectionPattern and its owned
         // IUIAutomationElementArray. A missing pattern yields no evidence.
         let selected = unsafe {
@@ -270,67 +271,114 @@ impl PaneProbe {
         }
     }
 
-    pub(in crate::windows) fn tabs(&mut self, root: HWND, pid: u32) -> Result<Tabs, &'static str> {
-        let window = self.window(root, pid)?;
-        let array = self.find(&window, UIA_TabItemControlTypeId)?;
-        let count = match array.length()? {
-            0 => return Err("NoTabs"),
-            n @ 1..=32 => n,
-            _ => return Err("TooManyTabs"),
+    pub(in crate::windows) fn tabs(
+        &mut self,
+        root: HWND,
+        pid: u32,
+        focus: HWND,
+    ) -> (Result<Tabs, &'static str>, Scan) {
+        let mut scan = Scan::default();
+        let result = self
+            .discover(root, pid, focus, &mut scan)
+            .and_then(|candidate| self.evaluate(candidate, &mut scan));
+        if let Err(reason) = result
+            && (reason == "ContainerChanged" || scan.selection == Err("Unavailable"))
+        {
+            scan.selection = Err(reason);
+        }
+        (result, scan)
+    }
+
+    fn evaluate(&mut self, candidate: Candidate, scan: &mut Scan) -> Result<Tabs, &'static str> {
+        let Candidate {
+            binding,
+            selected,
+            items,
+        } = candidate;
+        if let Some(old) = &self.strip {
+            if !self.same_binding(old, &binding)? {
+                return Err("ContainerChanged");
+            }
+        } else if binding.tab.is_some() || !items.is_empty() {
+            self.strip = Some(binding);
+        }
+        let container = match selected {
+            Err(reason) => {
+                scan.selection = Err(reason);
+                return Err(reason);
+            }
+            Ok(Some(item)) => {
+                if item.selected() == Some(false) {
+                    scan.selection = Err("SelectionConflict");
+                    return Err("SelectionConflict");
+                }
+                let group = self.group(&self.selections, &item)?;
+                scan.selection = Ok(group);
+                if group as usize > self.selections.len() {
+                    self.selections.push(Rc::clone(&item));
+                }
+                Some(item)
+            }
+            Ok(None) => {
+                scan.selection = Err(if scan.containers == 0 {
+                    "NoContainer"
+                } else {
+                    "NoPattern"
+                });
+                None
+            }
         };
-        let container = self.container_selection(&window, pid)?;
-        let mut items: Vec<Rc<Com<Element>>> = Vec::with_capacity(count as usize);
-        let mut stable = self.baseline.is_empty() || self.baseline.len() == count as usize;
-        let mut flags = Vec::with_capacity(count as usize);
-        let mut matches = container
-            .as_ref()
-            .map(|_| Vec::with_capacity(count as usize));
-        for i in 0..count {
-            let item = array.at(i, pid, UIA_TabItemControlTypeId)?;
+        if items.is_empty() {
+            return Err("NoTabs");
+        }
+        let count = items.len();
+        let mut stable = self.baseline.is_empty() || self.baseline.len() == count;
+        let mut flags = Vec::with_capacity(count);
+        let mut matches = container.as_ref().map(|_| Vec::with_capacity(count));
+        for (i, item) in items.iter().enumerate() {
             // Establish distinctness once. Later samples must match this
             // exact ordered list, requiring just one comparison per item.
             if self.baseline.is_empty() {
-                for prev in &items {
-                    if self.same(prev, &item)? {
+                for prev in &items[..i] {
+                    if self.same(prev, item)? {
                         return Err("DuplicateTab");
                     }
                 }
-            } else if let Some(old) = self.baseline.get(i as usize) {
-                stable &= self.same(old, &item)?;
+            } else if let Some(old) = self.baseline.get(i) {
+                stable &= self.same(old, item)?;
             }
             flags.push(item.selected());
             if let (Some(current), Some(matched)) = (&container, &mut matches) {
-                matched.push(self.same(current, &item)?);
+                matched.push(self.same(current, item)?);
             }
-            items.push(Rc::new(item));
         }
         let (index, source) = selection(&flags, matches.as_deref())?;
         let current = items.get(index).ok_or("TabIndex")?;
-        let mut group = None;
-        for (i, old) in self.tab_groups.iter().enumerate() {
-            if self.same(current, old)? {
-                group = Some(i + 1);
-                break;
-            }
+        let group = self.group(&self.tab_groups, current)?;
+        if group as usize > self.tab_groups.len() {
+            self.tab_groups.push(Rc::clone(current));
         }
-        let group = match group {
-            Some(id) => id,
-            None if self.tab_groups.len() < 3 => {
-                self.tab_groups.push(Rc::clone(current));
-                self.tab_groups.len()
-            }
-            None => return Err("TabGroups"),
-        };
         if self.baseline.is_empty() {
             self.baseline = items;
         }
-        self.bound = Some((root, pid));
         Ok(Tabs {
             count: count as u8,
             selected: index as u8 + 1,
-            group: group as u8,
+            group,
             source,
             stable,
         })
+    }
+
+    fn group(&self, groups: &[Node], current: &Node) -> Result<u8, &'static str> {
+        for (i, old) in groups.iter().enumerate() {
+            if self.same(current, old)? {
+                return Ok(i as u8 + 1);
+            }
+        }
+        if groups.len() >= 3 {
+            return Err("TabGroups");
+        }
+        Ok(groups.len() as u8 + 1)
     }
 }

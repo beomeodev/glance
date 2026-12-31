@@ -61,14 +61,52 @@ pub(crate) fn selection(
     Ok((index, source))
 }
 
+/// Bounded, numeric observations only. Container evidence is useful even
+/// if this host cannot enumerate individual TabItems or prove their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Scan {
+    pub path: &'static str,
+    pub children: u8,
+    pub raw: u16,
+    pub panes: u16,
+    pub lists: u16,
+    pub list_items: u16,
+    pub containers: u16,
+    pub items: u16,
+    pub selection: Result<u8, &'static str>,
+}
+
+impl Default for Scan {
+    fn default() -> Self {
+        Self {
+            path: "None",
+            children: 0,
+            raw: 0,
+            panes: 0,
+            lists: 0,
+            list_items: 0,
+            containers: 0,
+            items: 0,
+            selection: Err("Unavailable"),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Sample {
     pub focus: Result<(i32, u8), &'static str>,
     pub tabs: Result<Tabs, &'static str>,
+    pub scan: Scan,
 }
 
-/// Opaque window, process and focus generation. Do not log any of these.
-type Target = (usize, u32, u64);
+/// Window identity and keyboard focus are ephemeral. Never include them in a report.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub root: usize,
+    pub pid: u32,
+    pub generation: u64,
+    pub focus: usize,
+}
 
 #[derive(Default)]
 pub(crate) struct Trial {
@@ -82,23 +120,28 @@ impl Trial {
         self.pending.is_some()
     }
 
-    pub(crate) fn begin(&mut self, target: Option<Target>, now: u64) -> Option<(usize, u32)> {
+    pub(crate) fn begin(
+        &mut self,
+        target: Option<Target>,
+        now: u64,
+    ) -> Option<(usize, u32, usize)> {
         self.check_time(now);
         if self.busy() || self.report.end != End::Incomplete {
             return None;
         }
-        let Some(stamp @ (root, pid, _)) = target.filter(|&(root, pid, generation)| {
-            root != 0
-                && pid != 0
-                && generation != 0
-                && self.window.is_none_or(|first| first == (root, pid))
+        let Some(stamp) = target.filter(|t| {
+            t.root != 0
+                && t.pid != 0
+                && t.focus != 0
+                && t.generation != 0
+                && self.window.is_none_or(|first| first == (t.root, t.pid))
         }) else {
             self.report.retries += 1;
             return None;
         };
-        self.window = Some((root, pid));
+        self.window = Some((stamp.root, stamp.pid));
         self.pending = Some((stamp, now));
-        self.window
+        Some((stamp.root, stamp.pid, stamp.focus))
     }
 
     pub(crate) fn check_time(&mut self, now: u64) {
@@ -135,6 +178,7 @@ impl Trial {
 #[derive(Default)]
 pub struct Report {
     tabs: [Option<Result<Tabs, &'static str>>; 3],
+    scans: [Scan; 3],
     groups: [u8; 3],
     types: [i32; 3],
     errors: [Option<&'static str>; 3],
@@ -149,6 +193,7 @@ impl Report {
             return;
         }
         self.tabs[self.step] = Some(sample.tabs);
+        self.scans[self.step] = sample.scan;
         match sample.focus {
             Ok((kind, group @ 1..=3)) if kind > 0 => {
                 self.groups[self.step] = group;
@@ -173,19 +218,42 @@ impl Report {
             && self.errors == [None; 3]
     }
 
+    fn consistent_path(&self) -> bool {
+        let path = self.scans[0].path;
+        self.end == End::Complete
+            && self.errors == [None; 3]
+            && path != "None"
+            && self.scans.iter().all(|scan| scan.path == path)
+    }
+
+    fn container_round_trip(&self) -> bool {
+        self.consistent_path()
+            && self
+                .tabs
+                .iter()
+                .all(|t| matches!(t, Some(Ok(_) | Err("NoTabs"))))
+            && self.scans.map(|scan| scan.selection) == [Ok(1), Ok(2), Ok(1)]
+    }
+
     pub fn matched(&self) -> bool {
         let [Some(Ok(a)), Some(Ok(b)), Some(Ok(back))] = self.tabs else {
             return false;
         };
-        self.end == End::Complete
-            && self.errors == [None; 3]
+        self.consistent_path()
+            && match a.source {
+                "Item" => self
+                    .scans
+                    .iter()
+                    .all(|s| matches!(s.selection, Err("NoContainer" | "NoPattern"))),
+                "Both" | "Container" => self.container_round_trip(),
+                _ => false,
+            }
             && a == back
             && a.stable
             && b.stable
             && a.count >= 2
             && a.count == b.count
             && a.source == b.source
-            && matches!(a.source, "Both" | "Item" | "Container")
             && (1..=a.count).contains(&a.selected)
             && (1..=a.count).contains(&b.selected)
             && a.selected != b.selected
@@ -215,12 +283,37 @@ impl fmt::Display for Report {
             Some(Err(code)) => code,
             Some(Ok(value)) => value.source,
         });
-        write!(
+        writeln!(
             f,
             "Selection={sources:?} | focus errors={:?} | end={:?} | tab A-B-A={}",
             self.errors,
             self.end,
             if self.matched() { "MATCH" } else { "CHECK" }
+        )?;
+        for (i, scan) in self.scans.iter().take(self.step).enumerate() {
+            writeln!(
+                f,
+                "View {} | {} children={} raw={} panes={} lists={}/{} tabs={}/{} selection={:?}",
+                i + 1,
+                scan.path,
+                scan.children,
+                scan.raw,
+                scan.panes,
+                scan.lists,
+                scan.list_items,
+                scan.containers,
+                scan.items,
+                scan.selection
+            )?;
+        }
+        write!(
+            f,
+            "Container A-B-A={} | no shell binding",
+            if self.container_round_trip() {
+                "OBSERVED"
+            } else {
+                "UNCONFIRMED"
+            }
         )
     }
 }
@@ -255,6 +348,13 @@ mod tests {
 
     fn sample(group: u8) -> Sample {
         Sample {
+            scan: Scan {
+                path: "Root",
+                selection: Ok(group),
+                containers: 1,
+                items: 3,
+                ..Default::default()
+            },
             // Same pane in all three samples, as observed on Windows.
             focus: Ok((50033, 1)),
             tabs: Ok(Tabs {
@@ -267,26 +367,43 @@ mod tests {
         }
     }
 
-    const FIRST: Option<Target> = Some((1, 2, 3));
+    const BASE: Target = Target {
+        root: 1,
+        pid: 2,
+        generation: 3,
+        focus: 4,
+    };
+    const FIRST: Option<Target> = Some(BASE);
 
     #[test]
     fn retries_outside_the_window_and_ignores_double_submissions() {
         let mut t = Trial::default();
         assert!(!t.busy());
         assert_eq!(t.begin(None, 0), None);
-        assert_eq!(t.begin(FIRST, 1), Some((1, 2)));
+        assert_eq!(t.begin(FIRST, 1), Some((1, 2, 4)));
         assert!(t.busy());
         assert_eq!(t.begin(FIRST, 2), None);
         t.finish(FIRST, 3, sample(1));
         t.finish(FIRST, 4, sample(1));
         assert_eq!(t.report.step, 1);
-        for target in [(2, 2, 4), (1, 3, 4), (1, 2, 0)] {
+        for target in [
+            Target { root: 2, ..BASE },
+            Target { pid: 3, ..BASE },
+            Target {
+                generation: 0,
+                ..BASE
+            },
+            Target { focus: 0, ..BASE },
+        ] {
             assert_eq!(t.begin(Some(target), 5), None);
         }
-        assert_eq!(t.report.retries, 4);
+        assert_eq!(t.report.retries, 5);
         for (epoch, group) in [(4, 2), (5, 1)] {
-            let same = Some((1, 2, epoch));
-            assert_eq!(t.begin(same, epoch * 10), Some((1, 2)));
+            let same = Some(Target {
+                generation: epoch,
+                ..BASE
+            });
+            assert_eq!(t.begin(same, epoch * 10), Some((1, 2, 4)));
             t.finish(same, epoch * 10 + 1, sample(group));
         }
         assert!(t.report.matched());
@@ -297,7 +414,16 @@ mod tests {
     fn no_stale_or_late_measurements() {
         for (start, now, after, end) in [
             (0, 1, None, End::FocusChanged),
-            (0, 1, Some((1, 2, 4)), End::FocusChanged),
+            (
+                0,
+                1,
+                Some(Target {
+                    generation: 4,
+                    ..BASE
+                }),
+                End::FocusChanged,
+            ),
+            (0, 1, Some(Target { focus: 5, ..BASE }), End::FocusChanged),
             (2, 1, FIRST, End::ProbeTimeout),
             (0, 4000, FIRST, End::ProbeTimeout),
             (89999, 90000, FIRST, End::Deadline),
@@ -324,6 +450,7 @@ mod tests {
             [Sample {
                 focus: Ok((50033, 1)),
                 tabs: Err("NotMeasured"),
+                scan: Scan::default(),
             }; 3],
         );
         assert_eq!(report.end, End::Complete);
@@ -347,6 +474,7 @@ mod tests {
             [Sample {
                 focus: Ok((50033, 1)),
                 tabs: Err("NoTabs"),
+                scan: Scan::default(),
             }; 3],
         );
         assert_eq!(report.end, End::Complete);
@@ -355,9 +483,81 @@ mod tests {
         assert_eq!(lines.next(), Some("Glance HID write attempts=0"));
         assert_eq!(
             lines.by_ref().take(3).collect::<Vec<_>>().join("\n"),
-            report.to_string()
+            report
+                .to_string()
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         assert_eq!(lines.next_back(), Some("ExitCode=3"));
+    }
+
+    #[test]
+    fn a_single_container_can_reveal_a_round_trip_without_an_enumerable_list() {
+        let samples = [1, 2, 1].map(|g| Sample {
+            focus: Ok((50033, 1)),
+            scan: Scan {
+                path: "Focus",
+                children: 1,
+                containers: 1,
+                selection: Ok(g),
+                ..Default::default()
+            },
+            tabs: Err("NoTabs"),
+        });
+        let report = trial(samples);
+        assert!(report.container_round_trip());
+        assert!(!report.matched());
+        let text = report.to_string();
+        assert!(text.contains("Container A-B-A=OBSERVED"));
+        assert!(text.contains("tab A-B-A=CHECK"));
+        let mut conflict = samples;
+        conflict[1].tabs = Err("SelectionConflict");
+        assert!(!trial(conflict).container_round_trip());
+    }
+
+    #[test]
+    fn mixed_paths_or_conflicting_container_evidence_do_not_pass() {
+        for path in ["Root", "Child", "Focus", "Raw"] {
+            let mut samples = [1, 2, 1].map(sample);
+            for s in &mut samples {
+                s.scan.path = path;
+            }
+            assert!(trial(samples).matched());
+            let mut changed = samples;
+            changed[1].scan.path = if path == "Root" { "Child" } else { "Root" };
+            assert!(!trial(changed).matched());
+            for result in [Ok(1), Err("ContainerChanged"), Err("Unavailable")] {
+                let mut bad = samples;
+                bad[1].scan.selection = result;
+                assert!(!trial(bad).matched());
+            }
+        }
+    }
+
+    #[test]
+    fn raw_list_and_pane_counts_alone_are_never_interpreted_as_tabs() {
+        let mut r = Report::default();
+        for i in 0..3 {
+            r.record(Sample {
+                focus: Ok((50033, 1)),
+                tabs: Err("NoTabs"),
+                scan: Scan {
+                    path: "Raw",
+                    children: 2,
+                    raw: 16,
+                    panes: 4,
+                    lists: 1,
+                    list_items: 2 + i % 2,
+                    selection: Err("NoContainer"),
+                    ..Default::default()
+                },
+            });
+        }
+        assert!(!r.matched() && !r.container_round_trip());
+        let text = r.to_string();
+        assert!(text.contains("raw=16 panes=4 lists=1/2 tabs=0/0"));
     }
 
     #[test]
@@ -366,6 +566,9 @@ mod tests {
             let r = trial([1, 2, 1].map(|g| {
                 let mut s = sample(g);
                 s.tabs.as_mut().unwrap().source = source;
+                if source == "Item" {
+                    s.scan.selection = Err("NoPattern");
+                }
                 s
             }));
             assert!(!r.focus_matched());
