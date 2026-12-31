@@ -1,8 +1,8 @@
 {
-  "build": "825c3fb",
-  "archive": "Glance-P5Apps-win-x64-825c3fb.zip",
-  "sha256": "cf0a0f4680849bbf1dacf5a251d82d1648d61a46b2b0aba012b3d9b155dc2b0d",
-  "exe": "3a18119eb69a718557dee81f8013ce25843cfd486796b57b0624e21dd77cc0f4",
+  "build": "d6b176e",
+  "archive": "Glance-P5Shortcuts-win-x64-d6b176e.zip",
+  "sha256": "9cf008de53d61ea5d5ee49e038aebec9a3b6e0ad44e5b39e2463a2107972e276",
+  "exe": "a8ce744142e914ac1a732c5b54db5f77f8829da3af7bbcf3e31d29db96beafa7",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "apps-test"
+  "test": "shortcuts-test"
 }
