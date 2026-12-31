@@ -328,3 +328,10 @@ cargo run --release --locked -- enumerate
 - `278eb34`는 같은 안내창에서 탭 항목의 선택 여부와 컨테이너가 제공하는 선택을 대조한다. 포커스 그룹은 진단용으로 유지한다. 선택 상태 충돌, 탭 위치만 같고 요소가 다른 경우, 목록 변경, 누락을 확인한다. 의존성 변경은 없다. 입력 내용, 창과 탭 제목, 클립보드와 셸을 읽지 않는다.
 - macOS에서 Rust 376건, fmt·Clippy, Release 모의 실행, 명령행 4건, Node 3종, PowerShell 실행기 29건·기준선 12건과 격리된 ZLE·tmux 검사를 통과했다. Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크 및 새 UIA 호출의 ABI를 확인했다.
 - 다음은 Windows Terminal 한 창에서 두 로컬 탭을 A → B → A로 선택해 `Tabs`와 `Selection`을 확인한다. 실제 탭 구분과 WSL·SSH 대상 식별은 미검증이다. 이 결과만으로 원격 복사를 켜지 않는다.
+
+### 2026-12-31 · P5 탭 목록이 비어 있을 때의 탐색
+
+- `cf1da62`에 [b1c27ea 실기 결과](P5-PANE.md)를 기록했다. 전경 조회 3/3, 포커스 그룹 1/1/1, HID 송신 0회였다. 세 번 모두 창에서 탭 항목을 찾지 못하고 컨테이너 조회 전에 반환했다. 실제 탭 개수는 미확인이다.
+- `8d511d4`에서 컨테이너와 개별 항목을 독립적으로 확인하고 같은 프로세스의 자식 창과 제한된 원시 트리 탐색을 추가했다. 컨테이너 선택만 왕복한 경우를 전체 성공과 구분한다. 의존성 변경과 창 제목·본문 조회는 없다.
+- macOS에서 Rust 380건(탭 판정 12건 포함), fmt·Clippy, Release 모의 실행, 명령행 4건, Node 3종, PowerShell 실행기 29건·기준선 12건 및 격리된 ZLE·tmux 검사를 통과했다. Windows MSVC 대상 check·Clippy와 x64 GNU LLVM Release·테스트 교차 링크를 확인했다.
+- 다음은 Windows Terminal 한 창에서 두 로컬 탭을 왕복하고 `View`, `Container A-B-A`, `tab A-B-A`를 대조한다. 새 탐색 경로의 Windows 실기 동작은 미확인이다. WSL·SSH 세션 식별과 원격 복사, 상주 통합과 성능 검증도 남아 있다.
