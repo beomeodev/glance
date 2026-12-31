@@ -13,7 +13,7 @@
 | P2 · 1B7C 우선 검증 | Windows 열거기, 제한 시간 있는 K100 모드 왕복, 키 위치와 다이얼 입력 진단 | [시험 A~E](K100-REVIEW.md) 통과. 일반 입력·우측 롤러 유지. 장치 정지 및 복구 시험 성공 |
 | P3 · Windows 상태 | 실제 IME·잠금·유휴·자원 측정·SSH 상태, K100 합성 출력 | 실제 세벌식과 창 전환 대조. 미지원 상태를 명확히 표시. 정적 화면에서 동일 LED 프레임 재전송 0건 |
 | P4 · MX Master 3S | Logi Bolt 수신기와 마우스 식별, HID++ 기능 조회, 배터리, 3개 버튼, Core Audio, 복구 | [마우스 실기표](MX-REVIEW.md) 통과. 일반 횡스크롤 유지. 충전 판정은 독립적으로 지원 여부 기록 |
-| P5 · 입력과 셸 | 일반 G키·다이얼, 포그라운드 판정, co1~co5 연동 | 일반 동작 각 1회. 검증된 빈 셸에서 N개 복사. 다른 컨텍스트에서 원치 않는 입력 0건. G6 기본 무동작 |
+| P5 · 입력과 셸 | 일반 G키·다이얼, 포그라운드 판정, co1~co5 연동 | 일반 동작 각 1회. 검증된 빈 셸에서 N개 복사. 다른 컨텍스트에서 원치 않는 입력 0건. 일반 G6은 Crown PWA, 터미널 G6은 무동작 |
 | P6 · 운영 | 트레이, 최소 설정 GUI, 자동 시작, 일시 중지, 복귀·종료·로그 | 중복 실행과 장치 점유 차단. 설정창 20회, 분리·절전 각 10회 후 누수·잔류 입력 점검 |
 | P7 · 최종 검증 | Release 빌드, 기준선 비교, 지원표·복구 안내, 버전과 빌드 출처 | 아래 결과표 작성. 미달 항목과 부분 지원 공개. 자동으로 제조사 앱을 지우지 않음 |
 
@@ -41,7 +41,7 @@ P0~P7 중 완료된 단계는 P0·P1이다. 남은 여섯 단계는 작업량이
 
 1. P4에서 [Bluetooth 직결 후보 조사](P4-A.md) 후 사용자가 USB 수신기 연결을 확인했다. [Bolt 수신기 등록 조회](P4-BOLT.md)에서 B034 한 대를 확인했다. [연결과 배터리·버튼 설정 조회](P4-MX-LIVE.md)에서 응답과 세 버튼의 기존 임시 보고 설정을 확인했다. [버튼 신호 확인](P4-MX-BUTTONS.md)에서 세 버튼 모두 1/1을 확인했다. [짧은 클릭 시험](P4-MX-ACTIONS.md)에서 음량 값의 왕복과 사용자가 본 창 복귀를 확인했다. `995486b`에서 하단 음량 표시와 개선한 복귀 판정이 일치했다. `012d761`에서 [양방향 길게 누르기와 해제](P4-MX-REPEAT.md), 44 → 38 → 44 복귀를 확인했다. [기본 입력 시험](P4-MX-INPUT.md)에서 가로 휠만 Windows 메시지가 없었다. `a053e41`에서 [가로 휠의 HID++ 전용 모드와 안내창 좌우 이동](P4-MX-WHEEL.md)을 확인했다. `161a654`에서 [브라우저 좌우 1회씩과 표·휠 750ms 정지](P4-MX-SCROLL.md)를 확인했다. `186a503`에서 [95% 충전 신호 전환, 버튼·휠 설정 유지와 통신 재개 2회](P4-MX-BATCH.md)를 확인했다. 완충 신호는 미확인이다. 연속 스크롤과 다른 앱의 지원, 실제 재연결과 설정 복구는 별도 검증한다.
 2. `1cd92c3`에서 [K100 + MX 상태 조명 일괄 시험](P3-STATUS.md)을 통과했다. 시작 시점의 배터리와 사용률, 잠금 상태를 실제로 읽었고 점멸·감광·소등·복원 예시와 하드웨어 모드 복귀를 확인했다. `74a9cb5` [실시간 조명 시험](P3-LIVE.md)에서 Caps Lock 왕복, 감광·소등·복귀와 세 사용률 지표의 유효 표본 각 7개를 확인했다. 전송 6회와 동일 프레임 생략 6회가 기록됐다. 게이지 칸 수는 바뀌지 않았다. `ab8162d`의 기본 IME 창 조회는 날개셋의 영문 전환을 감지하지 못했다. `f33c422` [한/A 아이콘 비교](P3-FOCUS.md)에서 조명이 전환을 따라갔으나 고정 시간표와 달라 종료 코드 3이었고 체감 지연이 있었다. `127e743` [한영 조명 반응 시험](P3-RESPONSIVE.md)에서 두 번 왕복했고 사용자가 즉각적인 반응을 확인했다. 모양 변화 관측부터 응답까지 42~107ms였고 알림으로 깨어난 횟수는 0회였다. 다른 앱과 SSH 연동, 실제 절전·장치 재연결은 별도 검증한다.
-3. `2aa4e95` [일반 G키·다이얼 시험](P5-KEYS.md)에서 9개 입력과 안내창의 스크롤 수신, 키보드 복귀를 확인했다. ChatGPT 창은 찾지 못했고 Windows Terminal은 후보가 여럿이라 전환하지 않았다. 실제 단축키·미디어, 앱이 없을 때 실행, 터미널 포커스와 원격 셸 동작은 별도 검증한다. P6에서 트레이·설정·자동 시작을 연결하고 양쪽 장치의 재연결·절전·종료 복구를 함께 시험한다.
+3. `2aa4e95` [일반 G키·다이얼 시험](P5-KEYS.md)에서 9개 입력과 안내창의 스크롤 수신, 키보드 복귀를 확인했다. ChatGPT 창은 찾지 못했고 Windows Terminal은 후보가 여럿이라 전환하지 않았다. 다음 [앱 실행 시험](P5-APPS.md)에서 닫혀 있던 ChatGPT 데스크톱 실행, 여러 터미널 창이 있을 때 새 로컬 창 열기와 일반 G6의 Crown PWA 실행을 함께 확인한다. 실제 단축키·미디어, 터미널 포커스와 원격 셸 동작은 별도 검증한다. P6에서 트레이·설정·자동 시작을 연결하고 양쪽 장치의 재연결·절전·종료 복구를 함께 시험한다.
 4. P7에서 장기 자원 측정과 기준선 비교, 지원표와 배포 안내를 마친다.
 
 ## 맥미니와 Windows 작업 분담
@@ -58,7 +58,7 @@ P0~P7 중 완료된 단계는 P0·P1이다. 남은 여섯 단계는 작업량이
 | 사용률 | 0, 24.99, 25, 49.99, 50, 74.99, 75, 100, 무효 | 각 그룹 1·1·2·2·3·3·4·4칸과 별도 미확인 상태. 다른 그룹 불변 | lights.rs · `gauges_before_rounding_and_ssh_only_on_g_keys` |
 | 잔량 | 0~100 전수, 미상, 단절, 절전, 충전 변화 | 단일 키와 색 일치. 참 잔량 0과 미상 구별. 499/500/1000ms 경계. 충전 중 소등 우선 | lights.rs · `battery_every_percent_and_cache_lifetime`, `blink_phase_survives_updates_and_stops_on_uncertainty`, `idle_overrides_blink_and_wakes_with_latest_state` |
 | 볼륨 | 모든 정수 양방향, 동시 누름, 손실된 해제 | 범위 0~100. 10↑12, 11↓10. 자동 반복 종료와 재연결 시 중복 0건 | input.rs · `volume_ladder_all_integer_inputs`, `mouse_repeat_boundaries_and_thumb_are_independent`, `simultaneous_buttons_error_or_output_switch_require_new_press`, `lost_release_timeout_and_reconnect_after_lock_or_disconnect` |
-| G키 | 일반·터미널·미상, 앱 전환, 중복 눌림 | 권한 없는 세션과 빈 줄이 아닌 경우 무동작. 새 입력에만 1회 실행. 기본 G6 비활성 | input.rs · `profiles_and_unassigned`, `keyboard_edges_and_device_generation`, `ambiguous_or_changed_focus_and_unlinked_sessions_do_nothing`, `copy_rechecks_shell_at_down_dispatch_and_receipt`, `queued_copy_is_invalidated_by_policy_changes` |
+| G키 | 일반·터미널·미상, 앱 전환, 중복 눌림 | 권한 없는 세션과 빈 줄이 아닌 경우 무동작. 새 입력에만 1회 실행. 일반 G6은 Crown, 터미널 G6은 비활성 | input.rs · `profiles_and_unassigned`, `keyboard_edges_and_device_generation`, `ambiguous_or_changed_focus_and_unlinked_sessions_do_nothing`, `copy_rechecks_shell_at_down_dispatch_and_receipt`, `queued_copy_is_invalidated_by_policy_changes` |
 | 네트워크 | 호스트 미설정, 성공→실패→실패→성공, 재설정 | 미설정은 연결 호출 0건. 초록→초록→빨강→초록. 이전 호스트 결과 폐기 | reachability.rs · `no_host_no_probes_then_debounce_and_recover`, `timeout_and_reconfigure_discard_old_results` |
 | 상태 캐시 | 전송 실패·재시도, 장치 재연결·복귀 | 마지막 성공 프레임만 캐시. 실패 후 재시도 가능. 새 장치 첫 프레임 생략 금지 | lights.rs · `only_successful_frames_cached_and_old_acks_ignored` |
 | 설정 | 손상된 파일, 틀린 색상·범위·형식, 쓰기 실패 | 이전 정상값 유지. 알 수 없는 명령과 무제한 반복 불가. 오류 본문에 개인 정보 없음 | config.rs · `rejects_invalid_settings_and_arbitrary_actions`, `diagnostics_do_not_echo_private_input`, `roundtrip_and_failures_preserve_last_good_settings` |

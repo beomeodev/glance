@@ -8,7 +8,7 @@ Windows 11 x64용 서명되지 않은 개발 빌드다. K100 RGB OPX USB 1B1C:1B
 
 G1은 조건에 맞는 ChatGPT 창이 없어 `Missing`, G2는 Windows Terminal 후보가 둘 이상이라 `Ambiguous`였다. 이 로그만으로 ChatGPT 설치 여부나 어느 터미널이 시험 실행기였는지는 알 수 없다. `normal routes=MATCH`와 `end=Complete`였지만 전체 판정은 `result=CHECK`, 종료 코드 3이었다. HID 송신 시도는 10회였고 정리 직전 Software 상태와 Hardware 복귀가 확인됐다.
 
-아래 절차는 `2aa4e95` 기준이다. [모의 회귀 테스트](../src/key_trial/tests.rs)는 실기 로그의 합계와 판정을 대조한다. 실제 조작 순서와 보고서별 회전량은 기록되지 않아 모의 시험에서 임의로 정했다.
+사용자는 ChatGPT 데스크톱이 설치됐고 당시에는 브라우저에서만 사용했다고 확인했다. 아래 절차는 `2aa4e95` 기준이다. 이후 일반 G6 기본값을 Crown으로 변경했다. [현재 앱 실행 시험](P5-APPS.md)에서 G1·G2·G6만 검사한다. [모의 회귀 테스트](../src/key_trial/tests.rs)는 실기 로그의 합계와 판정을 대조한다. 실제 조작 순서와 보고서별 회전량은 기록되지 않아 모의 시험에서 임의로 정했다.
 
 ## 시작 전
 
