@@ -1,0 +1,8 @@
+Glance HID write attempts=10
+Guide clicks G1..G6 + center=[1, 1, 1, 1, 1, 1, 1] | normal routes=MATCH
+Existing windows | ChatGPT=Some(Missing) Terminal=Some(Ambiguous)
+Preview only | Snip=true ClipboardHistory=true Dictation=true PlayPause=true | G6 unassigned=true
+Left dial | CW/CCW steps=[1, 2] | down/up sent=[true, true] received=[1, 1] | end=Complete result=CHECK
+Mode before cleanup: Software | Hardware return verified
+Check the original profile and typing. No app launch, shortcut, media or terminal input.
+ExitCode=3

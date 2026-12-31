@@ -96,6 +96,54 @@ fn any_order_confirmed_release_existing_apps_only_and_tagged_guide_scroll() {
     }
 }
 #[test]
+fn keys_2aa4e95_matches_all_routes_but_neither_app_switched() {
+    // The Windows log records totals only. Packet order and grouping are synthetic.
+    let fixture = include_str!("../../tests/fixtures/keys-2aa4e95.txt");
+    let mut io = Device::default();
+    let sink = Sink::default();
+    let report = run(
+        &mut io,
+        || false,
+        || {
+            let mut trial = Trial::new();
+            send(&mut trial, &sink, keys(0));
+            sink.result.set(AppResult::Missing);
+            click(&mut trial, &sink, 0);
+            sink.result.set(AppResult::Ambiguous);
+            for i in 1..7 {
+                click(&mut trial, &sink, i);
+            }
+            for delta in [1, -1, -1] {
+                send(&mut trial, &sink, turn(delta));
+            }
+            assert!(!trial.report.view.done);
+            assert!(trial.sample(None, Some(1), [1, 1], &sink).unwrap().done);
+            trial.report.end = End::Complete;
+            Ok::<_, ()>(trial.report)
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        sink.apps.take(),
+        [NormalAction::Chatgpt, NormalAction::Terminal]
+    );
+    assert_eq!(sink.wheel.take(), [-120, 120]);
+    assert!(report.routes() && !report.passed());
+    assert!(!report.already_hardware && !io.software);
+    assert_eq!(report.expected_attempts(), io.writes.len() + 3);
+    let mut lines = fixture.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", report.expected_attempts())
+    );
+    assert_eq!(
+        report.to_string(),
+        lines.take(4).collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
 fn focus_handoffs_cancel_all_held_keys_including_unassigned_g6() {
     for i in 0..7 {
         for middle in [None, Some(2)] {
