@@ -196,3 +196,61 @@ fn a_chord_in_a_linked_terminal_never_generates_copy_frames() {
         assert!(!actions.any(|action| matches!(action, Action::Copy(_))));
     }
 }
+#[test]
+fn keyboard_to_copy_frames() {
+    let cfg = enabled();
+    let mut keyboard = Keyboard::default();
+    let generation = keyboard.connect();
+    let mut shell = Shell {
+        prompt: 101,
+        ..READY
+    };
+    let mut channel = CopyChannel::open(shell, &cfg.ssh).unwrap();
+    let mut bytes = Vec::new();
+    keyboard.keys(generation, Keys::default(), terminal(shell), &cfg.ssh);
+    for (tick, n) in [4, 2, 5, 1, 3].into_iter().enumerate() {
+        let fg = terminal(shell);
+        let mut down = Keys::default();
+        down.g[n - 1] = true;
+        let mut edges = keyboard.keys(generation, down, fg, &cfg.ssh);
+        assert_eq!(edges.len(), 1);
+        assert!(keyboard.keys(generation, down, fg, &cfg.ssh).is_empty());
+        assert!(
+            keyboard
+                .keys(generation, Keys::default(), fg, &cfg.ssh)
+                .is_empty()
+        );
+        let Some(Action::Copy(req)) = keyboard.resolve(edges.pop().unwrap(), fg, &cfg) else {
+            panic!("expected a single copy action");
+        };
+        let now = tick as u64 * 1000;
+        assert!(channel.queue(req, now));
+        let frame = channel.take_frame(Some(shell), &cfg.ssh, now + 1).unwrap();
+        assert_eq!(frame, format!("{:020}/{n}\n", shell.prompt).as_bytes());
+        bytes.extend_from_slice(&frame);
+        shell.prompt += 1;
+        channel.observe(Some(shell), &cfg.ssh);
+    }
+    assert_eq!(bytes.len(), 115);
+    #[cfg(unix)]
+    if std::env::var_os("GLANCE_TEST_ZLE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        run_fixture("tests/zle_smoke.py", &bytes, None);
+        if let Some(source) = std::env::var_os("GLANCE_TEST_COPYOUT_SOURCE") {
+            run_fixture("tests/copyout_tmux.py", &bytes, Some(source));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn run_fixture(script: &str, frames: &[u8], source: Option<std::ffi::OsString>) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut python = Command::new("python3");
+    python.args([script, "--rust-frames"]).stdin(Stdio::piped());
+    if let Some(path) = source {
+        python.arg("--source").arg(path);
+    }
+    let mut child = python.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(frames).unwrap();
+    assert!(child.wait().unwrap().success(), "{script} failed");
+}

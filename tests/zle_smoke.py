@@ -1,4 +1,5 @@
 """POSIX-only experiment. Fresh interactive zsh, synthetic co functions, no SSH or tmux."""
+import argparse
 import fcntl
 import os
 import pty
@@ -6,6 +7,7 @@ import select
 import shutil
 import signal
 import struct
+import sys
 import tempfile
 import termios
 import time
@@ -16,6 +18,7 @@ from pathlib import Path
 RC = r"""
 bindkey -e
 setopt zle
+source "$HOME/copy_widget.zsh" || exit 1
 PROMPT="test> "
 typeset -gi calls=0
 # Synthetic sequence only. Never interpret a received number as arithmetic.
@@ -34,19 +37,18 @@ zle-line-init() {
 fixture_receive() {
   local packet
   IFS= read -r -u "$1" packet || { zle -F "$1"; return }
-  if [[ $packet == "$prompt_id"/[1-5] &&
-        $CONTEXT == start && -z $BUFFER && $KEYMAP == main &&
-        $PENDING == 0 && $KEYS_QUEUED_COUNT == 0 && $REGION_ACTIVE == 0 ]]; then
-    (( ++prompt_id ))
-    case $packet in
-      */1) co1 ;;
-      */2) co2 ;;
-      */3) co3 ;;
-      */4) co4 ;;
-      */5) co5 ;;
+  local before=$BUFFER
+  glance_dispatch "$packet"
+  [[ $BUFFER == $before && $HISTCMD == $first_history ]] || calls=-1
+  # Test-only state changes on our own fixture. A matching request must
+  # consume its generation even if editing or a missing function blocks it.
+  if [[ -n $INITIAL ]]; then
+    case $prompt_id in
+      106) BUFFER='' ;;
+      107) unfunction co1 2>/dev/null ;;
+      108) co1() { (( calls += 1 )) } ;;
     esac
   fi
-  [[ $BUFFER == $INITIAL && $HISTCMD == $first_history ]] || calls=-1
   print -r -u $REPLY_FD -- $calls
 }
 zle -N zle-line-init
@@ -75,7 +77,14 @@ def receive(fd, expected, terminal):
         raise AssertionError(f"expected {expected}, got {data!r}")
 
 
-def verify(zsh, directory, initial):
+ORDER = (4, 2, 5, 1, 3)
+
+
+def frame(prompt, count):
+    return f"{prompt:020}/{count}\n".encode("ascii")
+
+
+def verify(zsh, directory, initial, frames):
     requests, sender = os.pipe()
     receiver, replies = os.pipe()
     pid, terminal = pty.fork()
@@ -96,7 +105,8 @@ def verify(zsh, directory, initial):
 
         def check(packet, accepted=None):
             nonlocal total, dispatches, refusals
-            os.write(sender, (packet + "\n").encode())
+            if os.write(sender, packet) != len(packet):
+                raise RuntimeError("incomplete fixture write")
             if accepted is None:
                 refusals += 1
             else:
@@ -104,17 +114,25 @@ def verify(zsh, directory, initial):
                 total += 10 ** (accepted - 1)
             receive(receiver, total, terminal)
 
-        for packet in ["", "100/1", "102/1", "0101/1", "101/0", "101/6",
-                       "101/1 extra", " 101/1", "101/1 ", "101/1\t"]:
+        valid = frame(101, 1)
+        for packet in [b"\n", frame(100, 1), frame(102, 1), b"101/1\n", valid[1:],
+                       b"0" + valid, frame(101, 0), frame(101, 6), valid[:-1] + b" extra\n",
+                       b" " + valid, valid[:-1] + b" \n", valid[:-1] + b"\t\n",
+                       valid[:-1] + b"\r\n", valid[:-2] + b"11\n"]:
             check(packet)
-        prompt_id = 101
-        for n in (4, 2, 5, 1, 3):
-            packet = f"{prompt_id}/{n}"
+        for i, n in enumerate(ORDER):
+            # Forward the original Rust bytes unchanged to both fixtures.
+            packet = frames[i * 23:(i + 1) * 23]
             check(packet, None if initial else n)
             check(packet)  # exact replay
-            check(f"{prompt_id}/{n % 5 + 1}")  # same identifier, different action
-            if not initial:
-                prompt_id += 1
+            check(frame(101 + i, n % 5 + 1))
+        if initial:
+            # The fixture cleared its test buffer after the last refusal.
+            check(frame(105, 3))
+            check(frame(106, 1), 1)
+            check(frame(107, 1))  # co1 removed
+            check(frame(107, 1))  # co1 restored but token already spent
+            check(frame(108, 1), 1)
         return dispatches, refusals
     finally:
         # Reap only this test child. Nothing is ever written to its PTY.
@@ -125,12 +143,19 @@ def verify(zsh, directory, initial):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rust-frames", action="store_true")
+    expected = b"".join(frame(101 + i, n) for i, n in enumerate(ORDER))
+    frames = sys.stdin.buffer.read(len(expected) + 1) if parser.parse_args().rust_frames else expected
+    if frames != expected:
+        raise SystemExit("invalid Rust fixture frames")
     executable = shutil.which("zsh")
     if not executable:
         raise SystemExit("zsh required")
     with tempfile.TemporaryDirectory() as home:
         Path(home, ".zshrc").write_text(RC)
-        empty = verify(executable, home, "")
-        editing = verify(executable, home, "synthetic")
+        shutil.copyfile(Path(__file__).with_name("copy_widget.zsh"), Path(home, "copy_widget.zsh"))
+        empty = verify(executable, home, "", frames)
+        editing = verify(executable, home, "synthetic", frames)
     print(f"ZLE fixture passed: {empty[0] + editing[0]} dispatches, "
-          f"{empty[1] + editing[1]} refusals, buffer and history unchanged")
+          f"{empty[1] + editing[1]} refusals, dispatch preserved buffer and history")

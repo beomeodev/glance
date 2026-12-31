@@ -107,7 +107,7 @@ fn ambiguous_or_changed_focus_and_unlinked_sessions_do_nothing() {
 }
 
 #[test]
-fn copy_rechecks_shell_at_down_dispatch_and_receipt() {
+fn copy_rechecks_shell_at_down_resolution_and_frame_creation() {
     let cfg = enabled();
     let fg = terminal(READY);
     let mut blocked = vec![Shell {
