@@ -1,8 +1,8 @@
 {
-  "build": "2aa4e95",
-  "archive": "Glance-P5Keys-win-x64-2aa4e95.zip",
-  "sha256": "24f9772fa26e3695ff12f49be8101bc3986f072451365d976eb495c49a4b6c1e",
-  "exe": "316999953e1cd720507aa0ad1b1e0d741f9de94c7b40dd6cb120b21a243f8e05",
+  "build": "825c3fb",
+  "archive": "Glance-P5Apps-win-x64-825c3fb.zip",
+  "sha256": "cf0a0f4680849bbf1dacf5a251d82d1648d61a46b2b0aba012b3d9b155dc2b0d",
+  "exe": "3a18119eb69a718557dee81f8013ce25843cfd486796b57b0624e21dd77cc0f4",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "keys-test"
+  "test": "apps-test"
 }
