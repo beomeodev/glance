@@ -1,8 +1,8 @@
 {
-  "build": "9effb60",
-  "archive": "Glance-P5Discovery-win-x64-9effb60.zip",
-  "sha256": "9438c06cc5614e416458e2c5ab98be7ca8ce3f15a5754c0a500b49b2504bba7e",
-  "exe": "2196b33ef793af3f541e70865e41efa61900f4b7ddef7c1305c037cc0ebf29e0",
+  "build": "11b1b5b",
+  "archive": "Glance-P6Tray-win-x64-11b1b5b.zip",
+  "sha256": "a1144d6a7668bd1427ad51dd5a53473dc134ca65877e7360afe438186463125d",
+  "exe": "a34543ad682a4ee2b6f9057112d9185c58756591b399b51bda1ea06a2c6711a0",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "pane-test"
+  "test": "tray-test"
 }
