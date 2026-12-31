@@ -1,8 +1,8 @@
 {
-  "build": "11b1b5b",
-  "archive": "Glance-P6Tray-win-x64-11b1b5b.zip",
-  "sha256": "a1144d6a7668bd1427ad51dd5a53473dc134ca65877e7360afe438186463125d",
-  "exe": "a34543ad682a4ee2b6f9057112d9185c58756591b399b51bda1ea06a2c6711a0",
+  "build": "3c9f5de",
+  "archive": "Glance-P6Settings-win-x64-3c9f5de.zip",
+  "sha256": "d2b7c2bbe64e2b14c9635eac925135ddeb0959fce43bbbdf1a4b05afce8f5831",
+  "exe": "38889095d8ce7b63b88af34b480734775d0ab5aebe0a702031234637bb5968f9",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "tray-test"
+  "test": "settings-test"
 }
