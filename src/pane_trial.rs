@@ -196,6 +196,25 @@ mod tests {
     }
 
     #[test]
+    fn bd7c99e_equal_panes_despite_a_real_tab_switch() {
+        // The user confirmed two tabs in one window. The UIA provider
+        // returned a single focus group for all three observations.
+        let mut report = Report::default();
+        for _ in 0..3 {
+            report.record(Ok((50033, 1)));
+        }
+        assert_eq!(report.end, End::Complete);
+        assert!(!report.matched());
+        let mut lines = include_str!("../tests/fixtures/pane-bd7c99e.txt").lines();
+        assert_eq!(lines.next(), Some("Glance HID write attempts=0"));
+        assert_eq!(
+            lines.by_ref().take(2).collect::<Vec<_>>().join("\n"),
+            report.to_string()
+        );
+        assert_eq!(lines.next_back(), Some("ExitCode=3"));
+    }
+
+    #[test]
     fn only_a_distinct_second_and_repeated_first_control_match() {
         for groups in [[1, 1, 1], [1, 2, 2], [1, 2, 3], [1, 0, 1], [1, 4, 1]] {
             assert!(!trial(groups).matched());
