@@ -117,6 +117,9 @@ fn main() -> ExitCode {
         (Some("mix-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             mix_test()
         }
+        (Some("desktop-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            desktop_test()
+        }
         (Some("pilot-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             pilot_test()
         }
@@ -161,7 +164,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -198,6 +201,26 @@ use windows_only as desk_test;
 use windows_only as mix_test;
 #[cfg(not(windows))]
 use windows_only as pilot_test;
+#[cfg(not(windows))]
+use windows_only as desktop_test;
+
+#[cfg(windows)]
+fn desktop_test() -> ExitCode {
+    use glance::windows::{desktop_test, report_write_attempts};
+    println!("P6 desktop | Explorer show and return | no HID reports, volume or key injection");
+    let result = desktop_test();
+    if !check_attempts(report_write_attempts(), 0) {
+        return ExitCode::FAILURE;
+    }
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(3),
+        Err(reason) => {
+            eprintln!("Desktop stopped | {reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 #[cfg(windows)]
 fn settings_test() -> ExitCode {

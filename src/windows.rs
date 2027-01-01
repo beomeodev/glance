@@ -11,6 +11,8 @@ mod conflict;
 mod console;
 use crate::crown_link;
 mod desktop;
+mod desktop_test;
+pub use desktop_test::run as desktop_test;
 mod event_guide;
 mod events;
 mod focus_guide;

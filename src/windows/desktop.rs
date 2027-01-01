@@ -1,16 +1,13 @@
 //! Ask Explorer to show or restore the desktop without synthesizing any keys.
 //! A successful request does not prove that the shell changed the foreground.
-use std::{
-    ffi::c_void,
-    ptr::{null, null_mut},
-};
+mod explorer;
+use std::ptr::{null, null_mut};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, S_OK},
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-                CoCreateInstance, CoInitializeEx, CoUninitialize,
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
             },
             Threading::GetCurrentProcessId,
         },
@@ -18,7 +15,6 @@ use windows_sys::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, VK_CONTROL, VK_D, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
             },
-            Shell::Shell,
             WindowsAndMessaging::{
                 FindWindowExW, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
                 GUI_SYSTEMMENUMODE, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
@@ -26,7 +22,7 @@ use windows_sys::{
             },
         },
     },
-    core::{GUID, HRESULT, IUnknown_Vtbl},
+    core::HRESULT,
     w,
 };
 
@@ -35,7 +31,8 @@ pub enum Error {
     Foreground,
     KeysHeld,
     Initialize(HRESULT),
-    CreateShell(HRESULT),
+    Explorer(&'static str, HRESULT),
+    ShellChanged,
     Toggle(HRESULT),
 }
 
@@ -75,56 +72,46 @@ pub(super) fn desktop_foreground() -> Option<HWND> {
     }
 }
 
-// shldisp.h: IShellDispatch4 inherits the methods below in order.
-// windows-sys supplies CLSID_Shell but not the interface definition.
-const IID_SHELL_DISPATCH_4: GUID = GUID::from_u128(0xefd84b2d_4bcf_4298_be25_eb542a59fbda);
+struct Apartment;
 
-#[repr(C)]
-struct ShellDispatch4 {
-    base: IUnknown_Vtbl,
-    _dispatch: [usize; 4],
-    _shell_dispatch: [usize; 23],
-    _shell_dispatch_2: [usize; 9],
-    _add_to_recent: usize,
-    _windows_security: usize,
-    toggle_desktop: unsafe extern "system" fn(*mut c_void) -> HRESULT,
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: one successful initialization on this thread, including S_FALSE.
+        unsafe { CoUninitialize() }
+    }
 }
-const _: () =
-    assert!(std::mem::offset_of!(ShellDispatch4, toggle_desktop) == 41 * size_of::<usize>());
 
-/// One reference on the calling STA. Acquire before arming any clicks so
-/// activating the COM object cannot delay a pending desktop request.
-pub(super) struct Desktop(*mut c_void);
+pub(super) struct Desktop {
+    shell: explorer::Automation,
+    window: HWND,
+    process: u32,
+    // Drop all interface references before leaving the STA.
+    _apartment: Apartment,
+}
 
 impl Desktop {
     pub(super) fn open() -> Result<Self, Error> {
         let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-        // SAFETY: balance both S_OK and S_FALSE here or in Drop. The raw
-        // interface pointer keeps this owner on the initializing thread.
-        unsafe {
-            let init = CoInitializeEx(null(), flags);
-            if init < 0 {
-                return Err(Error::Initialize(init));
-            }
-            let mut ptr = null_mut();
-            let hr = CoCreateInstance(
-                &Shell,
-                null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IID_SHELL_DISPATCH_4,
-                &mut ptr,
-            );
-            if hr != S_OK || ptr.is_null() {
-                CoUninitialize();
-                return Err(Error::CreateShell(hr));
-            }
-            Ok(Self(ptr))
+        // SAFETY: balance every successful initialization with the guard.
+        let hr = unsafe { CoInitializeEx(null(), flags) };
+        if hr < 0 {
+            return Err(Error::Initialize(hr));
         }
+        let apartment = Apartment;
+        // SAFETY: this is a borrowed handle. Recheck it before every request.
+        let window = unsafe { GetShellWindow() };
+        let process = owner(window).ok_or(Error::ShellChanged)?;
+        Ok(Self {
+            shell: explorer::Automation::bind()?,
+            window,
+            process,
+            _apartment: apartment,
+        })
     }
 
-    fn table(&self) -> &ShellDispatch4 {
-        // SAFETY: open obtained an owned reference to this exact interface.
-        unsafe { &**self.0.cast::<*const ShellDispatch4>() }
+    pub(super) fn same_shell(&self) -> bool {
+        // SAFETY: no ownership transfer or cross-process memory access.
+        unsafe { GetShellWindow() == self.window && owner(self.window) == Some(self.process) }
     }
 
     pub(super) fn toggle_guide(&self, expected: HWND) -> Result<(), Error> {
@@ -150,6 +137,9 @@ impl Desktop {
     }
 
     fn toggle(&self, expected: HWND, live: impl FnOnce() -> bool) -> Result<(), Error> {
+        if !self.same_shell() {
+            return Err(Error::ShellChanged);
+        }
         if !keys_up() {
             return Err(Error::KeysHeld);
         }
@@ -157,23 +147,12 @@ impl Desktop {
         if unsafe { GetForegroundWindow() } != expected || !live() {
             return Err(Error::Foreground);
         }
-        // SAFETY: the method takes only the live IShellDispatch4 pointer.
         // The shell may have acted even if a call fails. Never retry.
-        let hr = unsafe { (self.table().toggle_desktop)(self.0) };
+        let hr = self.shell.toggle();
         if hr != S_OK {
             return Err(Error::Toggle(hr));
         }
         Ok(())
-    }
-}
-
-impl Drop for Desktop {
-    fn drop(&mut self) {
-        // SAFETY: release the owned interface before leaving this STA.
-        unsafe {
-            (self.table().base.Release)(self.0);
-            CoUninitialize();
-        }
     }
 }
 
@@ -224,7 +203,7 @@ pub(super) fn win_down_detected() -> bool {
         .any(|key| unsafe { GetAsyncKeyState(key.into()) < 0 })
 }
 
-fn keys_up() -> bool {
+pub(super) fn keys_up() -> bool {
     // SAFETY: check only the current down bit for the existing interlock.
     !win_down_detected()
         && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_D]

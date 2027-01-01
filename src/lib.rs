@@ -11,6 +11,8 @@ pub mod config;
 pub mod conflict;
 #[cfg(any(windows, test))]
 pub mod desk_trial;
+#[cfg(any(windows, test))]
+mod desktop_trial;
 pub mod devices;
 pub mod diagnostics;
 #[cfg(any(windows, test))]

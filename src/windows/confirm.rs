@@ -9,6 +9,24 @@ use windows_sys::w;
 // Default to No. A failed dialog (zero) must never authorize a mode change.
 const CONFIRM: MESSAGEBOX_STYLE = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND;
 
+pub(super) fn confirm_desktop() -> bool {
+    // SAFETY: terminated static strings. Neither device is open.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("열린 창이 잠시 내려가고 바탕화면이 보입니다.\r\n\
+                바탕화면을 확인하면 창을 한 번만 복원합니다.\r\n\
+                돌아오지 않은 창은 작업 표시줄에서 직접 열어 주세요.\r\n\r\n\
+                키보드와 마우스 설정, 음량은 바뀌지 않습니다.\r\n\
+                키 입력을 보내지 않으며 엄지 버튼을 누를 필요가 없습니다.\r\n\r\n\
+                작업을 저장한 후 진행하세요. 시작하면 잠시 손을 떼 주세요.\r\n\
+                바탕화면 전환과 복원을 시험할까요?"),
+            w!("Glance · 바탕화면 전환 확인"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
 pub fn confirm_mx() -> bool {
     // SAFETY: static NUL-terminated UTF-16. No handles are held.
     unsafe {

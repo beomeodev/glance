@@ -1,4 +1,4 @@
-//! MX guide. Only the explicitly armed desktop phase permits deactivation. The caller owns the
+//! MX and desktop guide. Only the armed desktop phase permits deactivation. The caller owns the
 //! deadline and pumps this window on the same thread as open and drop.
 use crate::mx_repeat::Stage;
 use std::cell::Cell;
@@ -16,7 +16,10 @@ use windows_sys::{
                 WTSUnRegisterSessionNotification,
             },
         },
-        UI::{Input::KeyboardAndMouse::VK_ESCAPE, WindowsAndMessaging::*},
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
+            WindowsAndMessaging::*,
+        },
     },
     w,
 };
@@ -30,6 +33,7 @@ enum Trial {
     Buttons,
     Temporary,
     Actions(u8),
+    Desktop,
     Repeat(u8),
 }
 
@@ -45,6 +49,7 @@ pub(super) struct MouseGuide {
     countdown: HWND,
     font: HFONT,
     heading_font: HFONT,
+    desktop: bool,
     session_notifications: bool,
     shown: Cell<Option<Shown>>,
 }
@@ -54,8 +59,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // zero-initialized and stores only a state flag, never a pointer.
     unsafe {
         match msg {
-            WM_CLOSE => {}
-            WM_WTSSESSION_CHANGE => {}
+            WM_CLOSE | WM_WTSSESSION_CHANGE | WM_QUERYENDSESSION => {}
             WM_ENDSESSION if wp != 0 => {}
             WM_COMMAND if wp == STOP => {}
             WM_ACTIVATE
@@ -73,7 +77,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, STOPPED);
     }
-    isize::from(msg == WM_POWERBROADCAST)
+    isize::from(matches!(msg, WM_QUERYENDSESSION | WM_POWERBROADCAST))
 }
 
 impl MouseGuide {
@@ -86,14 +90,24 @@ impl MouseGuide {
         Self::create(Trial::Temporary)
     }
 
+    pub(super) fn open_desktop() -> Result<Self, u32> {
+        Self::create(Trial::Desktop)
+    }
+
     pub(super) fn open_repeat(initial: u8) -> Result<Self, u32> {
         Self::create(Trial::Repeat(initial))
     }
 
     fn create(trial: Trial) -> Result<Self, u32> {
-        let actions = matches!(trial, Trial::Actions(_));
+        let desktop = matches!(trial, Trial::Desktop);
+        let minimizable = desktop || matches!(trial, Trial::Actions(_));
         let repeat = matches!(trial, Trial::Repeat(_));
         let temporary = matches!(trial, Trial::Temporary);
+        let (height, heading_height, label_y, label_height) = match trial {
+            Trial::Desktop => (280, 40, 62, 112),
+            Trial::Repeat(_) => (380, 80, 104, 168),
+            _ => (380, 30, 52, 222),
+        };
         // SAFETY: static UTF-16 literals, a process-lifetime callback and
         // thread-local ownership of all windows and the shared control font.
         unsafe {
@@ -114,12 +128,13 @@ impl MouseGuide {
                 countdown: null_mut(),
                 font: null_mut(),
                 heading_font: null_mut(),
+                desktop,
                 session_notifications: false,
                 shown: Cell::new(None),
             };
             let instance = view.class.hInstance;
             view.hwnd = CreateWindowExW(
-                if actions {
+                if minimizable {
                     WS_EX_APPWINDOW
                 } else {
                     WS_EX_TOPMOST
@@ -129,19 +144,20 @@ impl MouseGuide {
                     Trial::Buttons => w!("Glance  ·  MX Master 3S 버튼 신호 확인"),
                     Trial::Temporary => w!("Glance  ·  MX Master 3S 버튼 임시 전환과 복귀"),
                     Trial::Actions(_) => w!("Glance  ·  MX Master 3S 음량과 바탕화면"),
+                    Trial::Desktop => w!("Glance  ·  바탕화면 전환 확인"),
                     Trial::Repeat(_) => w!("Glance  ·  MX Master 3S 음량 버튼 길게 누르기"),
                 },
                 WS_CAPTION
                     | WS_SYSMENU
-                    | if actions {
+                    | if minimizable {
                         WS_OVERLAPPED | WS_MINIMIZEBOX
                     } else {
                         WS_POPUP
                     },
                 (GetSystemMetrics(SM_CXSCREEN) - 640) / 2,
-                (GetSystemMetrics(SM_CYSCREEN) - 380) / 2,
+                (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
                 640,
-                380,
+                height,
                 null_mut(),
                 null_mut(),
                 instance,
@@ -150,8 +166,8 @@ impl MouseGuide {
             if view.hwnd.is_null() {
                 return Err(GetLastError());
             }
-            if repeat || temporary {
-                // Both trials must stop on session lock or disconnect.
+            if repeat || temporary || desktop {
+                // Stop on session lock or disconnect, even when minimized.
                 if WTSRegisterSessionNotification(view.hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
                     return Err(GetLastError());
                 }
@@ -180,16 +196,24 @@ impl MouseGuide {
             };
             view.countdown = child(
                 w!("STATIC"),
-                w!(""),
+                if desktop {
+                    w!("키와 마우스 버튼을 놓고 기다려 주세요.")
+                } else {
+                    w!("")
+                },
                 26,
                 18,
                 580,
-                if repeat { 80 } else { 30 },
+                heading_height,
                 0usize,
             )?;
             let label = child(
                 w!("STATIC"),
-                if repeat {
+                if desktop {
+                    w!("약 1초 뒤 바탕화면을 표시합니다.\r\n\
+                        바탕화면이 확인되면 창을 자동으로 복원합니다.\r\n\r\n\
+                        창이 보이지 않을 때도 Esc를 길게 누르면 중단됩니다.")
+                } else if repeat {
                     w!(
                         "포인터를 창 안에 두고 위 안내에 맞춰 한 번씩만 누르세요.\r\n\
                         ‘앞으로’ 안내가 뜰 때까지 다음 버튼을 누르지 마세요.\r\n\r\n\
@@ -205,7 +229,7 @@ impl MouseGuide {
                         3.  엄지 받침  (납작한 부분) 한 번\r\n\r\n\
                         음량 조절과 Win+D는 실행하지 않습니다.\r\n\
                         세 번째 버튼을 놓으면 자동 종료됩니다. 복귀 결과를 기다리세요.")
-                } else if actions {
+                } else if matches!(trial, Trial::Actions(_)) {
                     w!("포인터를 창 안에 두고 1초 간격으로 짧게 눌렀다 떼세요.\r\n\
                         화면 하단의 Glance 음량 막대와 숫자를 확인하세요.\r\n\r\n\
                         1.  뒤로  (손목 쪽)    →    음량 내리기\r\n\
@@ -223,16 +247,16 @@ impl MouseGuide {
                     Glance는 버튼 재지정, 음량 조절, Win+D를 실행하지 않습니다.")
                 },
                 26,
-                if repeat { 104 } else { 52 },
+                label_y,
                 580,
-                if repeat { 168 } else { 222 },
+                label_height,
                 0,
             )?;
             let stop = child(
                 w!("BUTTON"),
                 w!("시험 중단  (Esc)"),
                 227,
-                280,
+                height - 100,
                 170,
                 40,
                 STOP,
@@ -259,7 +283,7 @@ impl MouseGuide {
             if view.font.is_null() {
                 return Err(ERROR_GEN_FAILURE);
             }
-            let heading = if repeat {
+            let heading = if repeat || desktop {
                 view.heading_font = font(-26, 600);
                 if view.heading_font.is_null() {
                     return Err(ERROR_GEN_FAILURE);
@@ -278,6 +302,7 @@ impl MouseGuide {
                 || !match trial {
                     Trial::Buttons | Trial::Temporary => view.update(0, 0, None),
                     Trial::Actions(initial) => view.update(0, 0, Some(initial)),
+                    Trial::Desktop => view.pump(),
                     Trial::Repeat(initial) => view.update_repeat(0, initial, Stage::Back),
                 }
             {
@@ -321,6 +346,11 @@ impl MouseGuide {
                         DispatchMessageW(&msg);
                     }
                 }
+            }
+            // A minimized guide no longer receives WM_KEYDOWN. Check only
+            // the current Esc state during the standalone desktop trial.
+            if self.desktop && GetAsyncKeyState(VK_ESCAPE.into()) < 0 {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, STOPPED);
             }
             GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != STOPPED
         }
