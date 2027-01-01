@@ -1,6 +1,6 @@
-//! One user-pointed tray icon or a separate Terminal focus diagnostic.
-//! No desktop enumeration. Only the tray icon path uses string properties.
-//! The Terminal probe compares focus and reads tab selection without input.
+//! Scoped UI Automation queries. Only the user-pointed tray icon reads labels.
+//! The Terminal probe reads focus and selection. The separate desktop test
+//! looks up a single button by class within the taskbar.
 use crate::lights::Language;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -11,6 +11,8 @@ use std::{
 mod notify;
 #[cfg(windows)]
 pub(super) use native::pane::PaneProbe;
+#[cfg(windows)]
+pub(super) use native::show_desktop::invoke_desktop;
 #[cfg(windows)]
 pub(super) use native::{Failure, Info, Subscription, inspect, subscribe};
 
@@ -86,6 +88,7 @@ fn contains([left, top, right, bottom]: [i32; 4], [x, y]: [i32; 2]) -> bool {
 #[path = "tray_access"]
 mod native {
     pub(super) mod pane;
+    pub(super) mod show_desktop;
 
     use super::{Language, contains, metadata, notify, tray_id};
     use std::{
@@ -161,9 +164,14 @@ mod native {
         assert!(std::mem::offset_of!(Client, remove) == 36 * slot);
         assert!(std::mem::offset_of!(Element, find_all) == 6 * slot);
         assert!(std::mem::offset_of!(Element, pattern_as) == 14 * slot);
+        assert!(std::mem::offset_of!(Element, pid) == 20 * slot);
         assert!(std::mem::offset_of!(Element, control_type) == 21 * slot);
         assert!(std::mem::offset_of!(Element, has_focus) == 26 * slot);
+        assert!(std::mem::offset_of!(Element, enabled) == 28 * slot);
         assert!(std::mem::offset_of!(Element, id) == 29 * slot);
+        assert!(std::mem::offset_of!(Element, class) == 30 * slot);
+        assert!(std::mem::offset_of!(Element, offscreen) == 38 * slot);
+        assert!(std::mem::offset_of!(Element, rect) == 43 * slot);
     };
 
     #[repr(C)]
@@ -195,9 +203,10 @@ mod native {
         name: TextGetter,
         _skip24: [usize; 2],
         has_focus: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
-        _skip27: [usize; 2],
+        _focusable: usize,
+        enabled: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
         id: TextGetter,
-        _class: usize,
+        class: TextGetter,
         help: TextGetter,
         _skip32: [usize; 6],
         offscreen: unsafe extern "system" fn(Ptr, *mut i32) -> HRESULT,
@@ -223,7 +232,7 @@ mod native {
 
     impl<T> Drop for Com<T> {
         fn drop(&mut self) {
-            // SAFETY: all three COM interfaces begin with IUnknown.
+            // SAFETY: all COM interfaces begin with IUnknown.
             unsafe { ((**self.0.cast::<*const IUnknown_Vtbl>()).Release)(self.0.cast()) };
         }
     }
@@ -273,7 +282,7 @@ mod native {
             Ok(())
         }
 
-        fn bounds(&self, point: POINT) -> Result<RECT, Failure> {
+        fn visible_bounds(&self) -> Result<RECT, Failure> {
             let mut offscreen = 1;
             let mut bounds = RECT::default();
             // SAFETY: current properties have out parameters of type BOOL and RECT.
@@ -283,15 +292,23 @@ mod native {
                     return Err(Failure::Offscreen);
                 }
                 if (self.table().rect)(self.0.cast(), &mut bounds) != S_OK
-                    || !contains(
-                        [bounds.left, bounds.top, bounds.right, bounds.bottom],
-                        [point.x, point.y],
-                    )
+                    || bounds.right <= bounds.left
+                    || bounds.bottom <= bounds.top
                 {
                     return Err(Failure::Bounds);
                 }
             }
             Ok(bounds)
+        }
+
+        fn bounds(&self, point: POINT) -> Result<RECT, Failure> {
+            let bounds = self.visible_bounds()?;
+            contains(
+                [bounds.left, bounds.top, bounds.right, bounds.bottom],
+                [point.x, point.y],
+            )
+            .then_some(bounds)
+            .ok_or(Failure::Bounds)
         }
 
         fn info(&self, bounds: RECT) -> Info {

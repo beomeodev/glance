@@ -147,9 +147,8 @@ impl Monitor {
     }
 }
 
-// The clock is used only as a hint to recheck the icon. It contains
-// neither a key code nor the kind of input that last reached this session.
-fn last_input() -> Option<u32> {
+// Only the session input timestamp, never a key code or type of input.
+pub(super) fn last_input() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,

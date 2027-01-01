@@ -197,7 +197,7 @@ impl MouseGuide {
             view.countdown = child(
                 w!("STATIC"),
                 if desktop {
-                    w!("키와 마우스 버튼을 놓고 기다려 주세요.")
+                    w!("마우스와 키보드에서 손을 떼 주세요.")
                 } else {
                     w!("")
                 },
@@ -210,8 +210,8 @@ impl MouseGuide {
             let label = child(
                 w!("STATIC"),
                 if desktop {
-                    w!("약 1초 뒤 바탕화면을 표시합니다.\r\n\
-                        바탕화면이 확인되면 창을 자동으로 복원합니다.\r\n\r\n\
+                    w!("약 1초 뒤 ‘바탕 화면 보기’ 버튼을 확인합니다.\r\n\
+                        바탕화면이 확인되면 복귀를 한 번 요청합니다.\r\n\r\n\
                         창이 보이지 않을 때도 Esc를 길게 누르면 중단됩니다.")
                 } else if repeat {
                     w!(

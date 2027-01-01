@@ -207,7 +207,9 @@ use windows_only as desktop_test;
 #[cfg(windows)]
 fn desktop_test() -> ExitCode {
     use glance::windows::{desktop_test, report_write_attempts};
-    println!("P6 desktop | Explorer show and return | no HID reports, volume or key injection");
+    println!(
+        "P6 desktop | taskbar Show Desktop button | no HID reports, volume or input injection"
+    );
     let result = desktop_test();
     if !check_attempts(report_write_attempts(), 0) {
         return ExitCode::FAILURE;

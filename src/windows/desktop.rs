@@ -36,7 +36,7 @@ pub enum Error {
     Toggle(HRESULT),
 }
 
-fn owner(hwnd: HWND) -> Option<u32> {
+pub(super) fn owner(hwnd: HWND) -> Option<u32> {
     if hwnd.is_null() {
         return None;
     }
