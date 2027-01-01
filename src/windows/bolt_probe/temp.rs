@@ -1,5 +1,6 @@
 //! Opt-in, short-lived reporting for three buttons on a verified, native MX.
 //! Hold the same exclusive receiver handles through verification and cleanup.
+mod pilot;
 use super::{
     BoltError, BoltReport, Receiver, check_controller, clear_before_prompt, confirm, console,
     enumerate_bolt, io, temp_capture,
@@ -12,6 +13,7 @@ use crate::{
     mx_reports::Reports,
     mx_signals::Capture,
 };
+pub(in crate::windows) use pilot::PilotListener;
 use std::{
     sync::mpsc::sync_channel,
     time::{Duration, Instant},
@@ -64,6 +66,8 @@ impl temporary::Host for Session {
             return Err(BoltError::Temporary("Reader still pending"));
         }
         self.receiver.cleaning = true;
+        // Tray and console cancellation stop setup, never the verified release.
+        self.receiver.stopped = None;
         self.receiver.deadline = (Instant::now() + Duration::from_secs(12)).min(self.end);
         let before = io::report_write_attempts();
         let report = self
@@ -76,17 +80,10 @@ impl temporary::Host for Session {
     }
 }
 
-pub fn run_mx_temp() -> Result<bool, BoltError> {
-    let _instance = super::super::tray::single_instance().map_err(BoltError::Guide)?;
-    clear_before_prompt()?;
-    if !confirm::confirm_mx_temp() {
-        return Err(BoltError::Cancelled);
-    }
-    let _guard = console::Guard::install().map_err(BoltError::Console)?;
+fn prepare() -> Result<(BoltReport, Receiver, Snapshot), BoltError> {
     let view = enumerate_bolt()?;
     let before = io::report_write_attempts();
-    let (report, mut receiver) =
-        view.read_snapshot(true, mx_probe::WheelQuery::Batch, None, None)?;
+    let (report, receiver) = view.read_snapshot(true, mx_probe::WheelQuery::Batch, None, None)?;
     let Some(initial) = snapshot(&report) else {
         return Err(BoltError::Partial(
             Box::new(report),
@@ -102,6 +99,18 @@ pub fn run_mx_temp() -> Result<bool, BoltError> {
         return Err(BoltError::Cancelled);
     }
     check_controller()?;
+    Ok((report, receiver, initial))
+}
+
+pub fn run_mx_temp() -> Result<bool, BoltError> {
+    let _instance = super::super::tray::single_instance().map_err(BoltError::Guide)?;
+    clear_before_prompt()?;
+    if !confirm::confirm_mx_temp() {
+        return Err(BoltError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(BoltError::Console)?;
+    let before = io::report_write_attempts();
+    let (_, mut receiver, initial) = prepare()?;
     // Bound the caller even if a driver stalls draining an OVERLAPPED.
     // The worker retains the buffers and handles until the OS releases them.
     let start = Instant::now();

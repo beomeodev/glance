@@ -1,14 +1,15 @@
-//! A single COM apartment owns the endpoint and the indicator. The Bolt
+//! A single worker owns Core Audio calls and the indicator. The Bolt
 //! reader never waits for audio, and K100 cleanup never waits for this thread.
 use super::{
     bolt_probe::{BoltError, check_controller},
-    console,
+    console, desktop,
     volume::EndpointVolume,
     volume_osd::VolumeOsd,
 };
 use crate::{
     input::{Direction, volume},
     mix_trial::{Action, AudioResult},
+    pilot_trial::Action as PilotAction,
     tray_trial::Event,
     volume_feedback::Feedback,
 };
@@ -33,7 +34,7 @@ use windows_sys::Win32::{
 // Each mode checkpoint retires the old generation. CLOSED is irreversible.
 const CLOSED: u8 = u8::MAX;
 const MAX_AGE: Duration = Duration::from_millis(750);
-type Click = (Action, u8, Instant);
+type Click<T> = (T, u8, Instant);
 
 struct Gate {
     end: Instant,
@@ -117,22 +118,19 @@ impl Gate {
 }
 
 #[derive(Clone)]
-pub(super) struct Clicks {
+pub(super) struct Queue<T> {
     gate: Arc<Gate>,
-    tx: SyncSender<Click>,
+    tx: SyncSender<Click<T>>,
 }
 
-impl Clicks {
+impl<T> Queue<T> {
     pub(super) fn generation(&self) -> Option<u8> {
         self.gate.generation()
     }
 
-    pub(super) fn send(&self, action: Action, generation: u8) -> bool {
+    fn post(&self, action: T, generation: u8, at: Instant) -> bool {
         if self.generation() == Some(generation)
-            && self
-                .tx
-                .try_send((action, generation, Instant::now()))
-                .is_ok()
+            && self.tx.try_send((action, generation, at)).is_ok()
             && self.gate.signal()
         {
             return true;
@@ -147,23 +145,27 @@ impl Clicks {
     }
 }
 
-type Status = Result<Option<AudioResult>, BoltError>;
+type Status<R> = Result<Option<R>, BoltError>;
+type Task<T, R> = fn(&Gate, Receiver<Click<T>>, &SyncSender<Status<R>>) -> Result<R, BoltError>;
 
-pub(super) struct Audio {
-    clicks: Clicks,
-    status: Receiver<Status>,
-    completed: Cell<Option<AudioResult>>,
+pub(super) struct Worker<T, R> {
+    clicks: Queue<T>,
+    status: Receiver<Status<R>>,
+    completed: Cell<Option<R>>,
 }
 
-impl Audio {
-    pub(super) fn start(
+impl<T: Clone + Send + 'static, R: Copy + Send + 'static> Worker<T, R> {
+    fn launch(
         end: Instant,
         stopped: Arc<AtomicBool>,
-        events: SyncSender<Event>,
-    ) -> Result<(Self, Clicks), BoltError> {
+        run: Task<T, R>,
+        on_finish: impl FnOnce(&Result<R, BoltError>, &Gate) -> Option<(SyncSender<Event>, Event)>
+        + Send
+        + 'static,
+    ) -> Result<(Self, Queue<T>), BoltError> {
         let gate = Arc::new(Gate::new(end, stopped)?);
         let (tx, rx) = sync_channel(2);
-        let clicks = Clicks {
+        let clicks = Queue {
             gate: gate.clone(),
             tx,
         };
@@ -176,14 +178,10 @@ impl Audio {
         std::thread::Builder::new()
             .spawn(move || {
                 let result = run(&gate, rx, &notify);
-                let event = match &result {
-                    Ok(audio) if audio.displayed == 2 && gate.live() => Some(Event::MixDone),
-                    Err(_) => Some(Event::Interrupted),
-                    _ => None,
-                };
+                let event = on_finish(&result, &gate);
                 gate.state.store(CLOSED, Ordering::Release);
                 let _ = notify.try_send(result.map(Some));
-                if let Some(event) = event
+                if let Some((events, event)) = event
                     && events.try_send(event).is_err()
                 {
                     gate.stopped.store(true, Ordering::Release);
@@ -196,7 +194,7 @@ impl Audio {
         Ok((audio, clicks))
     }
 
-    fn receive(&self, wait: Duration) -> Status {
+    fn receive(&self, wait: Duration) -> Status<R> {
         self.status
             .recv_timeout(wait)
             .map_err(|_| BoltError::Worker)?
@@ -227,7 +225,7 @@ impl Audio {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Result<AudioResult, BoltError> {
+    pub(super) fn finish(self) -> Result<R, BoltError> {
         self.disarm();
         if let Some(done) = self.completed.get() {
             return Ok(done);
@@ -237,16 +235,39 @@ impl Audio {
     }
 }
 
-impl Drop for Audio {
+impl<T, R> Drop for Worker<T, R> {
     fn drop(&mut self) {
-        self.disarm();
+        self.clicks.cancel();
+    }
+}
+
+pub(super) type Clicks = Queue<Action>;
+pub(super) type Audio = Worker<Action, AudioResult>;
+
+impl Clicks {
+    pub(super) fn send(&self, action: Action, generation: u8) -> bool {
+        self.post(action, generation, Instant::now())
+    }
+}
+
+impl Audio {
+    pub(super) fn start(
+        end: Instant,
+        stopped: Arc<AtomicBool>,
+        events: SyncSender<Event>,
+    ) -> Result<(Self, Clicks), BoltError> {
+        Self::launch(end, stopped, run, move |result, gate| match result {
+            Ok(audio) if audio.displayed == 2 && gate.live() => Some((events, Event::MixDone)),
+            Err(_) => Some((events, Event::Interrupted)),
+            _ => None,
+        })
     }
 }
 
 fn run(
     gate: &Gate,
-    rx: Receiver<Click>,
-    notify: &SyncSender<Status>,
+    rx: Receiver<Click<Action>>,
+    notify: &SyncSender<Status<AudioResult>>,
 ) -> Result<AudioResult, BoltError> {
     let endpoint = EndpointVolume::open().map_err(BoltError::Audio)?;
     let initial = endpoint.read().map_err(BoltError::Audio)?;
@@ -297,11 +318,116 @@ fn run(
     Ok(audio)
 }
 
+// Only completed short clicks enter this queue. There is no periodic timer
+// or automatic restore/second desktop request in the integrated tray run.
+#[derive(Clone, Copy)]
+pub(super) enum Request {
+    Volume(Direction),
+    Desktop(desktop::Foreground),
+}
+
+pub(super) type PilotClicks = Queue<Request>;
+pub(super) type PilotAudio = Worker<Request, [usize; 3]>;
+
+impl PilotClicks {
+    pub(super) fn send(
+        &self,
+        action: PilotAction,
+        generation: u8,
+        foreground: Option<desktop::Foreground>,
+    ) -> bool {
+        let request = match action {
+            PilotAction::Down => Request::Volume(Direction::Down),
+            PilotAction::Up => Request::Volume(Direction::Up),
+            PilotAction::Desktop => match foreground {
+                Some(target) => Request::Desktop(target),
+                None => return false,
+            },
+        };
+        self.post(request, generation, Instant::now())
+    }
+}
+
+impl PilotAudio {
+    pub(super) fn start(
+        end: Instant,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<(Self, PilotClicks), BoltError> {
+        Self::launch(end, stopped, pilot, |_, _| None)
+    }
+}
+
+fn pilot(
+    gate: &Gate,
+    rx: Receiver<Click<Request>>,
+    notify: &SyncSender<Status<[usize; 3]>>,
+) -> Result<[usize; 3], BoltError> {
+    let bar = Feedback::new(VolumeOsd::new().map_err(BoltError::VolumeBar)?);
+    let start = Instant::now();
+    let now = || start.elapsed().as_millis() as u64;
+    let mut sent = [0; 3];
+    notify.try_send(Ok(None)).map_err(|_| BoltError::Worker)?;
+    while gate.live() {
+        bar.update(now());
+        let Ok((request, generation, at)) = rx.try_recv() else {
+            let hide = bar
+                .deadline_ms()
+                .map(|ms| start + Duration::from_millis(ms));
+            gate.wait(hide.unwrap_or(gate.end).min(gate.end))?;
+            continue;
+        };
+        let age_limit = match request {
+            Request::Desktop(_) => Duration::from_millis(160),
+            Request::Volume(_) => MAX_AGE,
+        };
+        let current = || gate.generation() == Some(generation) && at.elapsed() < age_limit;
+        if !current() {
+            continue;
+        }
+        match request {
+            Request::Desktop(target) => {
+                bar.dismiss();
+                check_controller()?;
+                match target.toggle(current) {
+                    Ok(()) => sent[2] += 1,
+                    // Focus, a modifier or the armed interval changed.
+                    // Suppress this click permanently. Never retry SendInput.
+                    Err(desktop::Error::Foreground | desktop::Error::KeysHeld) => {}
+                    Err(e) => return Err(BoltError::Desktop(e)),
+                }
+            }
+            Request::Volume(direction) => {
+                let mut conflict = None;
+                // Check after potentially slow endpoint discovery and again
+                // after the controller scan, immediately before the write.
+                let reading = EndpointVolume::step(direction, || {
+                    conflict = check_controller().err();
+                    conflict.is_none() && current()
+                });
+                if let Some(error) = conflict {
+                    return Err(error);
+                }
+                let (level, muted) = match reading {
+                    Ok(value) => value,
+                    Err(super::volume::Error::GuardRejected) => continue,
+                    Err(e) => return Err(BoltError::Audio(e)),
+                };
+                sent[usize::from(direction == Direction::Up)] += 1;
+                if gate.live() {
+                    bar.confirmed(now(), level, muted)
+                        .map_err(BoltError::VolumeBar)?;
+                }
+            }
+        }
+    }
+    Ok(sent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn channel(end: Instant) -> (Clicks, Receiver<Click>) {
+    fn channel(end: Instant) -> (Clicks, Receiver<Click<Action>>) {
         let gate = Arc::new(Gate::new(end, Arc::new(AtomicBool::new(false))).unwrap());
         let (tx, rx) = sync_channel(2);
         (Clicks { gate, tx }, rx)
@@ -335,6 +461,33 @@ mod tests {
         let down = clicks.generation().unwrap();
         clicks.gate.stopped.store(true, Ordering::Release);
         assert!(!clicks.send(Action::Lower, down));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn pilot_rejects_unknown_desktop_and_drops_retired_generation() {
+        let gate = Arc::new(
+            Gate::new(
+                Instant::now() + Duration::from_secs(5),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        let (tx, rx) = sync_channel(2);
+        let clicks = PilotClicks { gate, tx };
+        clicks.gate.enable(true);
+        let old = clicks.generation().unwrap();
+        assert!(!clicks.send(PilotAction::Desktop, old, None));
+        assert!(rx.try_recv().is_err());
+        assert!(clicks.send(PilotAction::Up, old, None));
+        let (Request::Volume(Direction::Up), generation, _) = rx.try_recv().unwrap() else {
+            panic!("expected one up click")
+        };
+        assert_eq!(generation, old);
+        clicks.gate.enable(false);
+        clicks.gate.enable(true);
+        assert_ne!(clicks.generation(), Some(generation));
+        assert!(!clicks.send(PilotAction::Down, old, None));
         assert!(rx.try_recv().is_err());
     }
 }

@@ -811,3 +811,35 @@ pub(super) fn confirm_mix() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_pilot() -> bool {
+    // SAFETY: static, terminated UTF-16. Only an explicit Yes authorizes
+    // temporary device control and real Windows actions in this session.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "최대 2분간 평소처럼 사용하거나 그대로 두세요. 필수 조작은 없습니다.\r\n\
+                Glance의 CPU와 메모리 사용량을 자동으로 측정합니다.\r\n\r\n\
+                iCUE와 Logi Options+를 종료하고 마우스 버튼을 모두 놓으세요.\r\n\
+                종료할 때까지 터미널을 열어 두고 장치 연결과 채널을 유지하세요.\r\n\r\n\
+                K100 RGB OPX(1B1C:1B7C)는 한글 예시 조명을 유지합니다.\r\n\
+                F키에 CPU·RAM·GPU 사용량, 숫자패드에 MX 배터리 잔량을 표시합니다.\r\n\r\n\
+                Bolt(C548) MX Master 3S(B034)의 세 버튼만 임시 전환합니다.\r\n\
+                뒤로·앞으로 클릭은 실제 Windows 음량을 낮추거나 높이고\r\n\
+                주 모니터에 막대를 띄웁니다. 길게 눌러도 반복되지 않습니다.\r\n\
+                엄지 받침은 Win+D로 바탕화면을 표시하거나 창을 복원합니다.\r\n\
+                바뀐 음량과 창 상태는 종료 후에도 남을 수 있습니다.\r\n\
+                가로 휠은 기본 모드로 둡니다. 영구 설정·자동 시작·셸은 바꾸지 않습니다.\r\n\r\n\
+                2분 후 자동 종료되며 시계 옆 G 메뉴에서 미리 종료할 수 있습니다.\r\n\
+                종료 시 키보드와 세 버튼의 복귀를 확인합니다. 복귀 경고가 뜨면\r\n\
+                시험이 끝난 뒤 해당 장치만 복구하세요.\r\n\
+                • 키보드 경고 시 Glance-Recover.cmd 실행\r\n\
+                • 마우스 경고 시 바닥 전원 스위치만 끄고 5초 뒤 다시 켜기\r\n\r\n\
+                이 조건으로 시작할까요?"
+            ),
+            w!("Glance · K100과 MX Master 3S 함께 사용하기"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

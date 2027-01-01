@@ -1,5 +1,8 @@
 //! One confirmed MX trial, on its calling thread. No callbacks or mute writes.
-use crate::mx_actions::levels::{self, Levels};
+use crate::{
+    input::Direction,
+    mx_actions::levels::{self, Levels},
+};
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
@@ -223,6 +226,20 @@ impl EndpointVolume {
 
     pub(super) fn set(&self, value: u8, guard: impl FnOnce() -> bool) -> Result<u8, Error> {
         self.write(self.trial.target(value)?, guard)
+    }
+
+    /// One explicit side click can move either way from the current level.
+    /// Acquire a fresh default device for each click. The write still checks
+    /// the pinned endpoint, exact scalar and mute before and after changing it.
+    /// The original limited trials keep their separate ceiling in set().
+    pub(super) fn step(
+        direction: Direction,
+        guard: impl FnOnce() -> bool,
+    ) -> Result<(u8, bool), Error> {
+        let device = Self::open()?;
+        let target = device.trial.click_target(direction)?;
+        let level = device.write(target, guard)?;
+        Ok((level, device.muted()))
     }
 
     pub(super) fn restore(&self, guard: impl FnOnce() -> bool) -> Result<u8, Error> {

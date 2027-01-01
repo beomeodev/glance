@@ -17,6 +17,7 @@ const INITIAL: Snapshot = Snapshot {
 enum Fault {
     None,
     BeforeSubmit,
+    SelfMapped,
     LostAck(usize),
     WrongEcho(usize),
     Refused(usize),
@@ -76,7 +77,12 @@ impl Host for Mouse {
                 self.writes.push((p[5], mode));
                 let n = self.writes.len();
                 if !matches!(self.fault, Fault::Refused(at) if n == at) {
-                    self.state.settings[i] = (u16::from(mode & 1), 0);
+                    let mapping = if mode == 3 && matches!(self.fault, Fault::SelfMapped) {
+                        u16::from(CIDS[i])
+                    } else {
+                        0
+                    };
+                    self.state.settings[i] = (u16::from(mode & 1), mapping);
                 }
                 match self.fault {
                     Fault::LostAck(at) if n == at => return Err("timeout"),
@@ -286,4 +292,45 @@ fn never_claim_an_unsent_enable_or_allow_bad_bytes_in_either_phase() {
     }
     let off = Command::new(INITIAL.device, 1, Some(false), 8);
     assert!(off.checked_bytes(false).is_none());
+}
+
+#[test]
+fn integrated_idle_run_needs_no_prescribed_input_and_reports_only_verified_settings() {
+    let mut mouse = Mouse::new(Fault::None);
+    let result = session(&mut mouse, INITIAL, |m, routes| {
+        assert_eq!(m.state.settings, [(1, 0); 3]);
+        assert_eq!(routes.buttons(), (2, 9));
+        assert_eq!(m.calls, 9);
+        // No reports requested or clicks synthesized during the dwell.
+        Ok(())
+    });
+    assert!(result.passed() && !result.needs_recovery());
+    assert_eq!(mouse.state.settings, INITIAL.settings);
+    assert_eq!(mouse.calls, 18);
+    let text = result.to_string();
+    assert!(text.contains("MX lifecycle | enabled=3/3 | restored=3/3 | result=MATCH"));
+    assert!(!text.contains("Down/up") && !text.contains("sequence="));
+}
+
+#[test]
+fn integrated_session_recovers_on_body_failure_and_does_not_arm_unobserved_mapping() {
+    for fault in [
+        Fault::SelfMapped,
+        Fault::LostAck(2),
+        Fault::None,
+        Fault::Detached,
+    ] {
+        let mut mouse = Mouse::new(fault);
+        let mut armed = false;
+        let result = session(&mut mouse, INITIAL, |_, _| {
+            armed = true;
+            Err("pending reader failed")
+        });
+        assert_eq!(armed, matches!(fault, Fault::None | Fault::Detached));
+        assert!(!result.passed());
+        assert_eq!(result.needs_recovery(), matches!(fault, Fault::Detached));
+        if !result.needs_recovery() {
+            assert_eq!(mouse.state.settings, INITIAL.settings);
+        }
+    }
 }

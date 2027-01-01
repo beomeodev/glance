@@ -12,8 +12,9 @@ use windows_sys::{
                 VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                FindWindowExW, GetClassNameW, GetForegroundWindow, GetShellWindow,
-                GetWindowThreadProcessId,
+                FindWindowExW, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
+                GUI_SYSTEMMENUMODE, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
+                GetGUIThreadInfo, GetShellWindow, GetWindowThreadProcessId,
             },
         },
     },
@@ -77,15 +78,73 @@ pub(super) fn toggle(expected: HWND) -> Result<(), Error> {
         {
             return Err(Error::Foreground);
         }
-        for key in [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_D] {
-            if GetAsyncKeyState(key.into()) < 0 {
-                return Err(Error::KeysHeld);
-            }
+    }
+    send(expected, || true)
+}
+
+/// A short-lived comparison token for the opt-in tray pilot only. It owns
+/// no HWND, carries no window text and never leaves the process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Foreground {
+    window: usize,
+    pid: u32,
+}
+
+impl Foreground {
+    pub(super) fn window(self) -> usize {
+        self.window
+    }
+
+    pub(super) fn capture() -> Option<Self> {
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: all handles are borrowed. Query only the current GUI
+        // thread and reject menu loops, drags and transient foregrounds.
+        unsafe {
+            let current = GetForegroundWindow();
+            let pid = owner(current)?;
+            (GetGUIThreadInfo(0, &mut gui) != 0
+                && gui.hwndActive == current
+                && gui.hwndCapture.is_null()
+                && gui.flags
+                    & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)
+                    == 0
+                && keys_up()
+                && GetForegroundWindow() == current)
+                .then_some(Self {
+                    window: current as usize,
+                    pid,
+                })
         }
-        if GetForegroundWindow() != expected {
+    }
+
+    pub(super) fn toggle(self, live: impl FnOnce() -> bool) -> Result<(), Error> {
+        if Self::capture() != Some(self) {
             return Err(Error::Foreground);
         }
-        // Each slice contains initialized keyboard inputs valid for this call.
+        send(self.window as HWND, live)
+    }
+}
+
+fn keys_up() -> bool {
+    // SAFETY: inspect only the current down bit of the chord and modifiers.
+    [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_D]
+        .into_iter()
+        .all(|key| unsafe { GetAsyncKeyState(key.into()) >= 0 })
+}
+
+fn send(expected: HWND, live: impl FnOnce() -> bool) -> Result<(), Error> {
+    if !keys_up() {
+        return Err(Error::KeysHeld);
+    }
+    // SAFETY: each slice contains initialized inputs valid for this call.
+    // Windows cannot bind a SendInput batch atomically to the checked HWND.
+    unsafe {
+        if GetForegroundWindow() != expected || !live() {
+            return Err(Error::Foreground);
+        }
         dispatch(|keys| SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32))
     }
 }

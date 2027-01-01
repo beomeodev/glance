@@ -1,4 +1,5 @@
 //! Keep the normalized endpoint level distinct from its displayed percentage.
+use crate::input::{Direction, volume};
 use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,19 @@ impl Levels {
             return Err(Error::VolumeChanged);
         }
         Ok(value)
+    }
+
+    /// One side click in the tray pilot steps from a fresh device reading.
+    /// At 0% or 100%, keep the true scalar even if the rounded value is exact.
+    /// The guided diagnostic still uses target() with its original ceiling.
+    pub(crate) fn click_target(&self, direction: Direction) -> Result<f32, Error> {
+        let current = self.verify(self.initial, self.muted())?;
+        let next = volume(current, direction);
+        Ok(if next == current {
+            self.initial
+        } else {
+            f32::from(next) / 100.0
+        })
     }
 
     pub(crate) fn target(&self, value: u8) -> Result<f32, Error> {
@@ -123,5 +137,26 @@ mod tests {
             Err(Error::ReadbackMismatch)
         );
         assert_eq!(trial.verify(0.679, false), Err(Error::VolumeChanged));
+    }
+
+    #[test]
+    fn pilot_steps_from_the_current_scalar_without_relaxing_trial_limits() {
+        for muted in [true, false] {
+            for (start, direction, expected) in [
+                (0.003, Direction::Down, 0.003),
+                (0.0, Direction::Up, 0.01),
+                (0.1, Direction::Down, 0.09),
+                (0.1, Direction::Up, 0.12),
+                (0.467, Direction::Up, 0.49),
+                (0.997, Direction::Up, 0.997),
+            ] {
+                let baseline = Levels::start(start, muted).unwrap();
+                assert_eq!(baseline.click_target(direction), Ok(expected));
+                assert_eq!(baseline.muted(), muted);
+                assert_eq!(baseline.expected(), start);
+            }
+        }
+        let original = Levels::start(0.45, false).unwrap();
+        assert_eq!(original.target(47), Err(Error::AboveInitial));
     }
 }

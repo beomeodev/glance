@@ -39,6 +39,7 @@ fn pixel(frame: &[u8; REPORT_LEN], index: usize) -> &[u8] {
 }
 
 struct Desk {
+    limit: u64,
     clock: Rc<Cell<u64>>,
     events: RefCell<VecDeque<(u64, Event)>>,
     active: RefCell<Vec<(u64, bool)>>,
@@ -61,6 +62,7 @@ struct Desk {
 impl Desk {
     fn new(events: &[(u64, Event)]) -> Self {
         Self {
+            limit: LIMIT_MS,
             clock: Rc::default(),
             events: RefCell::new(events.iter().copied().collect()),
             active: RefCell::default(),
@@ -236,7 +238,7 @@ impl HoldGuide for Desk {
 
 impl Guide for Desk {
     fn remaining_ms(&self) -> u64 {
-        LIMIT_MS.saturating_sub(self.clock.get())
+        self.limit.saturating_sub(self.clock.get())
     }
     fn wait(&self, ms: u64) -> Result<Event, u32> {
         assert!(ms > 0 && ms <= self.remaining_ms());
@@ -614,4 +616,42 @@ fn mix_ddac37f_matches_windows_summary_and_write_budget() {
         format!("Glance HID write attempts={}", report.expected_attempts())
     );
     assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
+fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame() {
+    let mut desk = Desk::new(&[]);
+    desk.limit = crate::pilot_trial::SECONDS * 1000;
+    let summary = desk.finish();
+    assert_eq!(desk.clock.get(), 120_000);
+    assert_eq!(summary.checks, 4);
+    assert_eq!(summary.samples, 40);
+    assert_eq!(summary.frames, 1);
+    assert_eq!(summary.sessions, 1);
+    assert!(!desk.input.get());
+    assert!(desk.waits.get() <= 70);
+    let pilot = crate::pilot_trial::Summary {
+        desk: summary,
+        actions: [0; 3],
+        resources: Default::default(),
+    };
+    assert!(pilot.passed());
+    assert_eq!(pilot.expected_attempts(), 70 + 12 + 4 + 1);
+    assert!(
+        pilot
+            .to_string()
+            .contains("volume down=0 up=0 Win+D sent=0")
+    );
+}
+
+#[test]
+fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
+    let mut desk = Desk::new(&[(100_000, Event::Interrupted)]);
+    desk.limit = crate::pilot_trial::SECONDS * 1000;
+    let report = desk.finish();
+    assert_eq!(report.checks, 4);
+    assert_eq!(desk.finished.get(), 1);
+    assert_eq!(report.end, End::Interrupted);
+    assert!(!report.passed());
+    assert!(!desk.input.get());
 }

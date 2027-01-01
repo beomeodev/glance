@@ -1,0 +1,134 @@
+//! One foreground-independent, time-limited tray run. Neither inactivity
+//! nor a particular sequence of user actions is required for completion.
+use super::{
+    LiveMeter, Menu, Power, ProbeError, Sample, Tray, acquire, bolt_probe, confirm, console,
+    desk_trial, finish, settings, single_instance,
+};
+use crate::{
+    light_trial::HoldGuide,
+    pilot_metrics::{self, Meter},
+    pilot_trial::{SECONDS, Summary},
+    windows::{bolt_probe::PilotListener, mix::PilotAudio},
+};
+use std::{
+    cell::{Cell, RefCell},
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+struct Results {
+    counts: Cell<[usize; 3]>,
+    resources: Cell<pilot_metrics::Summary>,
+}
+
+struct Sources<'a> {
+    power: Power,
+    gauges: Sample,
+    meter: LiveMeter,
+    resources: RefCell<Option<Meter>>,
+    audio: PilotAudio,
+    listener: PilotListener,
+    result: &'a Results,
+}
+
+impl desk_trial::Sources for Sources<'_> {
+    type Error = ProbeError;
+    fn initial(&self) -> (Power, Sample) {
+        (self.power, self.gauges)
+    }
+
+    fn metrics(&self) -> Option<Sample> {
+        if let Some(meter) = self.resources.borrow_mut().as_mut() {
+            meter.sample();
+        }
+        self.meter.latest()
+    }
+
+    fn arm(&self) {
+        self.resources.borrow_mut().get_or_insert_with(Meter::start);
+        self.audio.arm();
+    }
+
+    fn suspend(&self) {
+        self.audio.suspend();
+    }
+
+    fn disarm(&self) {
+        self.audio.disarm();
+        if let Some(meter) = self.resources.take() {
+            self.result.resources.set(meter.finish());
+        }
+    }
+
+    fn check(&self) -> Result<(), Self::Error> {
+        bolt_probe::check_controller().map_err(ProbeError::Bolt)?;
+        self.audio.check().map_err(ProbeError::Bolt)
+    }
+
+    fn finish(self) -> Result<(), Self::Error> {
+        // Always release the mouse, even if the audio worker encountered an
+        // error or the K100 transaction failed before it could reach disarm.
+        self.audio.disarm();
+        drop(self.meter);
+        let released = self.listener.finish();
+        let counts = self.audio.finish();
+        released.map_err(ProbeError::Bolt)?;
+        self.result.counts.set(counts.map_err(ProbeError::Bolt)?);
+        Ok(())
+    }
+}
+
+pub fn pilot_trial() -> Result<Summary, ProbeError> {
+    let _instance = single_instance().map_err(ProbeError::Guide)?;
+    bolt_probe::clear_before_prompt().map_err(ProbeError::Bolt)?;
+    if !confirm::confirm_pilot() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    super::super::preflight()?;
+    let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
+    let mut live = Some(LiveMeter::pilot().ok_or(ProbeError::Sampling)?);
+    let tray = Tray::open_pilot().map_err(ProbeError::Guide)?;
+    let end = Instant::now() + Duration::from_secs(SECONDS);
+    let menu = Menu {
+        tray,
+        end,
+        editor: None,
+    };
+    let result = Results::default();
+    let run = desk_trial::run(&menu, initial, |generation| {
+        if generation != 1 || menu.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        let (meter, first) = live.take().ok_or(ProbeError::Sampling)?;
+        let (events, stopped) = menu.tray.editor_channel();
+        let (audio, clicks) = PilotAudio::start(end, stopped.clone()).map_err(ProbeError::Bolt)?;
+        // Validate K100 first. Don't change its mode until the receiver
+        // confirms diversion and the passive reader is ready.
+        let command = acquire(&menu, &mut None)?;
+        if menu.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        let (power, listener) =
+            PilotListener::start(end, stopped, events, clicks).map_err(ProbeError::Bolt)?;
+        let gauges = meter.latest().unwrap_or(first);
+        Ok((
+            command,
+            Sources {
+                power,
+                gauges,
+                meter,
+                resources: RefCell::default(),
+                audio,
+                listener,
+                result: &result,
+            },
+        ))
+    });
+    let desk = finish(menu, run)?;
+    Ok(Summary {
+        desk,
+        actions: result.counts.get(),
+        resources: result.resources.get(),
+    })
+}

@@ -35,17 +35,24 @@ pub(super) struct LiveMeter {
 impl LiveMeter {
     /// Get the first complete interval before the keyboard is opened.
     pub(super) fn start() -> Option<(Self, Sample)> {
+        Self::for_periods(20)
+    }
+
+    pub(super) fn pilot() -> Option<(Self, Sample)> {
+        // Include the initial observation and bounded device acquisition.
+        Self::for_periods((crate::pilot_trial::SECONDS + 30) / PERIOD.as_secs())
+    }
+
+    fn for_periods(periods: u64) -> Option<(Self, Sample)> {
         let (stop, cancel) = channel();
         let (send, updates) = channel();
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(60);
+        let deadline = started + Duration::from_secs(periods * PERIOD.as_secs());
         std::thread::Builder::new()
             .spawn(move || {
                 let mut sampler = Sampler::start();
-                // The 35s guide also needs time for device checks up front.
-                // At most 20 small observations can be outstanding. Wait a
-                // full interval after a stall instead of replaying a backlog.
-                for _ in 0..20 {
+                // Wait a full interval after a stall rather than replaying a backlog.
+                for _ in 0..periods {
                     if deadline.saturating_duration_since(Instant::now()) < PERIOD
                         || cancel.recv_timeout(PERIOD) != Err(RecvTimeoutError::Timeout)
                     {

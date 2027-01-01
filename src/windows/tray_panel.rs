@@ -23,6 +23,7 @@ pub(super) enum Panel {
     Settings { editing: bool },
     Tuning(Tune),
     Mix,
+    Pilot,
     Closing,
 }
 
@@ -77,6 +78,7 @@ impl Panel {
             2 if matches!(
                 self,
                 Self::Mix
+                    | Self::Pilot
                     | Self::Settings { editing: true }
                     | Self::Tuning(Tune::Starting | Tune::Editing | Tune::Pausing | Tune::Resuming)
             ) =>
@@ -93,6 +95,15 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_requires_no_clicks_or_editor_and_closes_the_gate_on_exit() {
+        let panel = Panel::Pilot;
+        assert_eq!(panel.action(), None);
+        assert_eq!(panel.select(panel, 2), Ok(Some(Event::Interrupted)));
+        assert!(panel.acknowledged(Change::Active(true)).is_none());
+        assert!(panel.select(panel, 3).is_err());
+    }
 
     #[test]
     fn mixed_trial_offers_only_exit_and_sets_the_stop_flag_immediately() {

@@ -54,6 +54,11 @@ mod mx_wheel;
 pub mod output;
 #[cfg(any(windows, test))]
 pub mod pane_trial;
+#[cfg(any(windows, test))]
+#[cfg_attr(windows, allow(unsafe_code))]
+pub mod pilot_metrics;
+#[cfg(any(windows, test))]
+pub mod pilot_trial;
 pub mod probe;
 pub mod properties;
 pub mod reachability;

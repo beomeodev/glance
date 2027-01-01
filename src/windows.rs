@@ -50,8 +50,8 @@ pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;
 pub use query::{
     ProbeError, apply_trial, desk_trial, event_trial, focus_trial, hold_trial, ime_trial,
-    key_trial, light_trial, live_trial, mix_trial, mode_trial, preflight, properties, recover,
-    status_trial, tray_trial, tune_trial,
+    key_trial, light_trial, live_trial, mix_trial, mode_trial, pilot_trial, preflight, properties,
+    recover, status_trial, tray_trial, tune_trial,
 };
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};

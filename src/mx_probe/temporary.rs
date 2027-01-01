@@ -1,4 +1,4 @@
-//! The only writable MX trial. The GET-only probe does not construct or
+//! The shared, temporary MX reporting transaction. The GET-only probe does not construct or
 //! accept these commands. No destination, persistence or raw XY changes.
 use super::{Packet, Summary, TARGETS, WheelMode};
 use crate::{mx_reports::Reports, mx_signals::Capture};
@@ -142,7 +142,7 @@ enum Stop<E> {
 }
 
 pub(crate) struct Outcome<E> {
-    signals: Capture,
+    signals: Option<Capture>,
     attempted: usize,
     enabled: usize,
     restored: usize,
@@ -161,7 +161,7 @@ impl<E> Outcome<E> {
         self.stop.is_none()
             && self.cleanup.is_none()
             && self.enabled == N
-            && self.signals.passed()
+            && self.signals.as_ref().is_none_or(Capture::passed)
             && self.restored == N
     }
 }
@@ -170,13 +170,20 @@ impl<E: fmt::Debug> fmt::Display for Outcome<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "MX temp | enabled={}/3 | restored={}/{} | result={}",
+            "MX {} | enabled={}/3 | restored={}/{} | result={}",
+            if self.signals.is_some() {
+                "temp"
+            } else {
+                "lifecycle"
+            },
             self.enabled,
             self.restored,
             self.attempted,
             if self.passed() { "MATCH" } else { "CHECK" }
         )?;
-        writeln!(f, "{}", self.signals)?;
+        if let Some(signals) = &self.signals {
+            writeln!(f, "{signals}")?;
+        }
         for (i, name) in ["Back", "Forward", "Thumb"].into_iter().enumerate() {
             if i > 0 {
                 write!(f, " | ")?;
@@ -242,11 +249,7 @@ fn start<H: Host>(
         }
         report.enabled += 1;
     }
-    host.observe(
-        Reports::new(d.slot, d.controls, Some(d.battery), Some(d.wheel)),
-        &mut report.signals,
-    )
-    .map_err(Stop::Transport)
+    Ok(())
 }
 
 fn release<H: Host>(
@@ -288,8 +291,33 @@ fn release<H: Host>(
 
 pub(crate) fn run<H: Host>(host: &mut H, initial: Snapshot) -> Outcome<H::Error> {
     let d = initial.device;
+    let mut signals = Capture::new(d.slot, d.controls);
+    let mut report = transaction(host, initial, false, |host, routes| {
+        host.observe(routes, &mut signals)
+    });
+    report.signals = Some(signals);
+    report
+}
+
+/// For daily-use actions require precisely the diverted readbacks recorded
+/// on ccba5e5. The guided diagnostic accepts either form of self-mapping.
+pub(crate) fn session<H: Host>(
+    host: &mut H,
+    initial: Snapshot,
+    body: impl FnOnce(&mut H, Reports) -> Result<(), H::Error>,
+) -> Outcome<H::Error> {
+    transaction(host, initial, true, body)
+}
+
+fn transaction<H: Host>(
+    host: &mut H,
+    initial: Snapshot,
+    strict: bool,
+    body: impl FnOnce(&mut H, Reports) -> Result<(), H::Error>,
+) -> Outcome<H::Error> {
+    let d = initial.device;
     let mut report = Outcome {
-        signals: Capture::new(d.slot, d.controls),
+        signals: None,
         attempted: 0,
         enabled: 0,
         restored: 0,
@@ -299,7 +327,18 @@ pub(crate) fn run<H: Host>(host: &mut H, initial: Snapshot) -> Outcome<H::Error>
         stop: None,
         cleanup: None,
     };
-    report.stop = start(host, initial, &mut report).err();
+    report.stop = start(host, initial, &mut report)
+        .and_then(|()| {
+            if strict && report.on != [Some((1, 0)); N] {
+                return Err(Stop::Readback);
+            }
+            body(
+                host,
+                Reports::new(d.slot, d.controls, Some(d.battery), Some(d.wheel)),
+            )
+            .map_err(Stop::Transport)
+        })
+        .err();
     if report.attempted != 0 {
         match host.refresh(d.slot) {
             Ok(Some(fresh)) if fresh.device == d => {

@@ -27,6 +27,7 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 use std::time::{Duration, Instant};
+pub(super) use temp::PilotListener;
 pub use temp::run_mx_temp;
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{

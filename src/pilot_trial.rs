@@ -1,0 +1,205 @@
+//! A bounded tray run has no required clicks. Report the actions that really
+//! occurred, independently of the device lifecycle and the resource samples.
+use crate::{
+    desk_trial, mx_probe,
+    mx_reports::{Reports, Route},
+    pilot_metrics,
+};
+use std::fmt;
+
+pub(crate) const SECONDS: u64 = 120;
+const MAX_CLICK_MS: u64 = 1_500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Down,
+    Up,
+    Desktop,
+}
+
+struct Press {
+    at: u64,
+    action: Action,
+    generation: Option<u8>,
+    foreground: usize,
+}
+
+pub(crate) struct Buttons {
+    routes: Reports,
+    held: Option<Press>,
+}
+
+impl Buttons {
+    pub(crate) fn new(routes: Reports) -> Self {
+        Self { routes, held: None }
+    }
+
+    // An empty CID set is the release. A press across an unarmed interval
+    // (including mode readback) cannot create a new click on re-arm.
+    pub(crate) fn observe(
+        &mut self,
+        bytes: &[u8; 20],
+        now: u64,
+        generation: Option<u8>,
+        foreground: impl FnOnce() -> usize,
+    ) -> Result<Option<Action>, &'static str> {
+        match self.routes.route(bytes) {
+            Route::Background | Route::Wheel { .. } => return Ok(None),
+            Route::Stop => return Err("UnexpectedReport"),
+            Route::Button => {}
+        }
+        if bytes[6..12] != [0; 6] {
+            return Err("OverlappingButtons");
+        }
+        let action = match u16::from_be_bytes([bytes[4], bytes[5]]) {
+            0 => {
+                let Some(p) = self.held.take() else {
+                    return Ok(None);
+                };
+                if generation.is_none()
+                    || generation != p.generation
+                    || !matches!(now.checked_sub(p.at), Some(0..=MAX_CLICK_MS))
+                    || (p.action == Action::Desktop
+                        && (p.foreground == 0 || p.foreground != foreground()))
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(p.action));
+            }
+            0x53 => Action::Down,
+            0x56 => Action::Up,
+            0xc3 => Action::Desktop,
+            _ => return Err("UnknownButton"),
+        };
+        if let Some(previous) = &self.held {
+            return if previous.action == action {
+                Ok(None)
+            } else {
+                Err("MissingRelease")
+            };
+        }
+        self.held = Some(Press {
+            at: now,
+            action,
+            generation,
+            foreground: if action == Action::Desktop {
+                foreground()
+            } else {
+                0
+            },
+        });
+        Ok(None)
+    }
+}
+
+pub struct Summary {
+    pub(crate) desk: desk_trial::Summary,
+    pub(crate) actions: [usize; 3],
+    pub(crate) resources: pilot_metrics::Summary,
+}
+
+impl Summary {
+    pub fn expected_attempts(&self) -> usize {
+        // Exactly one session. Substitute the complete MX lifecycle for the
+        // battery-only scan counted in the shared keyboard dashboard.
+        let n = self.desk.expected_attempts();
+        if n == 0 {
+            0
+        } else {
+            n - (6 + mx_probe::POWER_REQUESTS) + mx_probe::temporary::SUCCESS_ATTEMPTS
+        }
+    }
+
+    pub fn passed(&self) -> bool {
+        // An idle run is valid. Only a verified MX return can build Summary.
+        self.desk.passed()
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.desk)?;
+        let [down, up, desktop] = self.actions;
+        writeln!(
+            f,
+            "Optional actions | volume down={down} up={up} Win+D sent={desktop} | wheel=Native (no injection)"
+        )?;
+        write!(f, "{}", self.resources)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn buttons() -> Buttons {
+        Buttons::new(Reports::new(2, 9, Some(8), Some(16)))
+    }
+    fn button(cid: u8) -> [u8; 20] {
+        let mut packet = [0; 20];
+        packet[..6].copy_from_slice(&[0x11, 2, 9, 0, 0, cid]);
+        packet
+    }
+
+    #[test]
+    fn optional_clicks_in_any_order_include_idle_and_duplicate_notifications() {
+        let mut b = buttons();
+        for (i, (cid, action)) in [
+            (0xc3, Action::Desktop),
+            (0x56, Action::Up),
+            (0x56, Action::Up),
+            (0x53, Action::Down),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = i as u64 * 100;
+            let mut observe =
+                |cid, time| b.observe(&button(cid), t + time, Some(1), || 11).unwrap();
+            assert_eq!(observe(0, 0), None);
+            assert_eq!(observe(cid, 10), None);
+            assert_eq!(observe(cid, 20), None);
+            assert_eq!(observe(0, 30), Some(action));
+            assert_eq!(observe(0, 31), None);
+        }
+    }
+
+    #[test]
+    fn no_late_click_or_desktop_after_interruption_or_focus_change() {
+        for (start, end, at, first, last) in [
+            (None, Some(1), 25, 88, 88),
+            (Some(1), None, 25, 88, 88),
+            (Some(1), Some(3), 25, 88, 88),
+            (Some(1), Some(1), 1501, 88, 88),
+            (Some(1), Some(1), 20, 88, 99),
+            (Some(1), Some(1), 20, 0, 0),
+        ] {
+            let mut b = buttons();
+            assert_eq!(b.observe(&button(0xc3), 0, start, || first), Ok(None));
+            assert_eq!(b.observe(&button(0), at, end, || last), Ok(None));
+        }
+    }
+
+    #[test]
+    fn invalid_reports_stop_and_wheel_never_triggers_an_action() {
+        for (i, v) in [
+            (0, 0x10),
+            (1, 3),
+            (2, 7),
+            (3, 0x21),
+            (4, 1),
+            (5, 0x50),
+            (6, 1),
+            (11, 1),
+        ] {
+            let mut p = button(0x56);
+            p[i] = v;
+            assert!(buttons().observe(&p, 1, Some(1), || 0).is_err());
+        }
+        let mut b = buttons();
+        let mut wheel = button(0);
+        wheel[2] = 16;
+        assert_eq!(b.observe(&wheel, 0, Some(1), || 0), Ok(None));
+        assert_eq!(b.observe(&button(0x53), 2, Some(1), || 0), Ok(None));
+        assert!(b.observe(&button(0x56), 3, Some(1), || 0).is_err());
+    }
+}

@@ -105,6 +105,10 @@ impl Tray {
         Self::start(Panel::Tuning(Tune::Starting))
     }
 
+    pub(super) fn open_pilot() -> Result<Self, u32> {
+        Self::start(Panel::Pilot)
+    }
+
     pub(super) fn open_mix() -> Result<Self, u32> {
         Self::start(Panel::Mix)
     }
@@ -125,7 +129,10 @@ impl Tray {
         let (ready, opened) = sync_channel(0);
         // Leave room for sparse battery notices alongside an editor/menu
         // result. A full queue interrupts the trial instead of blocking I/O.
-        let capacity = if matches!(initial, Panel::Tuning(Tune::Resuming) | Panel::Mix) {
+        let capacity = if matches!(
+            initial,
+            Panel::Tuning(Tune::Resuming) | Panel::Mix | Panel::Pilot
+        ) {
             8
         } else {
             1
@@ -285,6 +292,10 @@ impl Ui {
 
 fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
     let (title, label) = match panel {
+        Panel::Pilot => (
+            w!("Glance  ·  K100과 MX 통합 실행"),
+            w!("별도 조작 없이 2분 후 자동 종료"),
+        ),
         Panel::Mix => (
             w!("Glance  ·  K100 조명과 MX 음량"),
             w!("뒤로 한 번 → 음량 표시 → 앞으로 한 번"),
@@ -404,6 +415,7 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
         Panel::Hardware(_) | Panel::Tuning(Tune::Paused) => "Glance · 일시 중지됨",
         Panel::Settings { .. } => "Glance · 설정 시험",
         Panel::Tuning(_) => "Glance · K100 조명",
+        Panel::Pilot => "Glance · K100과 MX 통합 실행",
         Panel::Mix => "Glance · K100 조명과 MX 음량",
         Panel::Closing => "",
     };
