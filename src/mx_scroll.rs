@@ -2,7 +2,7 @@
 //! is forwarded. A send is not a pass: the local browser page must report
 //! actual native travel in the same directions and a quiet interval.
 use crate::{
-    mx_probe::{WheelInfo, WheelMode},
+    mx_probe::WheelInfo,
     mx_reports::{Reports, Route},
     mx_wheel::{Rotation, WHEEL_DELTA},
 };
@@ -71,12 +71,7 @@ impl Trial {
     // Only the mode, scale and orientation actually observed in a053e41.
     // An already-native mouse must never get duplicate synthetic scrolling.
     pub(crate) fn new(reports: Reports, info: WheelInfo) -> Option<Self> {
-        if info.mode != WheelMode::Diverted
-            || info.native != 18
-            || info.diverted != 120
-            || info.inverted
-            || info.positive_right
-        {
+        if !info.observed() {
             return None;
         }
         Some(Self {

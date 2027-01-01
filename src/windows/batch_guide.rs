@@ -1,5 +1,6 @@
-//! One native window for consent and both cable changes. Wait only for
+//! One native window for consent and cable or power changes. Wait only for
 //! messages, with no device handles open while the user gets ready.
+use crate::mx_batch::Kind;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::{
@@ -155,9 +156,9 @@ impl Guide {
         }
     }
 
-    pub(super) fn ready(&mut self, step: usize) -> Result<bool, u32> {
-        let (label, action) = match step {
-            1 => (
+    pub(super) fn ready(&mut self, trial: Kind, step: usize) -> Result<bool, u32> {
+        let (label, action) = match (trial, step) {
+            (Kind::Cable, 1) => (
                 w!(
                     "1 / 3     마우스에서 충전 케이블을 빼고 포인터를 움직여 보세요.\r\n\r\n\
                     Logi Options+는 종료하고 Bolt 수신기는 꽂아 두세요.\r\n\
@@ -168,7 +169,7 @@ impl Guide {
                 ),
                 w!("동의하고 시작"),
             ),
-            2 => (
+            (Kind::Cable, 2) => (
                 w!("2 / 3     마우스에 USB-C 충전 케이블을 연결하세요.\r\n\r\n\
                     전원이 들어오는 충전 케이블을 사용하세요.\r\n\
                     Bolt 수신기는 그대로 두세요.\r\n\r\n\
@@ -176,12 +177,33 @@ impl Guide {
                     배터리가 이미 가득 찼어도 진행할 수 있습니다."),
                 w!("연결 완료  (Enter)"),
             ),
-            3 => (
+            (Kind::Cable, 3) => (
                 w!("3 / 3     마우스에서 USB-C 충전 케이블을 빼세요.\r\n\r\n\
                     Bolt 수신기는 그대로 두세요.\r\n\r\n\
                     3초 정도 기다린 뒤 ‘분리 완료’를 누르세요.\r\n\
                     마지막 조회 후 결과가 콘솔에 표시됩니다."),
                 w!("분리 완료  (Enter)"),
+            ),
+            (Kind::PowerCycle, 1) => (
+                w!("1 / 2     다음 화면까지 마우스 전원을 켜 두세요.\r\n\
+                    Logi Options+를 종료하고 충전 케이블을 빼세요.\r\n\
+                    Bolt 수신기와 연결 채널은 그대로 두세요.\r\n\
+                    전원을 끄면 버튼·휠의 임시 설정이 풀릴 수 있습니다.\r\n\r\n\
+                    전원 전환 전후에 각각 Bolt C548은 최대 6회,\r\n\
+                    MX Master 3S B034는 최대 20회 조회합니다.\r\n\
+                    Glance는 입력을 보내거나 설정을 바꾸지 않습니다.\r\n\
+                    포인터가 잘 움직이면 두 차례 조회에 동의하시겠어요?"),
+                w!("동의하고 시작"),
+            ),
+            (Kind::PowerCycle, 2) => (
+                w!("2 / 2     이제 마우스 바닥의 전원 스위치만 끄세요.\r\n\r\n\
+                    5초 기다렸다가 마우스를 다시 켜세요.\r\n\
+                    채널 버튼은 누르지 말고 Bolt 수신기는 꽂아 두세요.\r\n\
+                    Logi Options+는 계속 꺼 두세요.\r\n\r\n\
+                    포인터가 정상으로 움직일 때까지 기다린 뒤\r\n\
+                    ‘다시 켰음’을 클릭하거나 Enter를 누르세요.\r\n\
+                    중단하려면 Esc를 누르세요."),
+                w!("다시 켰음  (Enter)"),
             ),
             _ => return Err(ERROR_INVALID_PARAMETER),
         };
@@ -195,18 +217,23 @@ impl Guide {
             SetForegroundWindow(self.hwnd);
             SetFocus(if step == 1 { self.cancel } else { self.next });
             UpdateWindow(self.hwnd);
-            let result = self.wait(step);
+            let result = self.wait(trial, step);
             ShowWindow(self.hwnd, SW_HIDE);
             result
         }
     }
 
-    fn wait(&self, step: usize) -> Result<bool, u32> {
+    fn wait(&self, trial: Kind, step: usize) -> Result<bool, u32> {
         // SAFETY: filter to the guide and its children on the creating thread.
         // A held key or a second click must not acknowledge the next phase.
         unsafe {
             let shown = Instant::now();
-            let debounce = Duration::from_millis(GetDoubleClickTime().into());
+            // A minimum delay rejects an accidental early confirmation. Only
+            // the user can attest to the switch position during this interval.
+            let debounce = match trial {
+                Kind::Cable => Duration::from_millis(GetDoubleClickTime().into()),
+                Kind::PowerCycle => Duration::from_secs(5),
+            };
             let mut msg = MSG::default();
             while !super::console::interrupted()
                 && GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != STOPPED

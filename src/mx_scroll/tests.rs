@@ -1,4 +1,5 @@
 use super::*;
+use crate::mx_probe::WheelMode;
 
 fn info() -> WheelInfo {
     WheelInfo {

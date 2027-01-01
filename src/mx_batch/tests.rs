@@ -1,7 +1,7 @@
 use super::*;
 use crate::mx_probe::{WheelInfo, WheelMode};
 
-fn cycle() -> [BatchSample; STEPS] {
+fn cycle() -> [BatchSample; CABLE_STEPS] {
     let unplugged = BatchSample {
         percent: Some(95),
         status: 0,
@@ -31,8 +31,8 @@ fn cycle() -> [BatchSample; STEPS] {
     ]
 }
 
-fn run(samples: [BatchSample; STEPS]) -> Batch {
-    let (batch, result) = Batch::collect::<()>(|step, expected| {
+fn run(samples: [BatchSample; CABLE_STEPS]) -> Batch {
+    let (batch, result) = Batch::collect::<()>(Kind::Cable, |step, expected| {
         assert_eq!(expected, (step > 1).then_some(2));
         Ok(Some((2, samples[step - 1])))
     });
@@ -70,7 +70,7 @@ fn neither_cable_nor_status_alone_is_enough() {
         samples[1].status = status;
         assert_eq!(run(samples).passed(), matches!(status, 1 | 3));
     }
-    for i in 0..STEPS {
+    for i in 0..CABLE_STEPS {
         let mut samples = cycle();
         samples[i].external = None;
         assert!(!run(samples).passed());
@@ -116,9 +116,9 @@ fn temporary_changes_also_fail_even_if_the_last_snapshot_matches_the_first() {
 
 #[test]
 fn abort_and_missing_or_changed_pairing_never_offer_the_next_step_or_pass() {
-    for stop in 1..=STEPS {
+    for stop in 1..=CABLE_STEPS {
         for cancel in [false, true] {
-            let (batch, result) = Batch::collect(|step, _| {
+            let (batch, result) = Batch::collect(Kind::Cable, |step, _| {
                 assert!(step <= stop);
                 if step == stop {
                     if cancel { Err("stop") } else { Ok(None) }
@@ -136,10 +136,94 @@ fn abort_and_missing_or_changed_pairing_never_offer_the_next_step_or_pass() {
             );
         }
     }
-    let (batch, _) = Batch::collect::<()>(|step, _| {
+    let (batch, _) = Batch::collect::<()>(Kind::Cable, |step, _| {
         assert!(step <= 2);
         Ok(Some((step as u8, cycle()[step - 1])))
     });
     assert_eq!(batch.samples.len(), 1);
     assert!(!batch.passed());
+}
+
+fn power_pair(before: BatchSample, after: BatchSample) -> Batch {
+    let (batch, result) = Batch::collect::<()>(Kind::PowerCycle, |step, expected| {
+        assert_eq!(expected, (step == 2).then_some(2));
+        Ok(Some((2, [before, after][step - 1])))
+    });
+    result.unwrap();
+    batch
+}
+
+#[test]
+fn a_reset_before_the_first_read_cannot_pass_as_retained_settings() {
+    let sample = cycle()[0];
+    for i in 0..3 {
+        let mut reset = sample;
+        reset.buttons[i].1 &= !1;
+        let pair = power_pair(reset, reset);
+        assert!(!pair.passed());
+        assert_eq!(
+            pair.to_string().matches("observedSettings=false").count(),
+            2
+        );
+        assert!(
+            pair.to_string()
+                .contains("buttons=SAME wheel=SAME | switch=manual | result=CHECK")
+        );
+        let pair = power_pair(sample, reset);
+        assert!(!pair.passed());
+        assert!(pair.to_string().contains("buttons=CHANGED wheel=SAME"));
+    }
+    let mut remapped = sample;
+    remapped.buttons[0].2 = 0x0056;
+    assert!(!power_pair(remapped, remapped).passed());
+    let mut native = sample;
+    native.wheel.mode = WheelMode::Native;
+    assert!(!power_pair(native, native).passed());
+    let text = power_pair(sample, native).to_string();
+    assert!(text.contains("buttons=SAME wheel=CHANGED"));
+    assert!(text.contains("Before | reporting/mapping Back=0101/0053 Forward=0101/0056 Thumb=0111/00C3 | wheel=Diverted"));
+    assert!(text.contains("wheel=Native resolution=18/120"));
+}
+
+#[test]
+fn power_cycle_requires_unplugged_samples_and_tolerates_battery_drain() {
+    let sample = cycle()[0];
+    let mut after = sample;
+    after.percent = Some(90);
+    assert!(power_pair(sample, after).passed());
+    for external in [None, Some(1)] {
+        after.external = external;
+        assert!(!power_pair(sample, after).passed());
+        assert!(!power_pair(after, sample).passed());
+    }
+    after.external = Some(0);
+    after.status = 1;
+    assert!(!power_pair(sample, after).passed());
+}
+
+#[test]
+fn power_cycle_stops_with_only_the_valid_prefix_on_cancel_or_pairing_change() {
+    for failed_step in 1..=2 {
+        let (pair, result) = Batch::collect(Kind::PowerCycle, |step, _| {
+            assert!(step <= failed_step);
+            if step == failed_step {
+                Err("cancel")
+            } else {
+                Ok(Some((2, cycle()[0])))
+            }
+        });
+        assert_eq!(result, Err("cancel"));
+        assert!(!pair.passed());
+        assert_eq!(pair.samples.len(), failed_step - 1);
+        assert!(
+            pair.to_string()
+                .contains("buttons=INCOMPLETE wheel=INCOMPLETE")
+        );
+        assert!(!pair.to_string().contains("After |"));
+    }
+    let (pair, _) = Batch::collect::<()>(Kind::PowerCycle, |step, _| {
+        Ok(Some((step as u8, cycle()[0])))
+    });
+    assert_eq!(pair.samples.len(), 1);
+    assert!(!pair.passed());
 }

@@ -9,7 +9,7 @@ use crate::{
     bolt_device::{self, Report, Role, Status},
     conflict::BoltControllers,
     devices::{Collection, Interface},
-    mx_batch::Batch,
+    mx_batch::{Batch, Kind},
     mx_input, mx_probe,
     mx_reports::Reports,
     mx_scroll,
@@ -270,15 +270,23 @@ pub(super) fn power_snapshot() -> Result<crate::status_trial::Power, BoltError> 
     })
 }
 
-/// Single consent covers three read-only snapshots of one receiver. Wait
-/// without holding either vendor collection, and never replay an input trial.
 pub fn run_mx_batch() -> Result<bool, BoltError> {
+    run_snapshots(Kind::Cable)
+}
+
+pub fn run_mx_cycle() -> Result<bool, BoltError> {
+    run_snapshots(Kind::PowerCycle)
+}
+
+/// One consent, fresh read-only snapshots of one receiver. Release both
+/// vendor collections before prompting for any cable or power change.
+fn run_snapshots(kind: Kind) -> Result<bool, BoltError> {
     clear_before_prompt()?;
     let _guard = console::Guard::install().map_err(BoltError::Console)?;
     let mut guide = super::batch_guide::Guide::open().map_err(BoltError::Guide)?;
     let mut initial = None;
-    let (batch, outcome) = Batch::collect(|step, expected_slot| {
-        if !guide.ready(step).map_err(BoltError::Guide)? || console::interrupted() {
+    let (batch, outcome) = Batch::collect(kind, |step, expected_slot| {
+        if !guide.ready(kind, step).map_err(BoltError::Guide)? || console::interrupted() {
             return Err(BoltError::Cancelled);
         }
         if initial.is_none() {
@@ -310,6 +318,8 @@ pub fn run_mx_batch() -> Result<bool, BoltError> {
         );
         if reading.is_none() {
             println!("Step {step} incomplete. {report}");
+        } else if attempts != 6 + mx_probe::BATCH_REQUESTS {
+            return Err(BoltError::RequestCount);
         }
         Ok(reading)
     });

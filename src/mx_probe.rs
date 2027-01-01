@@ -12,6 +12,8 @@ const CONTROLS: u16 = 0x1b04;
 const THUMB_WHEEL: u16 = 0x2150;
 const TARGETS: [u16; 3] = [0x0053, 0x0056, 0x00c3];
 const MAX_CONTROLS: usize = 12;
+// Temporary reporting and default CID mapping seen on the user's B034.
+const REPORTING: [u16; 3] = [0x0101, 0x0101, 0x0111];
 // Ping, two possible battery lookups, capabilities, status, controls lookup,
 // count, per-control descriptors and at most three current reporting flags.
 // The wheel lookup and up to two wheel GETs require exactly eight controls,
@@ -49,7 +51,18 @@ pub(crate) struct WheelInfo {
     pub(crate) mode: WheelMode,
 }
 
-/// Only fields needed across cable states. A sample cannot authorize actions.
+impl WheelInfo {
+    /// Mode, scale and orientation actually observed in a053e41.
+    pub(crate) fn observed(&self) -> bool {
+        self.mode == WheelMode::Diverted
+            && self.native == 18
+            && self.diverted == 120
+            && !self.inverted
+            && !self.positive_right
+    }
+}
+
+/// Only fields needed across cable or power states. A sample cannot authorize actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BatchSample {
     pub(crate) percent: Option<u8>,
@@ -59,6 +72,17 @@ pub(crate) struct BatchSample {
     /// (descriptor flags, reporting flags, mapped CID) in TARGETS order.
     pub(crate) buttons: [(u16, u16, u16); 3],
     pub(crate) wheel: WheelInfo,
+}
+
+impl BatchSample {
+    pub(crate) fn observed_settings(&self) -> bool {
+        self.buttons
+            .iter()
+            .zip(TARGETS)
+            .zip(REPORTING)
+            .all(|((&button, cid), flags)| button == (0x0531, flags, cid))
+            && self.wheel.observed()
+    }
 }
 
 pub(crate) enum Packet {
@@ -282,12 +306,7 @@ impl Summary {
         if self.protocol != Some((4, 5)) || self.count != Some(8) {
             return None;
         }
-        for ((button, cid), flags) in self
-            .buttons
-            .iter()
-            .zip(TARGETS)
-            .zip([0x0101, 0x0101, 0x0111])
-        {
+        for ((button, cid), flags) in self.buttons.iter().zip(TARGETS).zip(REPORTING) {
             if button.flags != Some(0x0531) || button.reporting != Some((flags, cid)) {
                 return None;
             }

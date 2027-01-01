@@ -1,4 +1,5 @@
 use super::*;
+use crate::mx_batch::{Batch, Kind};
 use std::collections::VecDeque;
 
 const NONCE: u8 = 0x71;
@@ -671,7 +672,7 @@ fn invalid_mode_stale_status_and_transport_failure_do_not_publish_wheel_info() {
 #[test]
 fn cable_cycle_uses_three_independent_bounded_scans_and_one_summary() {
     let mut attempts = 0;
-    let (batch, result) = crate::mx_batch::Batch::collect::<()>(|step, expected| {
+    let (batch, result) = Batch::collect::<()>(Kind::Cable, |step, expected| {
         let fresh = table(2, EMPTY);
         let slot = fresh.observed_slot().unwrap();
         assert!(expected.is_none_or(|old| old == slot));
@@ -697,6 +698,49 @@ fn cable_cycle_uses_three_independent_bounded_scans_and_one_summary() {
     let text = batch.to_string();
     assert_eq!(text.lines().count(), 1);
     assert!(!text.contains("private"));
+}
+
+#[test]
+fn power_cycle_rediscovers_all_indices_and_observes_resets_without_writing_settings() {
+    // Synthetic before/after snapshots. The user operates the switch; the
+    // two reads alone cannot prove an intervening wireless disconnection.
+    for reset in [false, true] {
+        let mut attempts = 0;
+        let (batch, result) = Batch::collect::<()>(Kind::PowerCycle, |step, expected| {
+            let fresh = table(2, EMPTY);
+            let slot = fresh.observed_slot().unwrap();
+            assert_eq!(expected, (step == 2).then_some(slot));
+            let (battery, controls, wheel) = [(8, 9, 16), (12, 6, 19)][step - 1];
+            let mut io = Script::unified(slot, battery);
+            io.steps[3].1 = vec![95, 8, 0, 0];
+            observed_buttons(&mut io, controls);
+            let lost = reset && step == 2;
+            if lost {
+                // Clear temporary diversion on all three buttons.
+                for (_, payload) in io.steps.iter_mut().rev().take(3) {
+                    payload[2] &= !1;
+                }
+            }
+            io.expect([0, 0, 0x21, 0x50], &[wheel, 0, 0]);
+            io.expect([wheel, 0, 0, 0], &[0, 18, 0, 120, 0]);
+            io.expect([wheel, 1, 0, 0], &[u8::from(!lost), 0]);
+            let mouse = inspect(&mut io, &fresh, NONCE, WheelQuery::Batch)
+                .unwrap()
+                .unwrap();
+            assert!(io.steps.is_empty());
+            assert_eq!(mouse.requests(), BATCH_REQUESTS);
+            assert_eq!(mouse.action_index(), (!lost).then_some(controls));
+            attempts += fresh.requests() + mouse.requests();
+            Ok(Some((slot, mouse.batch_sample().unwrap())))
+        });
+        result.unwrap();
+        assert_eq!(attempts, 52);
+        assert_eq!(batch.passed(), !reset);
+        let text = batch.to_string();
+        let comparison = if reset { "CHANGED" } else { "SAME" };
+        assert!(text.contains(&format!("buttons={comparison} wheel={comparison}")));
+        assert!(!text.contains("private"));
+    }
 }
 
 #[test]
