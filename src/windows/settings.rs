@@ -16,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const LIMIT: Duration = Duration::from_secs(300);
 
-fn preview_path() -> Result<PathBuf, Error> {
+fn preview_path(create: bool) -> Result<PathBuf, Error> {
     let mut root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(Error::Location)?);
     let Some(Component::Prefix(prefix)) = root.components().next() else {
         return Err(Error::Location);
@@ -29,7 +29,8 @@ fn preview_path() -> Result<PathBuf, Error> {
     }
     for child in ["Glance", "Tests"] {
         root.push(child);
-        if let Err(e) = fs::create_dir(&root)
+        if create
+            && let Err(e) = fs::create_dir(&root)
             && e.kind() != std::io::ErrorKind::AlreadyExists
         {
             return Err(Error::Location);
@@ -42,13 +43,17 @@ fn preview_path() -> Result<PathBuf, Error> {
     Ok(root.join("settings-preview.toml"))
 }
 
+pub(super) fn saved_lights() -> Result<crate::config::Lights, Error> {
+    crate::settings_trial::saved_lights(&preview_path(false)?)
+}
+
 pub fn settings_test() -> Result<Summary, Error> {
     let _instance = single_instance().map_err(Error::Windows)?;
     if !confirm::confirm_settings() {
         return Err(Error::Cancelled);
     }
     let _guard = console::Guard::install().map_err(Error::Windows)?;
-    let mut session = Session::start(preview_path()?)?;
+    let mut session = Session::start(preview_path(true)?)?;
     let tray = Tray::open_settings().map_err(Error::Windows)?;
     let deadline = Instant::now() + LIMIT;
     let stop = || console::interrupted() || tray.interrupted() || Instant::now() >= deadline;

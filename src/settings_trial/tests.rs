@@ -27,6 +27,33 @@ impl Drop for Folder {
 }
 
 #[test]
+fn apply_reads_only_saved_lights_and_never_creates_or_repairs_a_preview() {
+    let folder = Folder::new();
+    let path = folder.path();
+    assert_eq!(saved_lights(&path), Err(Error::Missing));
+    assert!(!path.exists());
+    let mut initial = Config::default();
+    initial.lights.colors.orange = [200, 90, 10];
+    initial.save(&path).unwrap();
+    let mut editor = folder.start();
+    let mut config = editor.open().unwrap();
+    config.lights.brightness_pct = 53;
+    editor.save(config.clone()).unwrap();
+    editor.open().unwrap();
+    editor.cancel(true).unwrap();
+    assert!(editor.finish(End::Exit).unwrap().passed());
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(saved_lights(&path), Ok(config.lights));
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    for invalid in [b"broken".to_vec(), vec![0; 65_537]] {
+        fs::write(&path, &invalid).unwrap();
+        assert!(matches!(saved_lights(&path), Err(Error::File(_))));
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+    }
+    assert!(matches!(saved_lights(&folder.0), Err(Error::File(_))));
+}
+
+#[test]
 fn settings_3c9f5de_matches_saved_reopened_and_cancelled_edit() {
     // The Windows report contains no field names or values. Use a synthetic
     // edit and its inverse to replay the sequence in an isolated folder.

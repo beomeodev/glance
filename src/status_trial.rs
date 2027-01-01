@@ -73,15 +73,13 @@ pub struct Summary {
 }
 
 pub(crate) fn expected_attempts(sent: usize, already_hardware: bool) -> usize {
-    // Bolt slots + MX power, K100 properties, mode entry, OPEN, writes,
-    // mode readback and, only if still Software, CLOSE + return and verify.
-    6 + crate::mx_probe::POWER_REQUESTS
-        + 3
-        + 4
-        + 1
-        + sent
-        + 1
-        + if already_hardware { 0 } else { 3 }
+    6 + crate::mx_probe::POWER_REQUESTS + keyboard_attempts(sent, already_hardware)
+}
+
+pub(crate) fn keyboard_attempts(sent: usize, already_hardware: bool) -> usize {
+    // K100 properties, mode entry, OPEN, frames, mode readback and,
+    // only if still Software, CLOSE + return and verify.
+    3 + 4 + 1 + sent + 1 + if already_hardware { 0 } else { 3 }
 }
 
 impl Summary {
@@ -153,7 +151,7 @@ impl fmt::Display for Summary {
     }
 }
 
-type Step = (u64, [u8; REPORT_LEN]);
+pub(crate) type Step = (u64, [u8; REPORT_LEN]);
 
 fn schedule(power: Power, gauges: [Option<f64>; 3], locks: Locks) -> (Summary, Vec<Step>) {
     // Test-only timing. Never write these values to a user configuration.
@@ -205,23 +203,24 @@ fn schedule(power: Power, gauges: [Option<f64>; 3], locks: Locks) -> (Summary, V
     (summary, steps)
 }
 
-fn display<T: Display>(
+pub(crate) fn display<T: Display>(
     io: &mut T,
     guide: &impl HoldGuide,
-    summary: &mut Summary,
+    sent: &mut usize,
+    stopped: &mut bool,
     steps: &[Step],
 ) -> Result<(), Failure<T::Error>> {
     let start = io.now_ms();
     if !guide.begin() {
-        summary.stopped = true;
+        *stopped = true;
         return Ok(());
     }
     loop {
         if guide.cancelled() {
-            summary.stopped = true;
+            *stopped = true;
             return Ok(());
         }
-        let next = steps.get(summary.sent);
+        let next = steps.get(*sent);
         let due = start.saturating_add(next.map_or(WINDOW_MS, |s| s.0));
         let delay = due.saturating_sub(io.now_ms());
         if delay != 0 {
@@ -232,7 +231,7 @@ fn display<T: Display>(
         }
         check(io)?;
         if guide.cancelled() {
-            summary.stopped = true;
+            *stopped = true;
             return Ok(());
         }
         // Don't replay missed flashes following a stalled thread or resume.
@@ -243,7 +242,7 @@ fn display<T: Display>(
             return Ok(());
         };
         send(io, packet, due.saturating_add(HALF))?;
-        summary.sent += 1;
+        *sent += 1;
     }
 }
 
@@ -256,7 +255,7 @@ pub(crate) fn run<T: Display>(
 ) -> Result<Summary, Error<T::Error>> {
     let (mut summary, steps) = schedule(power, gauges, locks);
     let already_hardware = with_display(io, guide, &mut summary, |io, state| {
-        display(io, guide, state, &steps)
+        display(io, guide, &mut state.sent, &mut state.stopped, &steps)
     })?;
     summary.already_hardware = already_hardware;
     Ok(summary)

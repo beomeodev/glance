@@ -97,6 +97,9 @@ fn main() -> ExitCode {
         {
             settings_test()
         }
+        (Some("apply-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            apply_test()
+        }
         (Some("tray-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             tray_test()
         }
@@ -138,7 +141,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -165,6 +168,8 @@ use windows_only as pane_test;
 use windows_only as tray_test;
 #[cfg(not(windows))]
 use windows_only as settings_test;
+#[cfg(not(windows))]
+use windows_only as apply_test;
 
 #[cfg(windows)]
 fn settings_test() -> ExitCode {
@@ -192,6 +197,22 @@ fn settings_test() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(windows)]
+fn apply_test() -> ExitCode {
+    println!(
+        "P6 apply | K100 1B7C | saved preview lights | 3s sample + 15s simulated IME and idle"
+    );
+    let result = glance::windows::apply_trial();
+    let showed_guide = result.is_ok();
+    let code = dashboard_result(result, |s| {
+        (s.expected_attempts(), s.already_hardware, s.passed())
+    });
+    if showed_guide {
+        println!("Check the visible brightness, language colors and original profile.");
+    }
+    code
 }
 
 #[cfg(windows)]
@@ -762,6 +783,20 @@ fn dashboard_result<T: std::fmt::Display>(
     let summary = match result {
         Ok(summary) => summary,
         Err(ProbeError::Bolt(error)) => return bolt_error(error),
+        Err(ProbeError::Settings(_)) => {
+            check_attempts(attempts, 0);
+            eprintln!(
+                "settings-preview.toml을 읽거나 검증할 수 없습니다. settings-test에서 시험 설정을 저장해 주세요."
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(ProbeError::NoContrast) => {
+            check_attempts(attempts, 0);
+            eprintln!(
+                "한글과 영문 조명을 구분하기 어렵습니다. 시험 설정의 밝기와 두 색상을 확인해 주세요."
+            );
+            return ExitCode::FAILURE;
+        }
         Err(error) => {
             println!("Glance HID write attempts={attempts}");
             if matches!(

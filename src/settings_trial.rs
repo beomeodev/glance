@@ -140,6 +140,7 @@ impl Draft {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Error {
     File(ConfigError),
+    Missing,
     Changed,
     Location,
     Windows(u32),
@@ -211,6 +212,12 @@ fn read(file: &std::path::Path) -> Result<Option<Config>, Error> {
         }
         _ => Err(Error::File(ConfigError::Read)),
     }
+}
+
+/// A separate process may only use a validated, previously saved preview.
+/// Never substitute the editor's first-run defaults for a missing file.
+pub(crate) fn saved_lights(file: &std::path::Path) -> Result<crate::config::Lights, Error> {
+    Ok(read(file)?.ok_or(Error::Missing)?.lights)
 }
 
 impl Session {

@@ -2,6 +2,8 @@
 mod live;
 
 use super::ime_guide;
+use crate::apply_trial;
+use crate::config::Lights;
 use crate::events::{LEFT_MS, WINDOW_MS};
 use crate::light_trial::STATIC_MS;
 use crate::lights::{Language, Locks};
@@ -39,6 +41,7 @@ enum Trial {
     Ime(Arc<ime_guide::Observer>),
     Status,
     Live,
+    Apply(Lights),
 }
 
 impl Trial {
@@ -49,7 +52,12 @@ impl Trial {
             Self::Ime(_) => crate::ime_trial::WINDOW_MS / 1_000,
             Self::Status => crate::status_trial::WINDOW_MS / 1_000,
             Self::Live => crate::live_trial::WINDOW_MS / 1_000,
+            Self::Apply(_) => apply_trial::WINDOW_MS / 1_000,
         }
+    }
+
+    fn supports_escape(&self) -> bool {
+        matches!(self, Self::Status | Self::Live | Self::Apply(_))
     }
 }
 
@@ -78,6 +86,10 @@ impl Guide {
 
     pub(super) fn start_status() -> Result<Self, u32> {
         Self::launch(Trial::Status)
+    }
+
+    pub(super) fn start_apply(lights: Lights) -> Result<Self, u32> {
+        Self::launch(Trial::Apply(lights))
     }
 
     pub(super) fn start_live() -> Result<Self, u32> {
@@ -128,7 +140,7 @@ impl Guide {
         std::thread::Builder::new()
             .spawn(move || match Window::open(&trial) {
                 Ok(window) => {
-                    let locks = if matches!(trial, Trial::Status | Trial::Live) {
+                    let locks = if matches!(trial, Trial::Status | Trial::Live | Trial::Apply(_)) {
                         window.lock_snapshot()
                     } else {
                         Locks::default()
@@ -226,6 +238,37 @@ fn instructions(trial: &Trial, seconds: u64, language: Language, stage: Stage) -
         }
         (Trial::Live, elapsed) if elapsed < trial.duration_secs() => {
             live::instructions(stage, trial.duration_secs() - elapsed)
+        }
+        (Trial::Apply(lights), elapsed) if elapsed < trial.duration_secs() => {
+            let ms = elapsed * 1_000;
+            let (title, detail) = if ms >= apply_trial::ENGLISH {
+                (
+                    "영문 예시",
+                    "알파벳과 스페이스바의 색이 바뀌고\r\n위쪽 숫자 줄이 꺼지는지 보세요.".into(),
+                )
+            } else if !lights.idle_enabled {
+                (
+                    "한글 예시",
+                    "유휴 조명이 꺼져 있어 감광과 소등을 건너뜁니다.".into(),
+                )
+            } else if ms >= apply_trial::WAKE {
+                ("한글 예시 · 복귀", "처음 밝기로 돌아오는지 보세요.".into())
+            } else if ms >= apply_trial::DARK {
+                ("소등", "조명이 모두 꺼지는 구간입니다.".into())
+            } else if ms >= apply_trial::DIM {
+                (
+                    "한글 예시 · 감광",
+                    format!("저장 밝기의 {}%를 표시합니다.", lights.dim_factor_pct),
+                )
+            } else {
+                ("한글 예시", "알파벳과 위쪽 숫자 줄을 함께 보세요.".into())
+            };
+            format!(
+                "저장 밝기 {}%     ·     {title}     ·     {}초 남음\r\n\r\n\
+                 {detail}\r\n\r\n키를 누르거나 다른 창으로 이동하지 마세요.",
+                lights.brightness_pct,
+                trial.duration_secs() - elapsed
+            )
         }
         (Trial::Status, elapsed) if elapsed < trial.duration_secs() => {
             let (title, detail) = match elapsed {
@@ -346,6 +389,7 @@ impl Window {
                     Trial::Ime(_) => w!("Glance  ·  K100 날개셋 영문 복귀 시험"),
                     Trial::Status => w!("Glance  ·  K100과 MX Master 3S 상태 조명 시험"),
                     Trial::Live => w!("Glance  ·  K100 잠금 키와 유휴 조명 시험"),
+                    Trial::Apply(_) => w!("Glance  ·  K100 저장 밝기 시험"),
                 },
                 WS_POPUP | WS_CAPTION | WS_SYSMENU,
                 (GetSystemMetrics(SM_CXSCREEN) - 600) / 2,
@@ -384,7 +428,7 @@ impl Window {
             let stop = CreateWindowExW(
                 0,
                 w!("BUTTON"),
-                if matches!(trial, Trial::Status | Trial::Live) {
+                if trial.supports_escape() {
                     w!("시험 중단  (Esc)")
                 } else {
                     w!("시험 중단")
@@ -453,7 +497,7 @@ impl Window {
                 if signals.closed.load(Ordering::Acquire) || GetForegroundWindow() != self.hwnd {
                     break;
                 }
-                if matches!(trial, Trial::Status | Trial::Live)
+                if trial.supports_escape()
                     && msg.message == WM_KEYDOWN
                     && msg.wParam == usize::from(VK_ESCAPE)
                 {
@@ -533,6 +577,43 @@ impl Drop for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_guide_tracks_saved_values_and_automatic_transitions() {
+        let mut lights = crate::config::Config::default().lights;
+        lights.brightness_pct = 73;
+        lights.idle_enabled = true;
+        lights.dim_factor_pct = 27;
+        let render = |lights, second| {
+            instructions(
+                &Trial::Apply(lights),
+                second,
+                Language::Unknown,
+                Stage::Flip,
+            )
+        };
+        assert!(Trial::Apply(lights).supports_escape());
+        for second in 0..15 {
+            let text = render(lights, second);
+            assert!(text.contains("저장 밝기 73%"));
+            assert!(text.contains(&format!("{}초 남음", 15 - second)));
+            assert!(text.lines().count() <= 7);
+            let expected = match second {
+                0..=3 => "알파벳과 위쪽 숫자 줄",
+                4..=6 => "저장 밝기의 27%",
+                7..=8 => "소등",
+                9..=11 => "처음 밝기",
+                _ => "영문 예시",
+            };
+            assert!(text.contains(expected));
+        }
+        assert!(render(lights, 15).starts_with("복귀 중"));
+        lights.idle_enabled = false;
+        for second in 0..12 {
+            assert!(render(lights, second).contains("건너뜁니다"));
+        }
+        assert!(render(lights, 12).contains("영문 예시"));
+    }
 
     #[test]
     fn status_guide_counts_down_without_asking_for_input() {

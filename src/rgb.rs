@@ -66,13 +66,31 @@ pub fn language_frame(language: Language) -> [u8; REPORT_LEN] {
     let [letters_space, numbers_symbols] =
         language.zone_colors([0, 0, peak], [peak, 123, 0], [136, 0, peak]);
     let mut report = packet(&WRITE);
-    paint(&mut report, (4..=29).chain([44]), letters_space);
+    paint_language(&mut report, letters_space, numbers_symbols);
+    report
+}
+
+fn paint_language(report: &mut [u8; REPORT_LEN], letters_space: Rgb, numbers_symbols: Rgb) {
+    paint(report, (4..=29).chain([44]), letters_space);
     // Use the backslash candidate (49), leaving non-US hash (50) dark.
     paint(
-        &mut report,
+        report,
         (30..=39).chain(45..=49).chain(51..=56),
         numbers_symbols,
     );
+}
+
+/// Combine the areas exercised on 1B7C. The editor and the keyboard share
+/// one brightness calculation. No G row, top bar or logo in this trial.
+#[cfg(any(windows, test))]
+pub(crate) fn preview_frame(frame: &Frame) -> [u8; REPORT_LEN] {
+    let mut report = status_frame(frame);
+    paint_language(
+        &mut report,
+        frame.color(Key::Character('A')),
+        frame.color(Key::Character('3')),
+    );
+    paint(&mut report, 160..=189, frame.color(Key::Other));
     report
 }
 

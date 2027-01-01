@@ -46,6 +46,8 @@ pub enum ProbeError {
     Ime(ime_trial::Error<io::Error>),
     Bolt(super::BoltError),
     Status(crate::status_trial::Error<io::Error>),
+    Settings(crate::settings_trial::Error),
+    NoContrast,
     Sampling,
     Page(super::browser_page::Error),
     Browser(super::scroll_target::Error),
@@ -314,6 +316,46 @@ pub fn focus_trial() -> Result<crate::focus_trial::Summary, ProbeError> {
     result
 }
 
+fn sample_gauges() -> Result<[Option<f64>; 3], ProbeError> {
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let sampler = super::status_metrics::Sampler::start();
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = send.send(sampler.finish());
+        })
+        .map_err(|_| ProbeError::Sampling)?;
+    recv.recv_timeout(Duration::from_secs(10))
+        .map_err(|_| ProbeError::Sampling)
+}
+
+pub fn apply_trial() -> Result<crate::apply_trial::Summary, ProbeError> {
+    use crate::{apply_trial, status_trial};
+    let _instance = super::tray::single_instance().map_err(ProbeError::Guide)?;
+    if !confirm::confirm_apply() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    let lights = super::settings::saved_lights().map_err(ProbeError::Settings)?;
+    preflight()?;
+    let gauges = sample_gauges()?;
+    if console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    let guide = Guide::start_apply(lights).map_err(ProbeError::Guide)?;
+    let preview = apply_trial::Preview::prepare(lights, gauges, guide.locks())
+        .ok_or(ProbeError::NoContrast)?;
+    if guide.cancelled() || console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    confirmed_trial(|io, _| {
+        apply_trial::run(io, &guide, &preview).map_err(|error| match error {
+            status_trial::Error::Mode(reason) => ProbeError::Mode(reason),
+            reason => ProbeError::Status(reason),
+        })
+    })
+}
+
 /// Obtain both snapshots before opening the keyboard. A slow performance
 /// provider cannot delay Hardware restoration or leave an HID handle open.
 pub fn status_trial() -> Result<crate::status_trial::Summary, ProbeError> {
@@ -325,17 +367,7 @@ pub fn status_trial() -> Result<crate::status_trial::Summary, ProbeError> {
     }
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     preflight()?;
-    let (send, recv) = std::sync::mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .spawn(move || {
-            let sampler = super::status_metrics::Sampler::start();
-            std::thread::sleep(Duration::from_secs(3));
-            let _ = send.send(sampler.finish());
-        })
-        .map_err(|_| ProbeError::Sampling)?;
-    let gauges = recv
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(|_| ProbeError::Sampling)?;
+    let gauges = sample_gauges()?;
     if console::interrupted() {
         return Err(ProbeError::Cancelled);
     }

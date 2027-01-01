@@ -663,3 +663,26 @@ pub(super) fn confirm_settings() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_apply() -> bool {
+    // SAFETY: fixed, NUL-terminated strings. Only an explicit Yes opts in.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "iCUE를 종료하고 실행 창과 Glance-Recover.cmd가 있는 폴더를\r\n\
+                열어 두세요. 기존 키보드 입력과 프로필이 정상일 때만 진행하세요.\r\n\r\n\
+                앞서 저장한 시험 설정을 읽고 CPU·RAM·GPU를 약 3초간 측정합니다.\r\n\
+                K100 1B7C를 소프트웨어 모드로 전환해 15초 동안 조명을 표시한 뒤\r\n\
+                하드웨어 모드로 돌아갑니다. 설정 파일과 프로필은 바꾸지 않습니다.\r\n\r\n\
+                한글과 영문 조명 예시가 자동으로 바뀝니다. 유휴 조명이 켜져 있으면\r\n\
+                감광과 소등 후 처음 밝기로 돌아오는 과정도 보여 줍니다.\r\n\r\n\
+                안내 창을 앞에 두고 조명만 지켜보세요. 키를 누를 필요는 없습니다.\r\n\
+                중단하려면 Esc를 누르세요. 실행 창을 닫거나 USB를 분리하지 마세요.\r\n\
+                지금 시작할까요?"
+            ),
+            w!("Glance · K100 저장 밝기 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
