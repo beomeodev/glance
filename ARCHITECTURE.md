@@ -45,7 +45,7 @@ flowchart TD
 
 ### 마우스 음량 표시
 
-측면 버튼의 조절 요청이 성공하면 기본 출력에서 다시 읽은 음량과 음소거 상태를 `volume_feedback::Feedback`에 전달한다. Windows의 `VolumeOsd`는 활성 모니터 하단의 창 하나를 갱신한다. 표시가 필요할 때만 그리며 음량을 읽는 전용 타이머나 별도 프로세스를 두지 않는다. 마지막 갱신 후 1.6초가 지나면 숨긴다. 동일 수치는 숨김 시한만 연장한다.
+측면 버튼의 조절 요청이 성공하면 기본 출력에서 다시 읽은 음량과 음소거 상태를 `volume_feedback::Feedback`에 전달한다. Windows의 `VolumeOsd`는 막대를 표시할 때마다 [가상 화면의 원점이 속한 모니터](https://learn.microsoft.com/en-us/windows/win32/gdi/the-virtual-screen)를 조회하고 [주 디스플레이 플래그와 작업 영역](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-monitorinfo)을 확인한다. 이 영역의 하단 중앙에 표시창 하나를 놓고 [실제로 창이 배치된 모니터](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfromwindow)를 대조한다. Windows 표시 번호, 전경 창 위치와 마우스 위치에는 의존하지 않는다. 표시가 필요할 때만 그리며 음량을 읽는 전용 타이머나 별도 프로세스를 두지 않는다. 마지막 갱신 후 1.6초가 지나면 숨긴다. 동일 수치는 숨김 시한만 연장한다.
 
 P4 시험은 안내창의 기존 메시지 처리 시점에 `update`를 호출한다. P6 상주 루프에서는 `deadline_ms`가 있을 때만 다음 대기 시각에 반영한다. 잠금·중단·장치 전환·바탕화면 표시 전에 `dismiss`로 즉시 숨긴다. 음량 표시 실패가 음량 재조절이나 추가 키 입력을 일으키면 안 된다.
 
