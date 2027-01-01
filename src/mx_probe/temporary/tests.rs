@@ -151,7 +151,16 @@ fn three_releases_are_observed_before_verified_reverse_cleanup() {
             (0x53, 2)
         ]
     );
-    assert!(outcome.to_string().contains("sequence=MATCH"));
+    // ccba5e5 recorded the trial summary, not raw HID packets. The first
+    // line belongs to the Windows CLI, outside the portable state machine.
+    let code = if outcome.passed() { 0 } else { 3 };
+    let replay =
+        format!("{outcome}\nGlance HID write attempts={SUCCESS_ATTEMPTS}\nExitCode={code}");
+    let recorded = include_str!("../../../tests/fixtures/mx-temp-ccba5e5.txt");
+    assert_eq!(
+        replay.lines().collect::<Vec<_>>(),
+        recorded.lines().skip(1).collect::<Vec<_>>()
+    );
 }
 
 #[test]

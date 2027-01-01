@@ -1,0 +1,6 @@
+P6 MX temp | Bolt C548 MX B034 | temporarily change reporting on 3 buttons | 12s observation | restore and verify | no wheel changes
+MX temp | enabled=3/3 | restored=3/3 | result=MATCH
+Down/up: Back(0053)=1/1 Forward(0056)=1/1 Thumb(00C3)=1/1 | sequence=MATCH
+Back before=0000/0000 on=0001/0000 return=0000/0000 | Forward before=0000/0000 on=0001/0000 return=0000/0000 | Thumb before=0000/0000 on=0001/0000 return=0000/0000
+Glance HID write attempts=70
+ExitCode=0
