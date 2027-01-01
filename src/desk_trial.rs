@@ -305,6 +305,11 @@ fn observe<T: Transport, S: Sources>(
             continue;
         }
         let event = guide.wait(wait).map_err(ui)?;
+        // Preserve an explicit interruption even if the wait also reached
+        // the deadline. Expiry alone is a normal end to the observation.
+        if event == Event::Interrupted {
+            return Ok(Terminal(event));
+        }
         if guide.remaining_ms() == 0 {
             return Ok(Terminal(Event::Timeout));
         }

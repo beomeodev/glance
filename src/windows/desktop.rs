@@ -1,16 +1,24 @@
-//! One Win+D chord per confirmed thumb click. Delivery to the input queue
-//! does not prove that the shell showed the desktop or restored the guide.
-use std::ptr::{null, null_mut};
+//! Ask Explorer to show or restore the desktop without synthesizing any keys.
+//! A successful request does not prove that the shell changed the foreground.
+use std::{
+    ffi::c_void,
+    ptr::{null, null_mut},
+};
 use windows_sys::{
     Win32::{
-        Foundation::HWND,
-        System::Threading::GetCurrentProcessId,
+        Foundation::{HWND, S_OK},
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+                CoCreateInstance, CoInitializeEx, CoUninitialize,
+            },
+            Threading::GetCurrentProcessId,
+        },
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_D,
-                VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+                GetAsyncKeyState, VK_CONTROL, VK_D, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
             },
+            Shell::Shell,
             WindowsAndMessaging::{
                 FindWindowExW, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
                 GUI_SYSTEMMENUMODE, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
@@ -18,6 +26,7 @@ use windows_sys::{
             },
         },
     },
+    core::{GUID, HRESULT, IUnknown_Vtbl},
     w,
 };
 
@@ -25,9 +34,9 @@ use windows_sys::{
 pub enum Error {
     Foreground,
     KeysHeld,
-    Blocked,
-    Partial,
-    ReleaseFailed,
+    Initialize(HRESULT),
+    CreateShell(HRESULT),
+    Toggle(HRESULT),
 }
 
 fn owner(hwnd: HWND) -> Option<u32> {
@@ -66,20 +75,106 @@ pub(super) fn desktop_foreground() -> Option<HWND> {
     }
 }
 
-pub(super) fn toggle(expected: HWND) -> Result<(), Error> {
-    // SAFETY: the caller supplies the guide or the previously observed desktop.
-    // Recheck focus immediately before sending. Windows has no atomic way to
-    // bind SendInput to a foreground window.
-    unsafe {
+// shldisp.h: IShellDispatch4 inherits the methods below in order.
+// windows-sys supplies CLSID_Shell but not the interface definition.
+const IID_SHELL_DISPATCH_4: GUID = GUID::from_u128(0xefd84b2d_4bcf_4298_be25_eb542a59fbda);
+
+#[repr(C)]
+struct ShellDispatch4 {
+    base: IUnknown_Vtbl,
+    _dispatch: [usize; 4],
+    _shell_dispatch: [usize; 23],
+    _shell_dispatch_2: [usize; 9],
+    _add_to_recent: usize,
+    _windows_security: usize,
+    toggle_desktop: unsafe extern "system" fn(*mut c_void) -> HRESULT,
+}
+const _: () =
+    assert!(std::mem::offset_of!(ShellDispatch4, toggle_desktop) == 41 * size_of::<usize>());
+
+/// One reference on the calling STA. Acquire before arming any clicks so
+/// activating the COM object cannot delay a pending desktop request.
+pub(super) struct Desktop(*mut c_void);
+
+impl Desktop {
+    pub(super) fn open() -> Result<Self, Error> {
+        let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
+        // SAFETY: balance both S_OK and S_FALSE here or in Drop. The raw
+        // interface pointer keeps this owner on the initializing thread.
+        unsafe {
+            let init = CoInitializeEx(null(), flags);
+            if init < 0 {
+                return Err(Error::Initialize(init));
+            }
+            let mut ptr = null_mut();
+            let hr = CoCreateInstance(
+                &Shell,
+                null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_SHELL_DISPATCH_4,
+                &mut ptr,
+            );
+            if hr != S_OK || ptr.is_null() {
+                CoUninitialize();
+                return Err(Error::CreateShell(hr));
+            }
+            Ok(Self(ptr))
+        }
+    }
+
+    fn table(&self) -> &ShellDispatch4 {
+        // SAFETY: open obtained an owned reference to this exact interface.
+        unsafe { &**self.0.cast::<*const ShellDispatch4>() }
+    }
+
+    pub(super) fn toggle_guide(&self, expected: HWND) -> Result<(), Error> {
+        // SAFETY: the caller supplies the guide or the observed desktop.
         if expected.is_null()
-            || GetForegroundWindow() != expected
-            || (owner(expected) != Some(GetCurrentProcessId())
+            || (owner(expected) != Some(unsafe { GetCurrentProcessId() })
                 && desktop_foreground() != Some(expected))
         {
             return Err(Error::Foreground);
         }
+        self.toggle(expected, || true)
     }
-    send(expected, || true)
+
+    pub(super) fn toggle_pilot(
+        &self,
+        target: Foreground,
+        live: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
+        if Foreground::capture() != Some(target) {
+            return Err(Error::Foreground);
+        }
+        self.toggle(target.window as HWND, live)
+    }
+
+    fn toggle(&self, expected: HWND, live: impl FnOnce() -> bool) -> Result<(), Error> {
+        if !keys_up() {
+            return Err(Error::KeysHeld);
+        }
+        // SAFETY: compare the borrowed HWND right before the single request.
+        if unsafe { GetForegroundWindow() } != expected || !live() {
+            return Err(Error::Foreground);
+        }
+        // SAFETY: the method takes only the live IShellDispatch4 pointer.
+        // The shell may have acted even if a call fails. Never retry.
+        let hr = unsafe { (self.table().toggle_desktop)(self.0) };
+        if hr != S_OK {
+            return Err(Error::Toggle(hr));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: release the owned interface before leaving this STA.
+        unsafe {
+            (self.table().base.Release)(self.0);
+            CoUninitialize();
+        }
+    }
 }
 
 /// A short-lived comparison token for the opt-in tray pilot only. It owns
@@ -119,113 +214,20 @@ impl Foreground {
                 })
         }
     }
+}
 
-    pub(super) fn toggle(self, live: impl FnOnce() -> bool) -> Result<(), Error> {
-        if Self::capture() != Some(self) {
-            return Err(Error::Foreground);
-        }
-        send(self.window as HWND, live)
-    }
+/// Only a set high bit is positive evidence. Zero can also mean the input
+/// desktop is inaccessible. Never synthesize a release for the user's keys.
+pub(super) fn win_down_detected() -> bool {
+    [VK_LWIN, VK_RWIN]
+        .into_iter()
+        .any(|key| unsafe { GetAsyncKeyState(key.into()) < 0 })
 }
 
 fn keys_up() -> bool {
-    // SAFETY: inspect only the current down bit of the chord and modifiers.
-    [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_D]
-        .into_iter()
-        .all(|key| unsafe { GetAsyncKeyState(key.into()) >= 0 })
-}
-
-fn send(expected: HWND, live: impl FnOnce() -> bool) -> Result<(), Error> {
-    if !keys_up() {
-        return Err(Error::KeysHeld);
-    }
-    // SAFETY: each slice contains initialized inputs valid for this call.
-    // Windows cannot bind a SendInput batch atomically to the checked HWND.
-    unsafe {
-        if GetForegroundWindow() != expected || !live() {
-            return Err(Error::Foreground);
-        }
-        dispatch(|keys| SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32))
-    }
-}
-
-fn key(code: VIRTUAL_KEY, flags: u32) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: code,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    }
-}
-
-fn dispatch(mut send: impl FnMut(&[INPUT]) -> u32) -> Result<(), Error> {
-    let chord = [
-        key(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
-        key(VK_D, 0),
-        key(VK_D, KEYEVENTF_KEYUP),
-        key(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-    ];
-    // Never retry the chord. Release only keys left down by a partial batch.
-    let release = match send(&chord) {
-        4 => return Ok(()),
-        1 | 3 => &chord[3..],
-        2 => &chord[2..],
-        _ => return Err(Error::Blocked),
-    };
-    if send(release) == release.len() as u32 {
-        Err(Error::Partial)
-    } else {
-        Err(Error::ReleaseFailed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_chord_then_only_necessary_releases() {
-        for (sent, releases, result) in [
-            (0, 0, Err(Error::Blocked)),
-            (1, 1, Err(Error::Partial)),
-            (2, 2, Err(Error::Partial)),
-            (3, 1, Err(Error::Partial)),
-            (4, 0, Ok(())),
-        ] {
-            let mut calls = 0;
-            let actual = dispatch(|keys| {
-                calls += 1;
-                let expected = [
-                    (VK_LWIN, KEYEVENTF_EXTENDEDKEY),
-                    (VK_D, 0),
-                    (VK_D, KEYEVENTF_KEYUP),
-                    (VK_LWIN, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
-                ];
-                let count = if calls == 1 { 4 } else { releases };
-                assert_eq!(keys.len(), count);
-                for (input, &pair) in keys.iter().zip(&expected[4 - count..]) {
-                    assert_eq!(input.r#type, INPUT_KEYBOARD);
-                    // SAFETY: key() initializes the keyboard member.
-                    let keyboard = unsafe { input.Anonymous.ki };
-                    assert_eq!((keyboard.wVk, keyboard.dwFlags), pair);
-                }
-                if calls == 1 { sent } else { releases as u32 }
-            });
-            assert_eq!(actual, result);
-            assert_eq!(calls, if releases == 0 { 1 } else { 2 });
-        }
-    }
-
-    #[test]
-    fn failed_release_is_reported_without_retry() {
-        let mut responses = [2, 0].into_iter();
-        assert_eq!(
-            dispatch(|_| responses.next().unwrap()),
-            Err(Error::ReleaseFailed)
-        );
-    }
+    // SAFETY: check only the current down bit for the existing interlock.
+    !win_down_detected()
+        && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_D]
+            .into_iter()
+            .all(|key| unsafe { GetAsyncKeyState(key.into()) >= 0 })
 }

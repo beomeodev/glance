@@ -121,7 +121,7 @@ fn four_clicks_confirm_foreground_return_and_exactly_one_effect_per_release() {
     let text = t.to_string();
     assert!(text.contains("Thumb(00C3)=2/2 | sequence=MATCH"));
     assert!(text.contains("Volume readback: 11 -> 10 -> 11"));
-    assert!(text.contains("Win+D sent=2 | desktop seen=true | guide restored=true"));
+    assert!(text.contains("Shell.ToggleDesktop=2 | desktop seen=true | guide restored=true"));
     assert!(!text.contains("private"));
 }
 

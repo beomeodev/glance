@@ -630,28 +630,42 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     assert_eq!(summary.sessions, 1);
     assert!(!desk.input.get());
     assert!(desk.waits.get() <= 70);
-    let pilot = crate::pilot_trial::Summary {
+    let mut pilot = crate::pilot_trial::Summary {
         desk: summary,
         actions: [0; 3],
         resources: Default::default(),
+        win_down_at_end: false,
     };
     assert!(pilot.passed());
     assert_eq!(pilot.expected_attempts(), 70 + 12 + 4 + 1);
     assert!(
         pilot
             .to_string()
-            .contains("volume down=0 up=0 Win+D sent=0")
+            .contains("volume down=0 up=0 Shell.ToggleDesktop=0")
     );
+    let record = crate::pilot_trial::record::summary_text(&pilot, 87);
+    assert!(record.starts_with("MX lifecycle | restored=3/3\n"));
+    assert!(record.contains(&pilot.to_string()));
+    assert!(record.ends_with("Glance HID write attempts=87\nExitCode=0"));
+    assert!(crate::pilot_trial::record::summary_text(&pilot, 86).ends_with("ExitCode=1"));
+    pilot.win_down_at_end = true;
+    let warning = crate::pilot_trial::record::summary_text(&pilot, 87);
+    assert!(!pilot.passed());
+    assert!(warning.contains("Win key down detected | start=false end=true | CHECK"));
+    assert!(warning.ends_with("ExitCode=3"));
 }
 
 #[test]
 fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
-    let mut desk = Desk::new(&[(100_000, Event::Interrupted)]);
-    desk.limit = crate::pilot_trial::SECONDS * 1000;
-    let report = desk.finish();
-    assert_eq!(report.checks, 4);
-    assert_eq!(desk.finished.get(), 1);
-    assert_eq!(report.end, End::Interrupted);
-    assert!(!report.passed());
-    assert!(!desk.input.get());
+    let deadline = crate::pilot_trial::SECONDS * 1000;
+    for interrupt in [100_000, deadline] {
+        let mut desk = Desk::new(&[(interrupt, Event::Interrupted)]);
+        desk.limit = deadline;
+        let report = desk.finish();
+        assert_eq!(report.checks, 4);
+        assert_eq!(desk.finished.get(), 1);
+        assert_eq!(report.end, End::Interrupted);
+        assert!(!report.passed());
+        assert!(!desk.input.get());
+    }
 }

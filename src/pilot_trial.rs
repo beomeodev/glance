@@ -1,5 +1,7 @@
 //! A bounded tray run has no required clicks. Report the actions that really
 //! occurred, independently of the device lifecycle and the resource samples.
+pub(crate) mod record;
+
 use crate::{
     desk_trial, mx_probe,
     mx_reports::{Reports, Route},
@@ -96,6 +98,7 @@ pub struct Summary {
     pub(crate) desk: desk_trial::Summary,
     pub(crate) actions: [usize; 3],
     pub(crate) resources: pilot_metrics::Summary,
+    pub(crate) win_down_at_end: bool,
 }
 
 impl Summary {
@@ -112,17 +115,23 @@ impl Summary {
 
     pub fn passed(&self) -> bool {
         // An idle run is valid. Only a verified MX return can build Summary.
-        self.desk.passed()
+        self.desk.passed() && !self.win_down_at_end
     }
 }
 
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{}", self.desk)?;
+        writeln!(
+            f,
+            "Win key down detected | start=false end={}{}",
+            self.win_down_at_end,
+            if self.win_down_at_end { " | CHECK" } else { "" }
+        )?;
         let [down, up, desktop] = self.actions;
         writeln!(
             f,
-            "Optional actions | volume down={down} up={up} Win+D sent={desktop} | wheel=Native (no injection)"
+            "Optional actions | volume down={down} up={up} Shell.ToggleDesktop={desktop} | wheel=Native (no injection)"
         )?;
         write!(f, "{}", self.resources)
     }

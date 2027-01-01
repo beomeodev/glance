@@ -7,8 +7,11 @@ use super::{
 use crate::{
     light_trial::HoldGuide,
     pilot_metrics::{self, Meter},
-    pilot_trial::{SECONDS, Summary},
-    windows::{bolt_probe::PilotListener, mix::PilotAudio},
+    pilot_trial::{SECONDS, Summary, record::Record},
+    windows::{
+        BoltError, bolt_probe::PilotListener, desktop::win_down_detected, mix::PilotAudio,
+        report_write_attempts,
+    },
 };
 use std::{
     cell::{Cell, RefCell},
@@ -84,6 +87,57 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
     if !confirm::confirm_pilot() {
         return Err(ProbeError::Cancelled);
     }
+    // Keep the tray mutex across both file replacements. No disk writes
+    // while the devices are in use or awaiting cleanup.
+    let record = std::env::current_exe().and_then(|exe| Record::begin(&exe))
+        .map_err(|error| {
+            eprintln!("Cannot update Glance-Pilot.txt. Test stopped before device control. Ignore any previous file.");
+            ProbeError::PilotReport(error.kind())
+        })?;
+    let result = if win_down_detected() {
+        Err(ProbeError::WinKeyDownAtStart)
+    } else {
+        run()
+    };
+    let win_down = match &result {
+        Ok(report) => report.win_down_at_end,
+        Err(_) => win_down_detected(),
+    };
+    if win_down {
+        eprintln!(
+            "Win key down detected at exit. Release the Win key and check normal typing before another test."
+        );
+    }
+    let outcome = result
+        .as_ref()
+        .map_err(|error| (stop_reason(error), win_down));
+    if record.finish(outcome, report_write_attempts()).is_ok() {
+        println!("Pilot report saved beside Glance-Recover.cmd in Glance-Pilot.txt");
+    } else {
+        eprintln!("Glance-Pilot.txt is incomplete. Use the console result.");
+    }
+    result
+}
+
+// Keep the local file independent of the debug representation of device errors.
+fn stop_reason(error: &ProbeError) -> &'static str {
+    use crate::mode;
+    match error {
+        ProbeError::WinKeyDownAtStart => "Win key down detected before device control",
+        ProbeError::Mode(mode::Error::Restore { .. }) => "K100 hardware return unverified",
+        ProbeError::Mode(mode::Error::IdleReadback(_)) => "K100 readback failed, hardware returned",
+        ProbeError::Mode(_) => "K100 mode",
+        ProbeError::Bolt(BoltError::Desktop(_)) => "Shell desktop toggle",
+        ProbeError::Bolt(BoltError::Audio(_) | BoltError::VolumeBar(_)) => "Volume",
+        ProbeError::Bolt(_) => "MX session",
+        ProbeError::Cancelled => "Cancelled",
+        ProbeError::Settings(_) => "Settings",
+        ProbeError::Sampling => "Sampling",
+        _ => "Device or tray session",
+    }
+}
+
+fn run() -> Result<Summary, ProbeError> {
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     super::super::preflight()?;
     let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
@@ -130,5 +184,6 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
         desk,
         actions: result.counts.get(),
         resources: result.resources.get(),
+        win_down_at_end: win_down_detected(),
     })
 }

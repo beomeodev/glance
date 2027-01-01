@@ -1,0 +1,134 @@
+//! One local result per build folder. Only the consenting pilot writes it.
+use super::Summary;
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+pub(crate) struct Record {
+    path: PathBuf,
+    header: String,
+}
+
+impl Record {
+    pub(crate) fn begin(exe: &Path) -> io::Result<Self> {
+        let build = option_env!("GLANCE_BUILD")
+            .filter(|id| (7..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or("dev");
+        let started = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let record = Self {
+            path: exe.with_file_name("Glance-Pilot.txt"),
+            header: format!(
+                "Glance {build} / pilot-test\nP6 pilot | K100 + MX | startedUnix={started}"
+            ),
+        };
+        // A forced exit or reboot leaves this marker in place of the previous result.
+        record.replace("INCOMPLETE | No final result or verified return recorded.")?;
+        Ok(record)
+    }
+
+    pub(crate) fn finish(
+        self,
+        result: Result<&Summary, (&'static str, bool)>,
+        attempts: usize,
+    ) -> io::Result<()> {
+        let text = match result {
+            Ok(report) => summary_text(report, attempts),
+            Err((reason, win_down)) => {
+                format!(
+                    "Stopped | {reason}\nWin key down detected at exit={win_down}\nGlance HID write attempts={attempts}\nExitCode=1"
+                )
+            }
+        };
+        self.replace(&text)
+    }
+
+    fn replace(&self, body: &str) -> io::Result<()> {
+        let staged = self
+            .path
+            .with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = File::create_new(&staged)?;
+        let result = (|| {
+            writeln!(file, "{}\n{body}", self.header)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&staged, &self.path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(staged);
+        }
+        result
+    }
+}
+
+pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
+    let expected = report.expected_attempts();
+    // Cancellation can precede acquisition. A completed session only yields
+    // a Summary when all three temporary button settings were restored.
+    let mx = if expected == 0 {
+        "not started"
+    } else {
+        "restored=3/3"
+    };
+    let code = if attempts != expected {
+        1
+    } else if report.passed() {
+        0
+    } else {
+        3
+    };
+    format!(
+        "MX lifecycle | {mx}\n{report}\nExpected HID write attempts={expected}\nGlance HID write attempts={attempts}\nExitCode={code}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consent_replaces_stale_success_even_if_the_pilot_never_finishes() {
+        let dir = std::env::temp_dir().join(format!("glance-pilot-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("glance.exe");
+        let path = dir.join("Glance-Pilot.txt");
+        fs::write(&path, "ExitCode=0").unwrap();
+        let record = Record::begin(&exe).unwrap();
+        let marker = fs::read_to_string(&path).unwrap();
+        assert!(marker.contains("INCOMPLETE"));
+        assert!(!marker.contains("ExitCode"));
+        record.finish(Err(("Cancelled", true)), 5).unwrap();
+        let stopped = fs::read_to_string(&path).unwrap();
+        assert!(stopped.starts_with(marker.lines().next().unwrap()));
+        assert!(
+            stopped.ends_with("Stopped | Cancelled\nWin key down detected at exit=true\nGlance HID write attempts=5\nExitCode=1\n")
+        );
+
+        let report = Summary {
+            desk: Default::default(),
+            actions: [0; 3],
+            resources: Default::default(),
+            win_down_at_end: false,
+        };
+        Record::begin(&exe).unwrap().finish(Ok(&report), 0).unwrap();
+        let interrupted = fs::read_to_string(&path).unwrap();
+        assert!(interrupted.contains("MX lifecycle | not started"));
+        assert!(interrupted.contains("Optional actions"));
+        assert!(interrupted.ends_with("ExitCode=3\n"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A failed replacement must leave neither a partial report nor a
+        // temporary file that could block the next attempt.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(Record::begin(&exe).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

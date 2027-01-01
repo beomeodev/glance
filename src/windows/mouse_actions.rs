@@ -21,6 +21,7 @@ const DURATION: Duration = Duration::from_secs(SECONDS);
 struct Host {
     guide: MouseGuide,
     volume: EndpointVolume,
+    desktop: desktop::Desktop,
     bar: Feedback<VolumeOsd>,
     bar_error: Cell<Option<u32>>,
     start: Instant,
@@ -109,7 +110,9 @@ impl Output for Host {
             Focus::Desktop => desktop::desktop_foreground().ok_or(BoltError::Cancelled)?,
             _ => return Err(BoltError::Cancelled),
         };
-        desktop::toggle(expected).map_err(BoltError::Desktop)
+        self.desktop
+            .toggle_guide(expected)
+            .map_err(BoltError::Desktop)
     }
 }
 
@@ -129,12 +132,14 @@ pub(super) fn run(
     if initial == 0 {
         return Ok(());
     }
+    let desktop = desktop::Desktop::open().map_err(BoltError::Desktop)?;
     let bar = Feedback::new(VolumeOsd::new().map_err(BoltError::VolumeBar)?);
     let guide = MouseGuide::open(Some(initial)).map_err(BoltError::Guide)?;
     let start = Instant::now();
     let host = Host {
         guide,
         volume,
+        desktop,
         bar,
         bar_error: Cell::new(None),
         start,

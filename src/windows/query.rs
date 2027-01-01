@@ -38,6 +38,8 @@ pub enum ProbeError {
     Capture(events::Error),
     Recheck(u32),
     DeviceChanged,
+    WinKeyDownAtStart,
+    PilotReport(std::io::ErrorKind),
     Query(probe::Error<io::Error>),
     Cancelled,
     ConsoleGuard(u32),

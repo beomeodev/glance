@@ -1,4 +1,4 @@
-//! MX guide. Only the explicitly armed Win+D phase permits deactivation. The caller owns the
+//! MX guide. Only the explicitly armed desktop phase permits deactivation. The caller owns the
 //! deadline and pumps this window on the same thread as open and drop.
 use crate::mx_repeat::Stage;
 use std::cell::Cell;

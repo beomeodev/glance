@@ -409,3 +409,16 @@ cargo run --release --locked -- enumerate
 - 자원 표본은 기존 3초 갱신 시점과 세션 양 끝에서 수집한다. [프로세스 CPU 시간](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)을 [논리 프로세서 수](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getactiveprocessorcount)와 실제 시간으로 정규화한다. [전용 작업 집합](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)을 얻지 못할 때는 미상으로 표시한다. 기존 windows-sys의 ProcessStatus 기능만 추가했다.
 - Mac에서 Rust 478개, PowerShell 실행기 38건 및 기준선 검사, Node 3종, 모의 실행, 서식, 호스트와 Windows MSVC 대상 Clippy를 통과했다. Windows MSVC 전체 대상 컴파일 검사와 GNU LLVM x64 릴리스 빌드 및 테스트 바이너리 링크를 확인했다. 가상 시계 120초 무입력에서 첫 프레임 1건과 모드 조회 4건, 100초 중단 시 반환 순서를 확인했다. Windows 전용 테스트와 사용자 장치의 통합 실행은 미확인이다.
 - 다음 세션은 `pilot-test`의 MX·K100 복귀, 자체 CPU와 전용 작업 집합 및 핸들 추이를 검토한다. 선택 입력 0회는 정상이다. 동작이 달라진 근거가 없으면 단독 시험을 요구하지 않는다. 2분 측정만으로 10분 유휴 기준을 판정하지 않는다. 이후 상주 통합과 중단·절전·장치 재연결 안정성을 우선한다.
+
+### 2027-01-01 · Windows 재시작 후 키보드 입력 복구
+
+- [사용자 보고](P6-MX-TEMP.md#키보드-입력-이상과-복구-보고)에서 일반 입력이 막히고 `D`만으로 바탕화면이 전환됐다. Windows 재시작 후 정상 입력을 확인했다. 증상 당시 빌드와 원인은 미확인이다.
+- 전달된 `ccba5e5 / mx-temp-test` 로그는 MX 설정 복귀 3/3을 보여 준다. 당시 실행기가 지정한 `6e2d640 / pilot-test`는 음량과 Win+D 동작을 지원한다. 해당 통합 시험의 결과는 확보되지 않았다.
+- 이전 빌드의 [Win+D 전송 코드](https://github.com/beomeodev/glance/blob/6e2d640/src/windows/desktop.rs)는 일부 입력만 수락되면 필요한 키 해제를 한 번 시도한다. 네 입력이 모두 수락되면 Win 키의 최종 상태를 확인하지 않고 성공을 반환한다. 이전 빌드의 재실행은 보류했다.
+
+### 2027-01-01 · MX 바탕화면 전환과 키보드 입력 점검
+
+- [2분 통합 시험](P6-PILOT.md)과 [MX 동작 시험](P4-MX-ACTIONS.md)의 엄지 받침 처리를 Windows 셸의 [ToggleDesktop](https://learn.microsoft.com/en-us/windows/win32/shell/ishelldispatch4-toggledesktop) 호출로 바꿨다. 전경 창과 보조 키를 확인하고 한 번만 호출한다. 키를 합성하거나 실패한 요청을 재시도하지 않는다. 셸 호출 성공 횟수와 실제 창 복원은 별도로 판단한다.
+- 통합 시험은 동의 후 시작 시 Win 키 눌림이 감지되면 장치 제어 전에 멈춘다. 종료 시 감지되면 장치 복귀에 성공해도 확인이 필요하다. 감지 결과로 실제 문자 입력이나 이전 장애의 원인을 확정할 수 없다. [GetAsyncKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
+- 실행 폴더의 `Glance-Pilot.txt`에 동의한 마지막 실행의 상태를 보관한다. 시작 기록을 쓰지 못하면 장치 제어 전에 중단한다. 강제 종료로 최종 결과가 없으면 `INCOMPLETE`가 남는다. 배포용으로 빌드할 때 `GLANCE_BUILD`에 소스 커밋 앞 7자리를 넣는다. 시간 제한과 중단 신호가 겹치면 중단으로 기록한다.
+- macOS Rust 479건, 실행기 38건과 기준선, Node 3종, 격리 ZLE, 모의 실행, 서식 및 호스트·Windows MSVC Clippy를 통과했다. MSVC 전체 대상 검사와 GNU LLVM x64 테스트 바이너리 링크를 확인했다. 로컬 SDK 헤더로 호출 위치와 인자 형식을 대조하고 macOS에서 모의 COM·UI로 10건을 검증했다. 실제 Windows 셸 호출, K100과 MX 복귀, 종료 후 일반 문자 입력은 실기 확인이 남았다.

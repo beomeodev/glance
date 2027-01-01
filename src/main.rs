@@ -284,7 +284,7 @@ fn mix_test() -> ExitCode {
 #[cfg(windows)]
 fn pilot_test() -> ExitCode {
     println!(
-        "P6 pilot | K100 1B1C:1B7C + Bolt C548 MX B034 | temporary buttons, volume and Win+D | up to 120s | no required actions"
+        "P6 pilot | K100 1B1C:1B7C + Bolt C548 MX B034 | temporary buttons, volume and Windows Shell desktop toggle, no key injection | up to 120s | no required actions"
     );
     tray_lights_result(
         glance::windows::pilot_trial(),
@@ -529,7 +529,7 @@ fn bolt_scan(test: BoltTest) -> ExitCode {
         println!("P4 MX repeat | Bolt C548 | 20s | Windows volume only | no mouse remapping");
     } else if test == BoltTest::Actions {
         println!(
-            "P4 MX actions | Bolt C548 | 24s | Glance volume bar + Win+D | no mouse remapping"
+            "P4 MX actions | Bolt C548 | 24s | Glance volume bar + Shell desktop toggle | no mouse remapping"
         );
     } else if test == BoltTest::Buttons {
         println!("P4 MX buttons | Bolt C548 | passive 12s | no setting changes");

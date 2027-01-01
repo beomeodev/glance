@@ -118,8 +118,8 @@ impl Trial {
         true
     }
 
-    /// Check before every packet and while waiting. A submitted shortcut is
-    /// only a request. The shell may restore our window behind another app.
+    /// Check before every packet and while waiting. The shell may restore
+    /// our window behind another app even when the request succeeded.
     pub(crate) fn poll(&mut self, now: u64, focus: Focus, guide: GuideState) -> bool {
         if !self.active(now) {
             return false;
@@ -136,7 +136,7 @@ impl Trial {
             }
             (Phase::Returning(_), _) => {
                 // No further effects are possible. Don't steal focus or
-                // retry Win+D just because Explorer activated a peer first.
+                // toggle again just because Explorer activated a peer first.
                 if guide == GuideState::Open && focus == Focus::Guide {
                     self.phase = Phase::Done { foreground: true };
                     return false;
@@ -229,7 +229,7 @@ impl fmt::Display for Trial {
         };
         write!(
             f,
-            "{}\nVolume readback: {} -> {} -> {}\nWin+D sent={sent} | desktop seen={desktop} | guide restored={guide}",
+            "{}\nVolume readback: {} -> {} -> {}\nShell.ToggleDesktop={sent} | desktop seen={desktop} | guide restored={guide}",
             self.capture,
             self.initial,
             level(self.lower),

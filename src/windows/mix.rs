@@ -362,6 +362,7 @@ fn pilot(
     rx: Receiver<Click<Request>>,
     notify: &SyncSender<Status<[usize; 3]>>,
 ) -> Result<[usize; 3], BoltError> {
+    let desktop = desktop::Desktop::open().map_err(BoltError::Desktop)?;
     let bar = Feedback::new(VolumeOsd::new().map_err(BoltError::VolumeBar)?);
     let start = Instant::now();
     let now = || start.elapsed().as_millis() as u64;
@@ -388,10 +389,10 @@ fn pilot(
             Request::Desktop(target) => {
                 bar.dismiss();
                 check_controller()?;
-                match target.toggle(current) {
+                match desktop.toggle_pilot(target, current) {
                     Ok(()) => sent[2] += 1,
                     // Focus, a modifier or the armed interval changed.
-                    // Suppress this click permanently. Never retry SendInput.
+                    // Suppress this click permanently.
                     Err(desktop::Error::Foreground | desktop::Error::KeysHeld) => {}
                     Err(e) => return Err(BoltError::Desktop(e)),
                 }

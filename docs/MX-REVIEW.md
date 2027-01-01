@@ -28,7 +28,7 @@
 |---|---|---|
 | 측면 뒤 | 0x0053 | 기본 재생 장치 전체 볼륨 감소 |
 | 측면 앞 | 0x0056 | 기본 재생 장치 전체 볼륨 증가 |
-| 납작한 엄지 받침 | 0x00C3 | 한 번 누르면 Win+D 한 번, 다시 누르면 복원 |
+| 납작한 엄지 받침 | 0x00C3 | 한 번 누르면 Windows 셸의 바탕화면 보기, 다시 누르면 복원 |
 | 엄지 가로 휠 | 0x2150 기능 | Windows 기본 가로 스크롤 유지. 휠 보고 모드를 변경하지 않는다. |
 
 ID는 [quietmouse 제어 목록과 설정](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/hidpp/src/features/reprog.rs#L9-L140)의 후보값이다. [장치별 버튼 확인](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/worker.rs#L810-L848), [기존 입력과 비교](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/worker.rs#L556-L584), [종료 처리](https://github.com/benjweaver/quietmouse/blob/21bc3046d73235b2a4d45f8291d1fe552bceef81/crates/quietmouse/src/worker.rs#L397-L427)를 참고한다. Windows [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)은 높은 권한 창에서 제한될 수 있다. 실패를 알리고 같은 동작을 자동 재시도하지 않는다.
