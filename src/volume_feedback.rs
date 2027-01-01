@@ -3,6 +3,28 @@
 use std::cell::Cell;
 
 const DISPLAY_MS: u64 = 1600;
+pub(crate) const WIDTH: i32 = 332;
+pub(crate) const HEIGHT: i32 = 70;
+
+/// Center the indicator above the taskbar. Only the Windows primary flag
+/// authorizes a target, regardless of display numbering or focus.
+pub(crate) fn primary_placement(
+    primary: bool,
+    [left, top, right, bottom]: [i32; 4],
+    dpi: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if !primary || right <= left || bottom <= top {
+        return None;
+    }
+    let scale = |v| (v * dpi.clamp(96, 480) + 48) / 96;
+    let width = scale(WIDTH)
+        .min(right - left)
+        .min((bottom - top) * WIDTH / HEIGHT);
+    let height = width * HEIGHT / WIDTH;
+    let x = left + (right - left - width) / 2;
+    let y = (bottom - scale(24) - height).max(top);
+    (height > 0).then_some((x, y, width, height))
+}
 
 pub(crate) trait View {
     type Error;
@@ -83,6 +105,43 @@ impl<V: View> Drop for Feedback<V> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn a_secondary_display_cannot_host_the_indicator_even_with_a_valid_work_area() {
+        // Display 1 is to the left. Display 2 is the Windows primary.
+        let left = [-1920, 0, 0, 1040];
+        let main = [0, 0, 2560, 1400];
+        assert_eq!(primary_placement(false, left, 96), None);
+        assert_eq!(primary_placement(false, main, 144), None);
+        assert_eq!(
+            primary_placement(true, main, 144),
+            Some((1031, 1259, 498, 105))
+        );
+    }
+
+    #[test]
+    fn bottom_center_respects_scaling_taskbar_offsets_and_narrow_work_areas() {
+        let offset = [-1920, -20, 0, 1000];
+        assert_eq!(
+            primary_placement(true, offset, 96),
+            Some((-1126, 906, 332, 70))
+        );
+        assert_eq!(
+            primary_placement(true, offset, 144),
+            Some((-1209, 859, 498, 105))
+        );
+        let work = [48, 0, 1920, 1040];
+        assert_eq!(primary_placement(true, work, 96), Some((818, 946, 332, 70)));
+        assert_eq!(
+            primary_placement(true, work, 0),
+            primary_placement(true, work, 96)
+        );
+        assert_eq!(
+            primary_placement(true, [32, 0, 332, 200], 192),
+            Some((32, 89, 300, 63))
+        );
+        assert_eq!(primary_placement(true, [0, 0, 1920, 0], 96), None);
+    }
 
     #[derive(Debug, PartialEq)]
     enum Event {

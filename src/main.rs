@@ -253,12 +253,12 @@ fn desk_test() -> ExitCode {
 #[cfg(windows)]
 fn mix_test() -> ExitCode {
     println!(
-        "P6 mix | K100 1B7C + Bolt C548 MX B034 | gauges, battery and Windows volume | up to 45s"
+        "P6 mix | K100 1B7C + Bolt C548 MX B034 | gauges, battery and Windows volume | primary display | up to 45s"
     );
     let code = tray_lights_result(
         glance::windows::mix_trial(),
         |s| (s.expected_attempts(), s.passed()),
-        "Check the Glance volume bar, F-key gauges, keypad battery and original profile.",
+        "Check the Glance volume bar on the primary display, F-key gauges, keypad battery and original profile.",
     );
     if code != ExitCode::SUCCESS {
         eprintln!(

@@ -1,11 +1,12 @@
 //! One reusable, click-through volume indicator. Its owner supplies confirmed
 //! endpoint values and the hide deadline. There is no timer or input hook here.
+use crate::volume_feedback::{HEIGHT, WIDTH, primary_placement};
 use std::ptr::{null, null_mut};
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM, LRESULT, RECT,
-            WPARAM,
+            ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, GetLastError, HWND, LPARAM, LRESULT, POINT,
+            RECT, WPARAM,
         },
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
@@ -14,8 +15,6 @@ use windows_sys::{
     w,
 };
 
-const WIDTH: i32 = 332;
-const HEIGHT: i32 = 70;
 const MUTED: isize = 1 << 8;
 const UNPAINTED: isize = 1 << 9;
 
@@ -72,24 +71,27 @@ impl crate::volume_feedback::View for VolumeOsd {
         if percent > 100 {
             return Err(ERROR_INVALID_PARAMETER);
         }
-        // SAFETY: the popup is ours, foreground HWND is only borrowed for
-        // monitor selection. GWLP_USERDATA stores integers, never pointers.
+        let (monitor, info) = primary_monitor()?;
+        // SAFETY: the popup is ours. GWLP_USERDATA stores integers, never pointers.
         unsafe {
-            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(monitor, &mut info) == 0 {
-                return Err(GetLastError());
-            }
             let dc = GetDC(null_mut());
             if dc.is_null() {
                 return Err(ERROR_GEN_FAILURE);
             }
             let dpi = GetDeviceCaps(dc, LOGPIXELSX as i32);
             ReleaseDC(null_mut(), dc);
-            let (x, y, width, height) = placement(info.rcWork, dpi);
+            let RECT {
+                left,
+                top,
+                right,
+                bottom,
+            } = info.rcWork;
+            let (x, y, width, height) = primary_placement(
+                info.dwFlags & MONITORINFOF_PRIMARY != 0,
+                [left, top, right, bottom],
+                dpi,
+            )
+            .ok_or(ERROR_GEN_FAILURE)?;
             let value = percent as isize | if muted { MUTED } else { 0 };
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, value | UNPAINTED);
             if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != (value | UNPAINTED) {
@@ -107,12 +109,15 @@ impl crate::volume_feedback::View for VolumeOsd {
             {
                 return Err(GetLastError());
             }
-            if RedrawWindow(
-                self.hwnd,
-                null(),
-                null_mut(),
-                RDW_UPDATENOW | RDW_INVALIDATE | RDW_NOERASE,
-            ) == 0
+            // Check the actual popup, never the foreground application.
+            // A failed placement must not count as a successful display.
+            if MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL) != monitor
+                || RedrawWindow(
+                    self.hwnd,
+                    null(),
+                    null_mut(),
+                    RDW_UPDATENOW | RDW_INVALIDATE | RDW_NOERASE,
+                ) == 0
                 || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != value
             {
                 self.hide();
@@ -168,14 +173,24 @@ impl Drop for VolumeOsd {
     }
 }
 
-fn placement(work: RECT, dpi: i32) -> (i32, i32, i32, i32) {
-    // Use the work area, including negative origins and taskbars on any side.
-    let scale = |v| (v * dpi.clamp(96, 480) + 48) / 96;
-    let width = scale(WIDTH).min(work.right - work.left);
-    let height = width * HEIGHT / WIDTH;
-    let x = work.left + (work.right - work.left - width) / 2;
-    let y = (work.bottom - scale(24) - height).max(work.top);
-    (x, y, width, height)
+fn primary_monitor() -> Result<(HMONITOR, MONITORINFO), u32> {
+    // The primary monitor contains virtual-screen (0, 0). Resolve it for
+    // each show so changing the primary display needs no polling or restart.
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the monitor handle is borrowed and info is sized for this API.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        if monitor.is_null() {
+            return Err(ERROR_GEN_FAILURE);
+        }
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return Err(GetLastError());
+        }
+        Ok((monitor, info))
+    }
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -292,22 +307,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bottom_center_respects_work_area_scaling_and_negative_origins() {
-        let work = RECT {
-            left: -1920,
-            top: -20,
-            right: 0,
-            bottom: 1000,
-        };
-        assert_eq!(placement(work, 96), (-1126, 906, 332, 70));
-        assert_eq!(placement(work, 144), (-1209, 859, 498, 105));
-        assert_eq!(placement(work, 0), placement(work, 96));
-        let narrow = RECT {
-            left: 32,
-            top: 0,
-            right: 332,
-            bottom: 200,
-        };
-        assert_eq!(placement(narrow, 192), (32, 89, 300, 63));
+    fn system_origin_resolves_to_the_windows_primary_display() {
+        let (_, info) = primary_monitor().unwrap();
+        assert_ne!(info.dwFlags & MONITORINFOF_PRIMARY, 0);
+        assert!(info.rcWork.right > info.rcWork.left && info.rcWork.bottom > info.rcWork.top);
     }
 }
