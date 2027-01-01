@@ -1,8 +1,11 @@
 //! The shared, temporary MX reporting transaction. The GET-only probe does not construct or
 //! accept these commands. No destination, persistence or raw XY changes.
 use super::{Packet, Summary, TARGETS, WheelMode};
-use crate::{mx_reports::Reports, mx_signals::Capture};
-use std::fmt;
+use crate::{
+    mx_reports::{Reports, Route},
+    mx_signals::Capture,
+};
+use std::{cell::Cell, fmt};
 
 const N: usize = TARGETS.len();
 const BASE: (u16, u16) = (0, 0);
@@ -55,6 +58,97 @@ impl Snapshot {
             device,
             settings: s.buttons.map(|(_, flags, cid)| (flags, cid)),
         })
+    }
+}
+
+/// Only the teardown of an attempted transaction gets its original verified
+/// routes. They classify late events, never authorize a release. The fresh
+/// scan and per-button ownership checks below are still mandatory.
+pub(crate) struct Cleanup {
+    routes: Reports,
+    skipped: Cell<usize>,
+}
+
+/// Both collections can complete before cancellation takes effect.
+pub(crate) struct Incoming {
+    pub short: Option<[u8; 7]>,
+    pub long: Option<[u8; 20]>,
+}
+
+impl Cleanup {
+    fn new(d: Device) -> Self {
+        Self {
+            routes: Reports::new(d.slot, d.controls, Some(d.battery), Some(d.wheel)),
+            skipped: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn slot(&self) -> u8 {
+        self.routes.buttons().0
+    }
+
+    pub(crate) fn skipped(&self) -> usize {
+        self.skipped.get()
+    }
+
+    pub(crate) fn diagnostic(
+        &self,
+        pairing: usize,
+        mouse: Option<&Summary>,
+        attempts: usize,
+        reason: &str,
+    ) -> String {
+        let scan = match mouse {
+            Some(summary) => summary.scan_diagnostic_with_notices(self.skipped()),
+            None => format!("skipped notices={}", self.skipped()),
+        };
+        format!("Recheck | {reason} | HID attempts={attempts} | Bolt requests={pairing} | {scan}")
+    }
+
+    fn notice(&self, bytes: &[u8; 20]) -> bool {
+        // Event zero only. No auxiliary movement, nonzero software IDs,
+        // foreign CIDs or overlapping presses during a native-profile trial.
+        if bytes[3] != 0 {
+            return false;
+        }
+        match self.routes.route(bytes) {
+            Route::Background | Route::Wheel { .. } => true,
+            Route::Button => {
+                let cid = u16::from_be_bytes([bytes[4], bytes[5]]);
+                (cid == 0 || TARGETS.contains(&cid)) && bytes[6..] == [0; 14]
+            }
+            Route::Stop => false,
+        }
+    }
+
+    /// Never reflush, resubmit or extend the original deadline. Outside
+    /// cleanup, preserve the first packet and reject dual completions.
+    pub(crate) fn receive<E>(
+        cleanup: Option<&Self>,
+        mut read: impl FnMut() -> Result<Incoming, E>,
+        invalid: impl FnOnce() -> E,
+    ) -> Result<Packet, E> {
+        for n in 0..=super::MAX_NOTICES {
+            let Incoming { short, long } = read()?;
+            if let (Some(filter), Some(bytes)) = (cleanup, &long)
+                && filter.notice(bytes)
+            {
+                if n == super::MAX_NOTICES {
+                    break;
+                }
+                filter.skipped.set(filter.skipped() + 1);
+                if let Some(reply) = short {
+                    return Ok(Packet::Short(reply));
+                }
+                continue;
+            }
+            match (short, long) {
+                (Some(reply), None) => return Ok(Packet::Short(reply)),
+                (None, Some(reply)) => return Ok(Packet::Long(reply)),
+                _ => break,
+            }
+        }
+        Err(invalid())
     }
 }
 
@@ -129,7 +223,7 @@ pub(crate) trait Host {
     fn observe(&mut self, routes: Reports, signals: &mut Capture) -> Result<(), Self::Error>;
     /// Drain any reader before using the same exclusive handles for cleanup.
     /// Revalidate pairing, device and feature indices before any release.
-    fn refresh(&mut self, slot: u8) -> Result<Option<Snapshot>, Self::Error>;
+    fn refresh(&mut self, cleanup: Cleanup) -> Result<Option<Snapshot>, Self::Error>;
 }
 
 #[derive(Debug)]
@@ -164,12 +258,9 @@ impl<E> Outcome<E> {
             && self.signals.as_ref().is_none_or(Capture::passed)
             && self.restored == N
     }
-}
 
-impl<E: fmt::Debug> fmt::Display for Outcome<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(
-            f,
+    fn header(&self) -> String {
+        format!(
             "MX {} | enabled={}/3 | restored={}/{} | result={}",
             if self.signals.is_some() {
                 "temp"
@@ -180,7 +271,32 @@ impl<E: fmt::Debug> fmt::Display for Outcome<E> {
             self.restored,
             self.attempted,
             if self.passed() { "MATCH" } else { "CHECK" }
-        )?;
+        )
+    }
+
+    /// The local pilot record keeps only the lifecycle and known fault
+    /// categories. Never serialize an arbitrary host error or packet body.
+    pub(crate) fn diagnostic(&self, transport: impl Fn(&E) -> String) -> String {
+        let mut text = self.header();
+        for (phase, reason) in [("MX stopped", &self.stop), ("Cleanup", &self.cleanup)] {
+            if let Some(reason) = reason {
+                let detail = match reason {
+                    Stop::Baseline => "Baseline".into(),
+                    Stop::Transport(error) => transport(error),
+                    Stop::Changed => "Changed".into(),
+                    Stop::UnexpectedReply => "UnexpectedReply".into(),
+                    Stop::Readback => "Readback".into(),
+                };
+                text.push_str(&format!("\n{phase} | {detail}"));
+            }
+        }
+        text
+    }
+}
+
+impl<E: fmt::Debug> fmt::Display for Outcome<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.header())?;
         if let Some(signals) = &self.signals {
             writeln!(f, "{signals}")?;
         }
@@ -340,7 +456,7 @@ fn transaction<H: Host>(
         })
         .err();
     if report.attempted != 0 {
-        match host.refresh(d.slot) {
+        match host.refresh(Cleanup::new(d)) {
             Ok(Some(fresh)) if fresh.device == d => {
                 for i in (0..report.attempted).rev() {
                     if let Err(error) = release(host, fresh, i, &mut report) {

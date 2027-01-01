@@ -16,6 +16,7 @@ const INITIAL: Snapshot = Snapshot {
 #[derive(Clone, Copy)]
 enum Fault {
     None,
+    LateNotices,
     BeforeSubmit,
     SelfMapped,
     LostAck(usize),
@@ -35,6 +36,7 @@ struct Mouse {
     calls: usize,
     observed: bool,
     refreshed: bool,
+    cleanup: Option<Cleanup>,
 }
 
 impl Mouse {
@@ -46,6 +48,7 @@ impl Mouse {
             calls: 0,
             observed: false,
             refreshed: false,
+            cleanup: None,
         }
     }
 }
@@ -92,6 +95,9 @@ impl Host for Mouse {
             }
             _ => panic!("unexpected command"),
         }
+        if let Some(filter) = &self.cleanup {
+            return with_notices(Some(filter), p);
+        }
         Ok(Packet::Long(p))
     }
 
@@ -123,17 +129,173 @@ impl Host for Mouse {
         Ok(())
     }
 
-    fn refresh(&mut self, slot: u8) -> Result<Option<Snapshot>, Self::Error> {
+    fn refresh(&mut self, cleanup: Cleanup) -> Result<Option<Snapshot>, Self::Error> {
         assert!(!self.refreshed);
-        assert_eq!(slot, 2);
+        assert_eq!(cleanup.slot(), 2);
         self.refreshed = true;
         match self.fault {
+            Fault::LateNotices => self.cleanup = Some(cleanup),
             Fault::ChangedTarget => self.state.device.controls = 7,
             Fault::Detached => return Err("disconnected"),
             Fault::Foreign(value) => self.state.settings[1] = value,
             _ => {}
         }
         Ok(Some(self.state))
+    }
+}
+
+fn notice(index: u8, data: [u8; 4]) -> [u8; 20] {
+    let mut packet = [0; 20];
+    packet[..4].copy_from_slice(&[0x11, 2, index, 0]);
+    packet[4..8].copy_from_slice(&data);
+    packet
+}
+
+fn with_notices(filter: Option<&Cleanup>, reply: [u8; 20]) -> Result<Packet, &'static str> {
+    let mut sequence = [
+        notice(9, [0, 0xc3, 0, 0]),
+        notice(9, [0; 4]),
+        notice(16, [0; 4]),
+        notice(8, [95, 8, 0, 0]),
+        reply,
+    ]
+    .into_iter();
+    Cleanup::receive(
+        filter,
+        || {
+            Ok(Incoming {
+                short: None,
+                long: sequence.next(),
+            })
+        },
+        || "ambiguous",
+    )
+}
+
+#[test]
+fn failed_action_with_late_notices_still_restores_once_in_reverse_order() {
+    let mut mouse = Mouse::new(Fault::LateNotices);
+    let outcome = session(&mut mouse, INITIAL, |_, _| Err("private detail"));
+    assert!(!outcome.passed() && !outcome.needs_recovery());
+    assert_eq!(mouse.state.settings, INITIAL.settings);
+    assert_eq!(mouse.calls, 18);
+    assert_eq!(mouse.writes[3..], [(0xc3, 2), (0x56, 2), (0x53, 2)]);
+    assert_eq!(mouse.cleanup.unwrap().skipped(), 9 * 4);
+    assert_eq!(
+        outcome.diagnostic(|_| "Action failed".into()),
+        "MX lifecycle | enabled=3/3 | restored=3/3 | result=CHECK\nMX stopped | Action failed"
+    );
+}
+
+#[test]
+fn late_button_can_interrupt_early_lookup_only_outside_cleanup() {
+    use crate::mx_probe::{Mismatch, Read, Request, Stop as ProbeStop, THUMB_WHEEL};
+    // Synthetic interleaving. The 4037194 failure did not record the packet.
+    let request = Request {
+        packet: Read::Feature(THUMB_WHEEL).packet(2, 6),
+        reports: None,
+        skipped: 0,
+    };
+    let mut reply = notice(0, [16, 0, 0, 0]);
+    reply[3] = 0x0c;
+    let first = with_notices(None, reply).unwrap();
+    let error = request.decode(&first).unwrap_err();
+    assert_eq!(
+        error,
+        ProbeStop::Unexpected(Mismatch::Notification {
+            index: 9,
+            command: 0
+        })
+    );
+    let filter = Cleanup::new(INITIAL.device);
+    let packet = with_notices(Some(&filter), reply).unwrap();
+    assert_eq!(&request.decode(&packet).unwrap()[..3], &[16, 0, 0]);
+    assert_eq!(filter.skipped(), 4);
+    let summary = Summary {
+        step: "lookup 2150",
+        requests: 7,
+        stop: Some(error),
+        ..Summary::default()
+    };
+    assert_eq!(
+        filter.diagnostic(6, Some(&summary), 13, "Incomplete scan"),
+        "Recheck | Incomplete scan | HID attempts=13 | Bolt requests=6 | MX requests=7 | lookup 2150 | Unexpected(Notification { index: 9, command: 0 }) | skipped notices=4"
+    );
+}
+
+#[test]
+fn simultaneous_short_reply_requires_a_verified_long_notice_during_cleanup() {
+    let filter = Cleanup::new(INITIAL.device);
+    let short = [0x10, 0xff, 0x8f, 0x83, 0xb5, 8, 0];
+    let receive = |filter, long| {
+        Cleanup::receive(
+            filter,
+            || {
+                Ok(Incoming {
+                    short: Some(short),
+                    long: Some(long),
+                })
+            },
+            || "ambiguous",
+        )
+    };
+    let release = notice(9, [0; 4]);
+    assert!(receive(None, release).is_err());
+    let packet = receive(Some(&filter), release).unwrap();
+    assert_eq!(
+        crate::bolt::decode(1, packet.bytes()),
+        crate::bolt::Reply::Error(8)
+    );
+    for (i, value) in [
+        (0, 0x10),
+        (1, 3),
+        (2, 13),
+        (2, 0xff),
+        (3, 0x10),
+        (3, 0x38),
+        (4, 1),
+        (5, 0x54),
+        (6, 1),
+        (19, 1),
+    ] {
+        let mut malformed = release;
+        malformed[i] = value;
+        assert!(receive(Some(&filter), malformed).is_err());
+    }
+    assert!(receive(Some(&filter), notice(8, [101, 8, 0, 0])).is_err());
+    assert_eq!(filter.skipped(), 1);
+}
+
+#[test]
+fn cleanup_never_reads_past_an_error_a_stale_reply_or_the_notice_budget() {
+    let filter = Cleanup::new(INITIAL.device);
+    for (index, command) in [(9, 0x39), (0xff, 9), (8, 0x18), (9, 0x20)] {
+        let mut packet = notice(index, [0; 4]);
+        packet[3] = command;
+        let result = with_notices(Some(&filter), packet).unwrap();
+        assert_eq!(result.bytes(), packet);
+    }
+    for count in [super::super::MAX_NOTICES, super::super::MAX_NOTICES + 1] {
+        let mut reads = 0;
+        let result = Cleanup::receive(
+            Some(&filter),
+            || {
+                reads += 1;
+                if reads > count {
+                    return Err("deadline");
+                }
+                Ok(Incoming {
+                    short: None,
+                    long: Some(notice(9, [0; 4])),
+                })
+            },
+            || "limit",
+        );
+        assert_eq!(reads, super::super::MAX_NOTICES + 1);
+        assert_eq!(
+            result.err(),
+            Some(if reads > count { "deadline" } else { "limit" })
+        );
     }
 }
 

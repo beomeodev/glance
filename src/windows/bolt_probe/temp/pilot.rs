@@ -11,6 +11,7 @@ use crate::{
     windows::{events, mix::PilotClicks},
 };
 use std::{
+    cell::RefCell,
     sync::{
         Arc,
         atomic::AtomicBool,
@@ -19,18 +20,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(in crate::windows) struct PilotListener {
+pub(in crate::windows) struct PilotListener<'a> {
     pub(in crate::windows) setup_notices: usize,
     stop: SyncSender<()>,
     done: Receiver<temporary::Outcome<BoltError>>,
+    diagnostic: &'a RefCell<Option<String>>,
 }
 
-impl PilotListener {
+impl<'a> PilotListener<'a> {
     pub(in crate::windows) fn start(
         end: Instant,
         stopped: Arc<AtomicBool>,
         tx: SyncSender<Event>,
         clicks: PilotClicks,
+        diagnostic: &'a RefCell<Option<String>>,
     ) -> Result<(Power, Self), BoltError> {
         let (report, mut receiver, initial) = prepare()?;
         let slot = report.pairing.observed_slot().ok_or(BoltError::Changed)?;
@@ -74,6 +77,7 @@ impl PilotListener {
             setup_notices,
             stop,
             done,
+            diagnostic,
         };
         let started = ready.recv_timeout(
             deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(1),
@@ -91,11 +95,16 @@ impl PilotListener {
     pub(in crate::windows) fn finish(self) -> Result<(), BoltError> {
         let _ = self.stop.try_send(());
         let Ok(outcome) = self.done.recv_timeout(Duration::from_secs(15)) else {
+            self.diagnostic.replace(Some(
+                "MX lifecycle | worker did not finish | restoration unknown".into(),
+            ));
             confirm::mx_temp_warning();
             return Err(BoltError::Temporary(
                 "MX worker did not finish; restoration unknown",
             ));
         };
+        self.diagnostic
+            .replace(Some(outcome.diagnostic(super::failure_reason)));
         println!("{outcome}");
         if outcome.needs_recovery() {
             confirm::mx_temp_warning();

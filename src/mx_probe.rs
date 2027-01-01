@@ -353,13 +353,17 @@ impl Summary {
     }
 
     pub(crate) fn scan_diagnostic(&self) -> String {
+        self.scan_diagnostic_with_notices(self.skipped)
+    }
+
+    fn scan_diagnostic_with_notices(&self, notices: usize) -> String {
         let detail = match self.stop {
             Some(stop) => format!("{} | {stop:?}", self.scan_step()),
             None => "profile check".to_owned(),
         };
         format!(
             "MX requests={} | {detail} | skipped notices={}",
-            self.requests, self.skipped
+            self.requests, notices
         )
     }
 

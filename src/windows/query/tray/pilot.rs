@@ -7,14 +7,17 @@ use super::{
 use crate::{
     light_trial::HoldGuide,
     pilot_metrics::{self, Meter},
-    pilot_trial::{SECONDS, Summary, record::Record},
+    pilot_trial::{
+        SECONDS, Summary,
+        record::{self, Record},
+    },
     windows::{
         BoltError, bolt_probe::PilotListener, desktop::win_down_detected, mix::PilotAudio,
         report_write_attempts,
     },
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -23,6 +26,20 @@ struct Results {
     counts: Cell<[usize; 3]>,
     setup_notices: Cell<usize>,
     resources: Cell<pilot_metrics::Summary>,
+    armed: Cell<bool>,
+    action_error: OnceCell<String>,
+    lifecycle: RefCell<Option<String>>,
+}
+
+impl Results {
+    // check() can consume the worker error before finish(). Keep the first
+    // action failure even if a device return error takes precedence.
+    fn action_failed(&self, error: BoltError) -> ProbeError {
+        if let Some(detail) = action_detail(&error) {
+            let _ = self.action_error.set(detail);
+        }
+        ProbeError::Bolt(error)
+    }
 }
 
 struct Sources<'a> {
@@ -31,7 +48,7 @@ struct Sources<'a> {
     meter: LiveMeter,
     resources: RefCell<Option<Meter>>,
     audio: PilotAudio,
-    listener: PilotListener,
+    listener: PilotListener<'a>,
     result: &'a Results,
 }
 
@@ -49,6 +66,7 @@ impl desk_trial::Sources for Sources<'_> {
     }
 
     fn arm(&self) {
+        self.result.armed.set(true);
         self.resources.borrow_mut().get_or_insert_with(Meter::start);
         self.audio.arm();
     }
@@ -66,7 +84,9 @@ impl desk_trial::Sources for Sources<'_> {
 
     fn check(&self) -> Result<(), Self::Error> {
         bolt_probe::check_controller().map_err(ProbeError::Bolt)?;
-        self.audio.check().map_err(ProbeError::Bolt)
+        self.audio
+            .check()
+            .map_err(|error| self.result.action_failed(error))
     }
 
     fn finish(self) -> Result<(), Self::Error> {
@@ -75,9 +95,12 @@ impl desk_trial::Sources for Sources<'_> {
         self.audio.disarm();
         drop(self.meter);
         let released = self.listener.finish();
-        let counts = self.audio.finish();
+        let counts = self
+            .audio
+            .finish()
+            .map_err(|error| self.result.action_failed(error));
         released.map_err(ProbeError::Bolt)?;
-        self.result.counts.set(counts.map_err(ProbeError::Bolt)?);
+        self.result.counts.set(counts?);
         Ok(())
     }
 }
@@ -95,10 +118,11 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
             eprintln!("Cannot update Glance-Pilot.txt. Test stopped before device control. Ignore any previous file.");
             ProbeError::PilotReport(error.kind())
         })?;
+    let results = Results::default();
     let result = if win_down_detected() {
         Err(ProbeError::WinKeyDownAtStart)
     } else {
-        run()
+        run(&results)
     };
     let win_down = match &result {
         Ok(report) => report.win_down_at_end,
@@ -109,9 +133,18 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
             "Win key down detected at exit. Release the Win key and check normal typing before another test."
         );
     }
-    let outcome = result
-        .as_ref()
-        .map_err(|error| (stop_reason(error), win_down));
+    let outcome = result.as_ref().map_err(|error| {
+        // Arming requires a K100 frame ACK. desk_trial propagates a failed
+        // hardware return before any Bolt error from that session.
+        let hardware_verified = results.armed.get() && matches!(error, ProbeError::Bolt(_));
+        let reason = record::failure_details(
+            stop_reason(error),
+            results.action_error.into_inner(),
+            results.lifecycle.into_inner(),
+            hardware_verified,
+        );
+        (reason, win_down)
+    });
     if record.finish(outcome, report_write_attempts()).is_ok() {
         println!("Pilot report saved beside Glance-Recover.cmd in Glance-Pilot.txt");
     } else {
@@ -120,7 +153,17 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
     result
 }
 
-// Keep the local file independent of the debug representation of device errors.
+// Only fixed action stages and numeric result codes are safe to persist.
+fn action_detail(error: &BoltError) -> Option<String> {
+    match error {
+        BoltError::Desktop(stage) => Some(format!("Shell desktop toggle | {stage:?}")),
+        BoltError::Audio(stage) => Some(format!("Volume | {stage:?}")),
+        BoltError::VolumeBar(code) => Some(format!("Volume bar | code={code}")),
+        _ => None,
+    }
+}
+
+// Never log the full ProbeError or BoltError, which can carry device data.
 fn stop_reason(error: &ProbeError) -> String {
     use crate::mode;
     match error {
@@ -128,8 +171,6 @@ fn stop_reason(error: &ProbeError) -> String {
         ProbeError::Mode(mode::Error::Restore { .. }) => "K100 hardware return unverified",
         ProbeError::Mode(mode::Error::IdleReadback(_)) => "K100 readback failed, hardware returned",
         ProbeError::Mode(_) => "K100 mode",
-        ProbeError::Bolt(BoltError::Desktop(_)) => "Shell desktop toggle",
-        ProbeError::Bolt(BoltError::Audio(_) | BoltError::VolumeBar(_)) => "Volume",
         // Only the initial, read-only prepare() can surface Partial here.
         // Cleanup failures are contained in the temporary session's outcome.
         ProbeError::Bolt(BoltError::Partial(report, _)) => {
@@ -138,7 +179,9 @@ fn stop_reason(error: &ProbeError) -> String {
                 report.mouse.as_ref(),
             );
         }
-        ProbeError::Bolt(_) => "MX session",
+        ProbeError::Bolt(error) => {
+            return action_detail(error).unwrap_or_else(|| "MX session".into());
+        }
         ProbeError::Cancelled => "Cancelled",
         ProbeError::Settings(_) => "Settings",
         ProbeError::Sampling => "Sampling",
@@ -147,7 +190,7 @@ fn stop_reason(error: &ProbeError) -> String {
     .into()
 }
 
-fn run() -> Result<Summary, ProbeError> {
+fn run(result: &Results) -> Result<Summary, ProbeError> {
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     super::super::preflight()?;
     let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
@@ -159,7 +202,6 @@ fn run() -> Result<Summary, ProbeError> {
         end,
         editor: None,
     };
-    let result = Results::default();
     let run = desk_trial::run(&menu, initial, |generation| {
         if generation != 1 || menu.cancelled() {
             return Err(ProbeError::Cancelled);
@@ -174,7 +216,8 @@ fn run() -> Result<Summary, ProbeError> {
             return Err(ProbeError::Cancelled);
         }
         let (power, listener) =
-            PilotListener::start(end, stopped, events, clicks).map_err(ProbeError::Bolt)?;
+            PilotListener::start(end, stopped, events, clicks, &result.lifecycle)
+                .map_err(ProbeError::Bolt)?;
         result.setup_notices.set(listener.setup_notices);
         let gauges = meter.latest().unwrap_or(first);
         Ok((
@@ -186,7 +229,7 @@ fn run() -> Result<Summary, ProbeError> {
                 resources: RefCell::default(),
                 audio,
                 listener,
-                result: &result,
+                result,
             },
         ))
     });

@@ -77,6 +77,28 @@ pub(crate) fn mx_setup_failure(
     format!("MX setup | {diagnostic} | no settings changed")
 }
 
+pub(crate) fn failure_details(
+    mut reason: String,
+    action: Option<String>,
+    lifecycle: Option<String>,
+    hardware_verified: bool,
+) -> String {
+    if let Some(detail) = action
+        && detail != reason
+    {
+        reason.push_str("\nAction | ");
+        reason.push_str(&detail);
+    }
+    if hardware_verified {
+        reason.push_str("\nK100 hardware return verified");
+    }
+    if let Some(mx) = lifecycle {
+        reason.push('\n');
+        reason.push_str(&mx);
+    }
+    reason
+}
+
 pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
     let expected = report.expected_attempts();
     // Cancellation can precede acquisition. A completed session only yields
@@ -101,6 +123,25 @@ pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_failure_and_mx_cleanup_are_retained_in_either_error_order() {
+        let action = "Shell desktop toggle | Toggle(1)";
+        let mx = "MX lifecycle | enabled=3/3 | restored=0/3 | result=CHECK\nCleanup | RequestCount";
+        for primary in [action, "MX session", "K100 hardware return unverified"] {
+            let verified = primary != "K100 hardware return unverified";
+            let details = failure_details(
+                primary.into(),
+                Some(action.into()),
+                Some(mx.into()),
+                verified,
+            );
+            assert!(details.starts_with(primary));
+            assert_eq!(details.matches(action).count(), 1);
+            assert_eq!(details.contains("K100 hardware return verified"), verified);
+            assert!(details.ends_with(mx));
+        }
+    }
 
     #[test]
     fn setup_failure_identifies_pairing_or_mouse_scan_in_one_line() {

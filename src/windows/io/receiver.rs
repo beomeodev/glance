@@ -1,6 +1,7 @@
 //! One receiver exchange. Success and error arrive on different Windows collections.
 use super::*;
 use crate::bolt::{self, Reply};
+use crate::mx_probe::temporary::{Cleanup, Incoming};
 use crate::mx_probe::{Packet, Request};
 use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_DATA, ERROR_OPERATION_ABORTED},
@@ -12,6 +13,7 @@ pub(in crate::windows) fn receiver_get(
     long: &OwnedHandle,
     request: &[u8; 7],
     deadline: Instant,
+    cleanup: Option<&Cleanup>,
 ) -> Result<Reply, Error> {
     // Restrict the only receiver write site to a read of one pairing record.
     let [0x10, 0xff, 0x83, 0xb5, sub @ 0x51..=0x56, 0, 0] = *request else {
@@ -20,7 +22,7 @@ pub(in crate::windows) fn receiver_get(
     flush(short, long)?;
     let mut packet = *request;
     transfer(short, Phase::Write, &mut packet, deadline)?;
-    let response = read_reply(short, long, deadline)?;
+    let response = read_reply(short, long, deadline, cleanup)?;
     Ok(bolt::decode(sub - 0x50, response.bytes()))
 }
 
@@ -31,20 +33,20 @@ pub(in crate::windows) fn mouse_get(
     long: &OwnedHandle,
     request: &mut Request,
     deadline: Instant,
+    cleanup: Option<&Cleanup>,
 ) -> Result<Packet, Error> {
     flush(short, long)?;
     match *request.packet() {
         Packet::Short(mut bytes) => transfer(short, Phase::Write, &mut bytes, deadline)?,
         Packet::Long(mut bytes) => transfer(long, Phase::Write, &mut bytes, deadline)?,
     }
-    // A background notification does not complete the outstanding GET.
-    // Continue receiving without flushing, writing or extending its budget.
-    request.receive(|| {
-        if Instant::now() >= deadline {
-            return Err(Error::Timeout(Phase::Read));
-        }
-        read_reply(short, long, deadline)
-    })
+    // Use exactly one bounded filter. During teardown the original verified
+    // routing table is available even before the first ping.
+    if cleanup.is_some() {
+        read_reply(short, long, deadline, cleanup)
+    } else {
+        request.receive(|| read_reply(short, long, deadline, None))
+    }
 }
 
 // Separate from the GET-only transport. Only 1B04 functions 2/3 on a
@@ -54,8 +56,9 @@ pub(in crate::windows) fn temporary_button(
     long: &OwnedHandle,
     request: &crate::mx_probe::temporary::Command,
     deadline: Instant,
-    cleaning: bool,
+    cleanup: Option<&Cleanup>,
 ) -> Result<Packet, Error> {
+    let cleaning = cleanup.is_some();
     let mut packet = request
         .checked_bytes(cleaning)
         .ok_or(Error::System(Phase::Write, ERROR_INVALID_DATA))?;
@@ -64,7 +67,7 @@ pub(in crate::windows) fn temporary_button(
         return Err(Error::System(Phase::Write, ERROR_OPERATION_ABORTED));
     }
     transfer(long, Phase::Write, &mut packet, deadline)?;
-    read_reply(short, long, deadline)
+    read_reply(short, long, deadline, cleanup)
 }
 
 fn flush(short: &OwnedHandle, long: &OwnedHandle) -> Result<(), Error> {
@@ -77,7 +80,29 @@ fn flush(short: &OwnedHandle, long: &OwnedHandle) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_reply(short: &OwnedHandle, long: &OwnedHandle, deadline: Instant) -> Result<Packet, Error> {
+fn read_reply(
+    short: &OwnedHandle,
+    long: &OwnedHandle,
+    deadline: Instant,
+    cleanup: Option<&Cleanup>,
+) -> Result<Packet, Error> {
+    Cleanup::receive(
+        cleanup,
+        || {
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout(Phase::Read));
+            }
+            read_collections(short, long, deadline)
+        },
+        || Error::System(Phase::Read, ERROR_INVALID_DATA),
+    )
+}
+
+fn read_collections(
+    short: &OwnedHandle,
+    long: &OwnedHandle,
+    deadline: Instant,
+) -> Result<Incoming, Error> {
     let a = event(Phase::Read)?;
     let b = event(Phase::Read)?;
     let events = [a.as_raw_handle(), b.as_raw_handle()];
@@ -93,7 +118,7 @@ fn read_reply(short: &OwnedHandle, long: &OwnedHandle, deadline: Instant) -> Res
     let ops = [&raw mut states[0], &raw mut states[1]];
     let mut started = 0;
     let mut failure = None;
-    let mut completed = None;
+    let mut completed = [false; 2];
 
     // SAFETY: event, buffer and OVERLAPPED storage stays live and stationary
     // until both operations are drained. No early returns, even on failure to
@@ -140,17 +165,16 @@ fn read_reply(short: &OwnedHandle, long: &OwnedHandle, deadline: Instant) -> Res
                 }
             } else if bytes != lengths[i] {
                 failure.get_or_insert(Error::System(Phase::Read, ERROR_BAD_LENGTH));
-            } else if completed.replace(i).is_some() {
-                failure.get_or_insert(Error::System(Phase::Read, ERROR_INVALID_DATA));
+            } else {
+                completed[i] = true;
             }
         }
     }
     if let Some(error) = failure {
         return Err(error);
     }
-    match completed {
-        Some(0) => Ok(Packet::Short(small)),
-        Some(1) => Ok(Packet::Long(large)),
-        _ => Err(Error::System(Phase::Read, ERROR_INVALID_DATA)),
-    }
+    Ok(Incoming {
+        short: completed[0].then_some(small),
+        long: completed[1].then_some(large),
+    })
 }

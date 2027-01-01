@@ -8,7 +8,7 @@ use super::{
 use crate::{
     mx_probe::{
         self,
-        temporary::{self, Command, Snapshot},
+        temporary::{self, Cleanup, Command, Snapshot},
     },
     mx_reports::Reports,
     mx_signals::Capture,
@@ -32,6 +32,21 @@ fn snapshot(report: &BoltReport) -> Option<Snapshot> {
     Snapshot::from_probe(slot, report.mouse.as_ref()?)
 }
 
+fn failure_reason(error: &BoltError) -> String {
+    match error {
+        BoltError::Recheck(detail) => detail.clone(),
+        BoltError::Io(error) => format!("I/O | {error}"),
+        BoltError::Temporary("Reader still pending") => "Reader still pending".into(),
+        BoltError::Controller(_) => "Controller conflict".into(),
+        BoltError::Changed => "Changed".into(),
+        BoltError::Deadline => "Deadline".into(),
+        BoltError::Cancelled => "Cancelled".into(),
+        BoltError::Capture(_) => "Input reader".into(),
+        BoltError::Worker => "Worker".into(),
+        _ => "Transport".into(),
+    }
+}
+
 impl temporary::Host for Session {
     type Error = BoltError;
     fn exchange(&mut self, cmd: &Command) -> Result<mx_probe::Packet, Self::Error> {
@@ -43,7 +58,7 @@ impl temporary::Host for Session {
                 &receiver.long,
                 cmd,
                 deadline,
-                receiver.cleaning,
+                receiver.cleanup.as_ref(),
             )
         });
         self.submitted = io::report_write_attempts() != before;
@@ -55,28 +70,50 @@ impl temporary::Host for Session {
     }
 
     fn observe(&mut self, routes: Reports, signals: &mut Capture) -> Result<(), Self::Error> {
-        if Instant::now() >= self.receiver.deadline || self.receiver.cleaning {
+        if Instant::now() >= self.receiver.deadline || self.receiver.cleanup.is_some() {
             return Err(BoltError::Deadline);
         }
         temp_capture::observe(&self.receiver.long, routes, signals, &mut self.drained)
     }
 
-    fn refresh(&mut self, slot: u8) -> Result<Option<Snapshot>, Self::Error> {
+    fn refresh(&mut self, cleanup: Cleanup) -> Result<Option<Snapshot>, Self::Error> {
         if !self.drained {
             return Err(BoltError::Temporary("Reader still pending"));
         }
-        self.receiver.cleaning = true;
+        let slot = cleanup.slot();
+        self.receiver.cleanup = Some(cleanup);
         // Tray and console cancellation stop setup, never the verified release.
         self.receiver.stopped = None;
         self.receiver.deadline = (Instant::now() + Duration::from_secs(12)).min(self.end);
         let before = io::report_write_attempts();
-        let report = self
+        let result = self
             .receiver
-            .run(true, mx_probe::WheelQuery::Temporary, Some(slot))?;
-        if report.requests() != SCAN || io::report_write_attempts() - before != SCAN {
-            return Err(BoltError::RequestCount);
+            .run(true, mx_probe::WheelQuery::Temporary, Some(slot));
+        let attempts = io::report_write_attempts() - before;
+        let filter = self.receiver.cleanup.as_ref().ok_or(BoltError::Changed)?;
+        let failure = |report: &BoltReport, reason: &str| {
+            BoltError::Recheck(filter.diagnostic(
+                report.pairing.requests(),
+                report.mouse.as_ref(),
+                attempts,
+                reason,
+            ))
+        };
+        let report = match result {
+            Ok(report) => report,
+            Err(BoltError::Partial(report, error)) => {
+                return Err(failure(&report, &failure_reason(&error)));
+            }
+            Err(error) => return Err(error),
+        };
+        if attempts != report.requests() {
+            return Err(failure(&report, "RequestCount"));
         }
-        Ok(snapshot(&report))
+        if report.requests() != SCAN {
+            return Err(failure(&report, "Incomplete scan"));
+        }
+        let fresh = snapshot(&report).ok_or_else(|| failure(&report, "Profile unverified"))?;
+        Ok(Some(fresh))
     }
 }
 

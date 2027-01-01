@@ -44,6 +44,7 @@ pub enum BoltError {
     Enumeration(Stage, u32),
     Changed,
     RequestCount,
+    Recheck(String),
     BatteryUnavailable,
     Temporary(&'static str),
     Mix(&'static str),
@@ -381,7 +382,7 @@ impl BoltSnapshot {
         std::thread::Builder::new()
             .spawn(move || {
                 let mut receiver = Receiver {
-                    cleaning: false,
+                    cleanup: None,
                     stopped,
                     short,
                     long,
@@ -610,7 +611,7 @@ fn observe_buttons(handle: &OwnedHandle, signals: &mut Capture) -> Result<(), Bo
 struct Receiver {
     // Only the temporary trial can enter this phase, after terminating all
     // observation. Ctrl+C cancels setup but must not cancel restoration.
-    cleaning: bool,
+    cleanup: Option<mx_probe::temporary::Cleanup>,
     stopped: Option<Arc<AtomicBool>>,
     short: OwnedHandle,
     long: OwnedHandle,
@@ -651,6 +652,12 @@ impl Receiver {
         };
         // Do not ping a different pairing if the table changed between steps.
         if expected_slot.is_some() && report.pairing.observed_slot() != expected_slot {
+            if self.cleanup.is_some() {
+                return Err(BoltError::Partial(
+                    Box::new(report),
+                    Box::new(BoltError::Changed),
+                ));
+            }
             return Err(BoltError::Changed);
         }
         if live {
@@ -678,7 +685,7 @@ impl Receiver {
         exchange: impl FnOnce(Instant) -> Result<T, io::Error>,
     ) -> Result<T, BoltError> {
         check_controller()?;
-        if (console::interrupted() && !self.cleaning)
+        if (console::interrupted() && self.cleanup.is_none())
             || self
                 .stopped
                 .as_ref()
@@ -703,7 +710,13 @@ impl bolt::Transport for Receiver {
     type Error = BoltError;
     fn exchange(&mut self, request: &[u8; 7]) -> Result<bolt::Reply, BoltError> {
         self.exchange_checked(550, |deadline| {
-            io::receiver_get(&self.short, &self.long, request, deadline)
+            io::receiver_get(
+                &self.short,
+                &self.long,
+                request,
+                deadline,
+                self.cleanup.as_ref(),
+            )
         })
     }
 }
@@ -712,7 +725,13 @@ impl mx_probe::Transport for Receiver {
     type Error = BoltError;
     fn get(&mut self, request: &mut mx_probe::Request) -> Result<mx_probe::Packet, BoltError> {
         self.exchange_checked(1200, |deadline| {
-            io::mouse_get(&self.short, &self.long, request, deadline)
+            io::mouse_get(
+                &self.short,
+                &self.long,
+                request,
+                deadline,
+                self.cleanup.as_ref(),
+            )
         })
     }
 }
