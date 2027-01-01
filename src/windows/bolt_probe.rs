@@ -679,3 +679,64 @@ impl mx_probe::Transport for Receiver {
         })
     }
 }
+
+/// Revalidate both paths, the container, pairing slot and battery feature on
+/// each resume. Only the long collection is read after the initial snapshot.
+pub(super) struct PowerListener {
+    _short: OwnedHandle,
+    reader: events::Passive,
+}
+
+impl PowerListener {
+    pub(super) fn check(&self) -> Result<(), BoltError> {
+        self.reader.check().map_err(BoltError::Capture)?;
+        check_controller()
+    }
+
+    pub(super) fn finish(self) -> Result<(), BoltError> {
+        self.reader.finish().map_err(BoltError::Capture)
+    }
+}
+
+impl BoltSnapshot {
+    pub(super) fn listen_power(
+        &self,
+        previous_slot: &mut Option<u8>,
+        deadline: Instant,
+        notify: impl Fn(crate::status_trial::Power) -> bool + Send + 'static,
+    ) -> Result<(crate::status_trial::Power, PowerListener), BoltError> {
+        // All Bolt requests precede K100 acquisition, so the write counter
+        // here cannot include interleaved frame updates.
+        let before = io::report_write_attempts();
+        let (report, receiver) =
+            self.read_snapshot(true, mx_probe::WheelQuery::BatteryOnly, *previous_slot)?;
+        let count = io::report_write_attempts() - before;
+        if count != report.requests() || count != 6 + mx_probe::POWER_REQUESTS {
+            return Err(BoltError::RequestCount);
+        }
+        let slot = report.pairing.observed_slot().ok_or(BoltError::Changed)?;
+        let mouse = report.mouse.as_ref().ok_or(BoltError::BatteryUnavailable)?;
+        let feed = mouse
+            .power_feed(slot)
+            .ok_or(BoltError::BatteryUnavailable)?;
+        let initial = mouse.power_sample().ok_or(BoltError::BatteryUnavailable)?;
+        check_controller()?;
+        let reader = events::passive(receiver.long, deadline, move |bytes| {
+            if let Some(power) = feed.observe(bytes).map_err(events::Error::PowerNotice)?
+                && !notify(power)
+            {
+                return Err(events::Error::NotificationQueue);
+            }
+            Ok(())
+        })
+        .map_err(BoltError::Capture)?;
+        *previous_slot = Some(slot);
+        Ok((
+            initial,
+            PowerListener {
+                _short: receiver.short,
+                reader,
+            },
+        ))
+    }
+}

@@ -2,17 +2,18 @@
 //! P4 uses the already verified long Bolt handle. The worker never writes.
 use super::console;
 use crate::events::{REPORT_LEN, Summary, WINDOW_MS};
+use std::cell::Cell;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::HidD_FlushQueue,
     Foundation::{
-        ERROR_BAD_LENGTH, ERROR_GEN_FAILURE, ERROR_IO_PENDING, GetLastError, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        ERROR_BAD_LENGTH, ERROR_GEN_FAILURE, ERROR_IO_PENDING, ERROR_TIMEOUT, GetLastError,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::ReadFile,
     System::{
@@ -25,11 +26,13 @@ type Update<const N: usize> = Result<Option<[u8; N]>, Error>;
 const REPORT_LIMIT: usize = 4096;
 const CANCEL_INTERVAL: Duration = Duration::from_millis(200);
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Error {
     Cancelled,
     NotStarted,
     ReportLimit,
+    PowerNotice(crate::mx_probe::NoticeError),
+    NotificationQueue,
     Setup(u32),
     Flush(u32),
     Read(u32),
@@ -90,6 +93,115 @@ fn event() -> Result<OwnedHandle, Error> {
         return Err(Error::Setup(unsafe { GetLastError() }));
     }
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+const PASSIVE_WAIT: Duration = Duration::from_millis(500);
+
+/// The worker owns the verified long Bolt handle until all I/O has drained.
+/// The channel carries only first submission and final status, never reports.
+pub(super) struct Passive {
+    window: Arc<Window>,
+    status: Receiver<Result<(), Error>>,
+    completed: Cell<Option<Result<(), Error>>>,
+}
+
+impl Passive {
+    fn stop(&self) -> Result<(), Error> {
+        // SAFETY: the Arc keeps the manual-reset event alive on both threads.
+        if unsafe { SetEvent(self.window.stop.as_raw_handle()) } == 0 {
+            return Err(Error::Read(unsafe { GetLastError() }));
+        }
+        Ok(())
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<(), Error> {
+        self.status.recv_timeout(timeout).map_err(|e| match e {
+            RecvTimeoutError::Timeout => Error::Read(ERROR_TIMEOUT),
+            RecvTimeoutError::Disconnected => Error::Read(ERROR_GEN_FAILURE),
+        })?
+    }
+
+    pub(super) fn check(&self) -> Result<(), Error> {
+        if let Some(result) = self.completed.get() {
+            return result;
+        }
+        let result = match self.status.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return self.window.check_started(),
+            Err(TryRecvError::Disconnected) => Err(Error::Read(ERROR_GEN_FAILURE)),
+        };
+        self.completed.set(Some(result));
+        result
+    }
+
+    /// Called after K100 cleanup. Success guarantees the long handle is closed.
+    pub(super) fn finish(self) -> Result<(), Error> {
+        self.stop()?;
+        self.completed
+            .get()
+            .unwrap_or_else(|| self.wait(PASSIVE_WAIT))
+    }
+}
+
+impl Drop for Passive {
+    fn drop(&mut self) {
+        // Never wait for a blocked driver on the keyboard restoration path.
+        let _ = self.stop();
+    }
+}
+
+pub(super) fn passive(
+    handle: OwnedHandle,
+    deadline: Instant,
+    mut accept: impl FnMut(&[u8; 20]) -> Result<(), Error> + Send + 'static,
+) -> Result<Passive, Error> {
+    if console::interrupted() {
+        return Err(Error::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(Error::NotStarted);
+    }
+    let window = Arc::new(Window::new(deadline)?);
+    let worker = Arc::clone(&window);
+    let (send, status) = sync_channel(2);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let result = (|| {
+                // Preserve notifications queued during the initial battery GET.
+                let ready = event()?;
+                let mut started = Some(&send);
+                for _ in 0..REPORT_LIMIT {
+                    let Some(packet) = read_notifying(&handle, &worker, &ready, started.take())?
+                    else {
+                        return worker.check_started();
+                    };
+                    // A synchronous completion could have raced a stop request.
+                    if worker.stopped()? {
+                        return Ok(());
+                    }
+                    accept(&packet)?;
+                }
+                Err(Error::ReportLimit)
+            })();
+            drop(handle);
+            let _ = send.try_send(result);
+        })
+        .map_err(|e| Error::Setup(e.raw_os_error().map_or(ERROR_GEN_FAILURE, |n| n as u32)))?;
+    let reader = Passive {
+        window,
+        status,
+        completed: Cell::new(None),
+    };
+    reader.wait(
+        deadline
+            .saturating_duration_since(Instant::now())
+            .min(PASSIVE_WAIT),
+    )?;
+    reader.check()?;
+    if console::interrupted() || Instant::now() >= deadline {
+        return Err(Error::Cancelled);
+    }
+    Ok(reader)
 }
 
 pub(super) fn capture(
@@ -311,6 +423,15 @@ fn forward_reports<const N: usize>(
 }
 
 fn read<const N: usize>(device: &OwnedHandle, window: &Window, ready: &OwnedHandle) -> Update<N> {
+    read_notifying(device, window, ready, None)
+}
+
+fn read_notifying<const N: usize>(
+    device: &OwnedHandle,
+    window: &Window,
+    ready: &OwnedHandle,
+    started: Option<&SyncSender<Result<(), Error>>>,
+) -> Update<N> {
     if window.stopped()? {
         return Ok(None);
     }
@@ -336,6 +457,11 @@ fn read<const N: usize>(device: &OwnedHandle, window: &Window, ready: &OwnedHand
             }
         }
         window.submitted.store(true, Ordering::Release);
+        if let Some(sender) = started {
+            // Signal only after ReadFile succeeded or returned IO_PENDING.
+            // Even when startup timed out, continue through the drain below.
+            let _ = sender.try_send(Ok(()));
+        }
         if pending {
             let ms = window
                 .deadline
@@ -374,6 +500,62 @@ mod tests {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OVERLAPPED,
     };
+
+    #[test]
+    fn passive_check_requires_submission_and_preserves_terminal_errors() {
+        for result in [Ok(()), Err(Error::ReportLimit), Err(Error::Read(123))] {
+            let window = Arc::new(Window::new(Instant::now() + Duration::from_secs(5)).unwrap());
+            let (send, status) = sync_channel(2);
+            let reader = Passive {
+                window: window.clone(),
+                status,
+                completed: Cell::new(None),
+            };
+            assert!(matches!(reader.check(), Err(Error::NotStarted)));
+            window.submitted.store(true, Ordering::Release);
+            reader.check().unwrap();
+            send.try_send(result).unwrap();
+            drop(send);
+            for observed in [reader.check(), reader.check(), reader.finish()] {
+                assert!(matches!(
+                    (result, observed),
+                    (Ok(()), Ok(()))
+                        | (Err(Error::ReportLimit), Err(Error::ReportLimit))
+                        | (Err(Error::Read(123)), Err(Error::Read(123)))
+                ));
+            }
+            assert!(window.stopped().unwrap());
+        }
+    }
+
+    #[test]
+    fn passive_reader_releases_the_long_handle_before_reporting_rejection() {
+        let path = std::env::temp_dir().join(format!("glance-passive-{}.tmp", std::process::id()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)
+            .unwrap();
+        file.set_len(20).unwrap();
+        let (send, received) = sync_channel(1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reader = passive(file.into(), deadline, move |bytes| {
+            let _ = send.try_send(*bytes);
+            Err(Error::NotificationQueue)
+        });
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            [0; 20]
+        );
+        // Rejection can win the race with the first post-submission check.
+        assert!(matches!(
+            reader.and_then(Passive::finish),
+            Err(Error::NotificationQueue)
+        ));
+        assert!(!path.exists());
+    }
 
     #[test]
     fn ignored_packets_do_not_mask_a_release_or_read_error() {

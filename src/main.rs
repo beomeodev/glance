@@ -103,6 +103,9 @@ fn main() -> ExitCode {
         (Some("tune-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             tune_test()
         }
+        (Some("desk-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            desk_test()
+        }
         (Some("tray-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             tray_test()
         }
@@ -144,7 +147,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -175,6 +178,8 @@ use windows_only as settings_test;
 use windows_only as apply_test;
 #[cfg(not(windows))]
 use windows_only as tune_test;
+#[cfg(not(windows))]
+use windows_only as desk_test;
 
 #[cfg(windows)]
 fn settings_test() -> ExitCode {
@@ -222,23 +227,47 @@ fn apply_test() -> ExitCode {
 
 #[cfg(windows)]
 fn tune_test() -> ExitCode {
-    use glance::windows::{ProbeError, report_write_attempts, tune_trial};
     println!("P6 tune | K100 1B7C | change brightness, save and exit via tray G | up to 3 min");
-    let result = tune_trial();
+    tray_lights_result(
+        glance::windows::tune_trial(),
+        |s| (s.expected_attempts(), s.passed()),
+        "Check the brightness after saving and the original profile after exit.",
+    )
+}
+
+#[cfg(windows)]
+fn desk_test() -> ExitCode {
+    println!("P6 desk | K100 1B7C + Bolt C548 MX B034 | live gauges and battery | up to 45s");
+    tray_lights_result(
+        glance::windows::desk_trial(),
+        |s| (s.expected_attempts(), s.passed()),
+        "Check the F-key gauges, keypad battery light and original profile after exit.",
+    )
+}
+
+#[cfg(windows)]
+fn tray_lights_result<T: std::fmt::Display>(
+    result: Result<T, glance::windows::ProbeError>,
+    outcome: impl FnOnce(&T) -> (usize, bool),
+    visual_check: &str,
+) -> ExitCode {
+    use glance::windows::{ProbeError, report_write_attempts};
     let attempts = report_write_attempts();
     match result {
         Ok(report) => {
+            let (expected, passed) = outcome(&report);
             println!("{report}");
-            if !check_attempts(attempts, report.expected_attempts()) {
+            if !check_attempts(attempts, expected) {
                 return ExitCode::FAILURE;
             }
-            println!("Check the brightness after saving and the original profile after exit.");
-            if report.passed() {
+            println!("{visual_check}");
+            if passed {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(3)
             }
         }
+        Err(ProbeError::Bolt(error)) => bolt_error(error),
         Err(error) => {
             println!("Glance HID write attempts={attempts}");
             match error {

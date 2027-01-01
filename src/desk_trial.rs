@@ -1,0 +1,381 @@
+//! Bounded dual-device tray session. The keyboard owner waits for the next
+//! event, gauge sample, blink edge or safety check. It never reads Bolt HID
+//! or samples PDH directly, including during error recovery.
+use crate::{
+    bragi::REPORT_LEN,
+    config::Lights,
+    light_trial::{self, REQUEST_MS},
+    lights::{Charge, Dashboard, Focus, Language},
+    mode::{IdleRead, Transport},
+    rgb,
+    settings_trial::Error as UiError,
+    status_trial::{self, Power},
+    tray_trial::{CHECK_MS, CONFLICT_MS, Event},
+    tune_trial::{Error, TuneGuide},
+};
+use std::fmt;
+
+pub(crate) const LIMIT_MS: u64 = 45_000;
+const SAMPLE_MS: u64 = 3_000;
+type Sample = [Option<f64>; 3];
+
+pub(crate) trait Sources {
+    type Error;
+    fn initial(&self) -> (Power, Sample);
+    fn metrics(&self) -> Option<Sample>;
+    fn check(&self) -> Result<(), Self::Error>;
+    fn finish(self) -> Result<(), Self::Error>;
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+enum End {
+    #[default]
+    Interrupted,
+    Complete,
+    Exit,
+    HardwareEarly,
+}
+
+#[derive(Default, Debug)]
+pub struct Summary {
+    sessions: usize,
+    frames: usize,
+    checks: usize,
+    suppressed: usize,
+    samples: usize,
+    valid: [usize; 3],
+    live: usize,
+    stale: bool,
+    last: Option<Power>,
+    notices: usize,
+    transitions: usize,
+    charging_notice: bool,
+    saves: usize,
+    end: End,
+}
+
+impl Summary {
+    pub fn expected_attempts(&self) -> usize {
+        self.sessions * status_trial::expected_attempts(0, false) + self.frames + self.checks
+            - if self.end == End::HardwareEarly { 3 } else { 0 }
+    }
+
+    pub fn passed(&self) -> bool {
+        matches!(self.end, End::Complete | End::Exit)
+            && self.sessions > 0
+            && self.live > 0
+            && !self.stale
+            && self.valid.iter().all(|&count| count >= 2)
+            && self
+                .last
+                .is_some_and(|p| p.percent.is_some() && p.charge() != Charge::Unknown)
+    }
+
+    fn record(&mut self, sample: Sample) {
+        self.samples += 1;
+        for (count, value) in self.valid.iter_mut().zip(sample) {
+            *count += usize::from(value.is_some_and(|v| (0.0..=100.0).contains(&v)));
+        }
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Desk | MX=")?;
+        match self.last {
+            Some(
+                p @ Power {
+                    percent: Some(percent),
+                    ..
+                },
+            ) => write!(f, "{percent}% {:?}", p.charge())?,
+            _ => write!(f, "Unknown")?,
+        }
+        writeln!(
+            f,
+            " | battery notices={} charge changes={} | charging notice seen={}",
+            self.notices, self.transitions, self.charging_notice
+        )?;
+        writeln!(
+            f,
+            "Samples={} valid CPU/RAM/GPU={}/{}/{} stale={} | saves={} frame ACKs={} suppressed={}",
+            self.samples,
+            self.valid[0],
+            self.valid[1],
+            self.valid[2],
+            self.stale,
+            self.saves,
+            self.frames,
+            self.suppressed
+        )?;
+        write!(
+            f,
+            "Hardware returns verified={} mode checks={} | end={:?} result={}",
+            self.sessions,
+            self.checks,
+            self.end,
+            if self.passed() { "MATCH" } else { "CHECK" }
+        )
+    }
+}
+
+struct Session {
+    summary: Summary,
+    lights: Lights,
+    dashboard: Dashboard,
+    mouse: u64,
+    previous: Option<[u8; REPORT_LEN]>,
+    editing: bool,
+    saved: bool,
+    sample_due: u64,
+    last_sample: u64,
+}
+
+impl Session {
+    fn begin(&mut self, at: u64, (power, sample): (Power, Sample)) {
+        self.previous = None;
+        self.dashboard = Dashboard::default();
+        let focus = self.dashboard.focus_changed();
+        self.dashboard.ime(
+            focus,
+            at,
+            Focus {
+                language: Language::Korean,
+                overwrite: None,
+            },
+        );
+        self.mouse = self.dashboard.mouse_changed();
+        self.dashboard.battery(self.mouse, at, power.reading(false));
+        self.dashboard.metrics(sample);
+        self.summary.sessions += 1;
+        self.summary.last = Some(power);
+        self.summary.record(sample);
+        self.last_sample = at;
+        self.sample_due = at.saturating_add(SAMPLE_MS);
+    }
+
+    // User idle transitions are not part of this fixed language preview.
+    // Only a real charging observation should arm the blink deadline.
+    fn lighting(&self) -> Lights {
+        Lights {
+            idle_enabled: false,
+            ..self.lights
+        }
+    }
+
+    fn packet(&self, now: u64) -> [u8; REPORT_LEN] {
+        rgb::desk_frame(&self.dashboard.frame(&self.lighting(), now))
+    }
+
+    fn event(
+        &mut self,
+        guide: &impl TuneGuide,
+        now: u64,
+        event: Event,
+    ) -> Result<Option<Event>, UiError> {
+        match event {
+            Event::Power(generation, power) if generation == self.summary.sessions => {
+                self.summary.notices += 1;
+                self.summary.charging_notice |= power.charge() == Charge::Charging;
+                if self
+                    .summary
+                    .last
+                    .is_some_and(|old| old.charge() != power.charge())
+                {
+                    self.summary.transitions += 1;
+                }
+                self.summary.last = Some(power);
+                self.dashboard
+                    .battery(self.mouse, now, power.reading(false));
+            }
+            Event::Timeout | Event::Power(..) => {}
+            Event::Settings if !self.editing => {
+                guide.editing(true).map_err(UiError::Windows)?;
+                self.editing = true;
+            }
+            Event::Saved(lights) if self.editing => {
+                self.summary.saves += 1;
+                self.lights = lights;
+                self.saved = true;
+            }
+            Event::Discarded if self.editing => self.close(guide)?,
+            Event::EditorFailed(error) => return Err(error),
+            Event::Pause | Event::Exit if !self.editing => return Ok(Some(event)),
+            Event::Interrupted => return Ok(Some(event)),
+            _ => return Err(UiError::State),
+        }
+        Ok(None)
+    }
+
+    fn close(&mut self, guide: &impl TuneGuide) -> Result<(), UiError> {
+        self.editing = false;
+        self.saved = false;
+        guide.editing(false).map_err(UiError::Windows)
+    }
+
+    fn update(&mut self, now: u64, sources: &impl Sources) {
+        if now < self.sample_due {
+            return;
+        }
+        self.sample_due = now.saturating_add(SAMPLE_MS);
+        if let Some(sample) = sources.metrics() {
+            self.dashboard.metrics(sample);
+            self.summary.record(sample);
+            self.summary.live += 1;
+            self.last_sample = now;
+        } else if now.saturating_sub(self.last_sample) >= 2 * SAMPLE_MS {
+            self.dashboard.metrics([None; 3]);
+            self.summary.stale = true;
+        }
+    }
+}
+
+fn observe<T: Transport, S: Sources>(
+    io: &mut T,
+    guide: &impl TuneGuide,
+    sources: &S,
+    state: &mut Session,
+    checks: usize,
+) -> Result<IdleRead<Event>, Error<S::Error, T::Error>> {
+    use IdleRead::{Checkpoint, Terminal};
+    let ui = |code| Error::Editor(UiError::Windows(code));
+    let display = |error| Error::Device(status_trial::Error::Display(error));
+    state.summary.checks += usize::from(checks > 0);
+    let mode_due = io.now_ms().saturating_add(CHECK_MS);
+    let mut safety_due = io.now_ms();
+    loop {
+        let left = guide.remaining_ms();
+        if left == 0 {
+            return Ok(Terminal(Event::Timeout));
+        }
+        if guide.cancelled() {
+            return Ok(Terminal(Event::Interrupted));
+        }
+        let now = io.now_ms();
+        if now >= safety_due {
+            sources.check().map_err(Error::Acquire)?;
+            light_trial::check(io).map_err(display)?;
+            safety_due = now.saturating_add(CONFLICT_MS);
+        }
+        if now >= mode_due {
+            return Ok(Checkpoint(Event::Timeout));
+        }
+        state.update(now, sources);
+        let packet = state.packet(now);
+        if state.previous.as_ref() != Some(&packet) {
+            let first = state.previous.is_none();
+            if guide.cancelled() {
+                return Ok(Terminal(Event::Interrupted));
+            }
+            light_trial::send(io, &packet, now.saturating_add(REQUEST_MS)).map_err(display)?;
+            state.previous = Some(packet);
+            state.summary.frames += 1;
+            if first {
+                guide.set_active(true).map_err(ui)?;
+            }
+        } else {
+            state.summary.suppressed += 1;
+        }
+        if state.saved {
+            state.close(guide).map_err(Error::Editor)?;
+        }
+        let mut wake = mode_due.min(state.sample_due).min(safety_due);
+        if let Some(blink) = state.dashboard.wake_ms(&state.lighting(), now) {
+            wake = wake.min(blink);
+        }
+        let wait = wake.saturating_sub(io.now_ms()).min(guide.remaining_ms());
+        if wait == 0 {
+            continue;
+        }
+        let event = guide.wait(wait).map_err(ui)?;
+        if guide.remaining_ms() == 0 {
+            return Ok(Terminal(Event::Timeout));
+        }
+        if guide.cancelled() {
+            return Ok(Terminal(Event::Interrupted));
+        }
+        let now = io.now_ms();
+        if let Some(done) = state.event(guide, now, event).map_err(Error::Editor)? {
+            return Ok(Terminal(done));
+        }
+        // A changed save needs a fresh mode readback before any repaint.
+        // The same guard runs when a quiet interval expires.
+        if state.saved && state.previous.as_ref() != Some(&state.packet(now)) {
+            sources.check().map_err(Error::Acquire)?;
+            light_trial::check(io).map_err(display)?;
+            return Ok(Checkpoint(Event::Timeout));
+        }
+    }
+}
+
+pub(crate) fn run<T: Transport, S: Sources>(
+    guide: &impl TuneGuide,
+    initial: Lights,
+    mut acquire: impl FnMut(usize) -> Result<(T, S), S::Error>,
+) -> Result<Summary, Error<S::Error, T::Error>> {
+    let mut state = Session {
+        summary: Summary::default(),
+        lights: initial,
+        dashboard: Dashboard::default(),
+        mouse: 0,
+        previous: None,
+        editing: false,
+        saved: false,
+        sample_due: 0,
+        last_sample: 0,
+    };
+    let ui = |code| Error::Editor(UiError::Windows(code));
+    state.summary.end = 'session: loop {
+        if guide.remaining_ms() == 0 {
+            break End::Complete;
+        }
+        if guide.cancelled() {
+            break End::Interrupted;
+        }
+        let (mut io, sources) = acquire(state.summary.sessions + 1).map_err(Error::Acquire)?;
+        state.begin(io.now_ms(), sources.initial());
+        let result =
+            status_trial::with_checkpoints(&mut io, guide, &mut state, |io, state, checks| {
+                match observe(io, guide, &sources, state, checks) {
+                    Ok(IdleRead::Checkpoint(event)) => IdleRead::Checkpoint(Ok(event)),
+                    Ok(IdleRead::Terminal(event)) => IdleRead::Terminal(Ok(event)),
+                    Err(error) => IdleRead::Terminal(Err(error)),
+                }
+            });
+        // Never wait on a pending receiver operation until Hardware cleanup
+        // has run. A keyboard restoration failure takes reporting priority.
+        drop(io);
+        let released = sources.finish();
+        let (result, early) = result.map_err(Error::Device)?;
+        let event = result?;
+        released.map_err(Error::Acquire)?;
+        if early {
+            break End::HardwareEarly;
+        }
+        match event {
+            Event::Timeout => break End::Complete,
+            Event::Interrupted => break End::Interrupted,
+            Event::Exit => break End::Exit,
+            Event::Pause => guide.set_active(false).map_err(ui)?,
+            _ => return Err(Error::Editor(UiError::State)),
+        }
+        loop {
+            let left = guide.remaining_ms();
+            if left == 0 {
+                break 'session End::Complete;
+            }
+            match guide.wait(left).map_err(ui)? {
+                Event::Power(..) => continue, // previous reader already stopped
+                Event::Resume => continue 'session,
+                Event::Exit => break 'session End::Exit,
+                Event::Interrupted => break 'session End::Interrupted,
+                Event::Timeout => break 'session End::Complete,
+                _ => return Err(Error::Editor(UiError::State)),
+            }
+        }
+    };
+    Ok(state.summary)
+}
+
+#[cfg(test)]
+mod tests;

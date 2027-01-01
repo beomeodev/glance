@@ -710,3 +710,28 @@ pub(super) fn confirm_tune() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_desk() -> bool {
+    // SAFETY: fixed strings, default No before opening either device.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("iCUE와 Logi Options+를 종료한 상태에서 진행하세요.\r\n\
+                실행 창과 Glance-Recover.cmd가 있는 폴더를 열어 두세요.\r\n\
+                K100과 Bolt 수신기를 분리하지 마세요.\r\n\r\n\
+                약 3초간 준비한 뒤 K100(1B1C:1B7C)에 저장한 시험 밝기로\r\n\
+                한글 예시 조명을 켭니다. 실제 한영 전환은 감지하지 않습니다.\r\n\
+                F키는 CPU·RAM·GPU 사용량을, 숫자패드는 MX Master 3S의\r\n\
+                잔량 단계를 표시합니다. Bolt(C548)로 잔량을 조회하고 충전\r\n\
+                알림이 오면 숫자패드가 녹색으로 깜박입니다.\r\n\r\n\
+                조작은 필요 없습니다. 원하면 마우스 충전 케이블만 한 번\r\n\
+                연결했다 빼고 숫자패드가 바뀌는지 살펴보세요.\r\n\
+                시계 옆 파란 G에서 설정 열기·일시 중지·재개·종료가 가능합니다.\r\n\
+                저장하면 시험 파일만 바뀝니다.\r\n\r\n\
+                키 입력이나 버튼 재지정, SSH 접속과 자동 시작 등록은 없습니다.\r\n\
+                45초 후 K100은 하드웨어 모드로 돌아갑니다. 시작할까요?"),
+            w!("Glance · K100과 MX Master 3S 상태 표시"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

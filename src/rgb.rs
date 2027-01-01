@@ -116,6 +116,19 @@ pub fn status_frame(frame: &Frame) -> [u8; REPORT_LEN] {
     set(71, Key::Scroll);
     set(73, Key::Insert);
     set(83, Key::Num);
+    paint_usage_and_battery(&mut report, frame);
+    report
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn desk_frame(frame: &Frame) -> [u8; REPORT_LEN] {
+    let mut report = tuning_frame(frame);
+    paint_usage_and_battery(&mut report, frame);
+    report
+}
+
+fn paint_usage_and_battery(report: &mut [u8; REPORT_LEN], frame: &Frame) {
+    let mut set = |index, key| paint(report, std::iter::once(index), frame.color(key));
     for (index, number) in (58..=69).zip(1..=12) {
         set(index, Key::F(number));
     }
@@ -123,7 +136,6 @@ pub fn status_frame(frame: &Frame) -> [u8; REPORT_LEN] {
     for (index, digit) in (89..=98).zip((1..=9).chain([0])) {
         set(index, Key::Numpad(digit));
     }
-    report
 }
 
 pub fn close() -> [u8; REPORT_LEN] {

@@ -718,3 +718,116 @@ fn status_trial_reads_only_the_observed_unified_battery() {
         assert!(summary.stop.is_some());
     }
 }
+
+fn notification(slot: u8, index: u8, command: u8, data: [u8; 4]) -> [u8; 20] {
+    let mut bytes = [0xab; 20];
+    bytes[..4].copy_from_slice(&[0x11, slot, index, command]);
+    bytes[4..8].copy_from_slice(&data);
+    bytes
+}
+
+#[test]
+fn power_feed_requires_same_slot_observed_caps_and_valid_initial_status() {
+    let result = Script::unified(2, 8).run_for(WheelQuery::BatteryOnly);
+    for slot in [0, 1, 3, 6, 7, 0xff] {
+        assert!(result.power_feed(slot).is_none());
+    }
+    for (step, offset, value) in [
+        (2, 0, 7),
+        (2, 1, 1),
+        (2, 1, 2),
+        (3, 0, 101),
+        (3, 1, 3),
+        (3, 2, 4),
+        (3, 3, 2),
+    ] {
+        let mut io = Script::unified(2, 8);
+        io.steps[step].1[offset] = value;
+        assert!(io.run_for(WheelQuery::BatteryOnly).power_feed(2).is_none());
+    }
+    let mut short = Script::unified(2, 8);
+    short.last = |r| Ok(Packet::Short(r[..7].try_into().unwrap()));
+    assert!(
+        short
+            .run_for(WheelQuery::BatteryOnly)
+            .power_feed(2)
+            .is_none()
+    );
+}
+
+#[test]
+fn power_feed_follows_fresh_feature_lookup_and_preserves_uncertain_charge() {
+    use crate::lights::Charge;
+    for (slot, index) in [(2, 8), (6, 11)] {
+        let summary = Script::unified(slot, index).run_for(WheelQuery::BatteryOnly);
+        let feed = summary.power_feed(slot).unwrap();
+        for (data, charge) in [
+            ([0, 1, 0, 0], Charge::Discharging),
+            ([95, 8, 1, 1], Charge::Charging),
+            ([31, 2, 1, 0], Charge::Unknown),
+            ([63, 4, 0, 1], Charge::Unknown),
+            ([95, 8, 2, 1], Charge::Unknown),
+            ([99, 8, 3, 1], Charge::Unknown),
+            ([100, 8, 0, 0], Charge::Discharging),
+        ] {
+            let value = feed
+                .observe(&notification(slot, index, 0, data))
+                .unwrap()
+                .unwrap();
+            assert_eq!(value.percent, Some(data[0]));
+            assert_eq!(value.status, data[2]);
+            assert_eq!(value.external, Some(data[3]));
+            assert_eq!(value.charge(), charge);
+        }
+        for (other, command) in [(9, 0), (9, 0x20), (16, 0), (1, 0x10)] {
+            assert!(
+                feed.observe(&notification(slot, other, command, [0xff; 4]))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        if index != 8 {
+            assert!(
+                feed.observe(&notification(slot, 8, 0, [95, 8, 1, 1]))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(summary.requests(), POWER_REQUESTS);
+    }
+}
+
+#[test]
+fn power_feed_rejects_replies_reserved_indices_malformed_values_and_other_slots() {
+    let feed = Script::unified(2, 8)
+        .run_for(WheelQuery::BatteryOnly)
+        .power_feed(2)
+        .unwrap();
+    let good = notification(2, 8, 0, [95, 8, 1, 1]);
+    for (offset, value) in [
+        (0, 0x10),
+        (1, 0),
+        (1, 1),
+        (1, 0xff),
+        (2, 0),
+        (2, 0x40),
+        (2, 0x8f),
+        (2, 0xff),
+        (3, 1),
+        (3, 0x10),
+        (3, 0x1e),
+        (4, 101),
+        (4, 0xff),
+        (5, 0),
+        (5, 3),
+        (5, 0x10),
+        (6, 4),
+        (6, 0xff),
+        (7, 2),
+    ] {
+        let mut bad = good;
+        bad[offset] = value;
+        assert!(feed.observe(&bad).is_err());
+    }
+    assert!(feed.observe(&notification(2, 9, 0x19, [0; 4])).is_err());
+}

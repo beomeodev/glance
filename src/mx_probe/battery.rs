@@ -16,6 +16,18 @@ pub(super) struct Battery {
 }
 
 impl Battery {
+    /// Require the B034 capabilities and a complete initial sample before
+    /// accepting unsolicited percentages in the same session.
+    pub(super) fn observed_unified(&self) -> bool {
+        let (Some(percent), Some(external)) = (self.percent, self.external) else {
+            return false;
+        };
+        self.feature == UNIFIED
+            && self.levels == 0x0f
+            && self.flags == 0x03
+            && valid_status(percent, self.level_or_next, self.status, external)
+    }
+
     pub(super) fn precise(&self) -> bool {
         self.percent.is_some()
     }
@@ -31,6 +43,10 @@ impl Battery {
             _ => "Unknown",
         }
     }
+}
+
+pub(super) fn valid_status(percent: u8, level: u8, status: u8, external: u8) -> bool {
+    percent <= 100 && matches!(level, 1 | 2 | 4 | 8) && status <= 3 && external <= 1
 }
 
 /// Accept the defined fields or their short/long report payloads. The

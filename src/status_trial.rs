@@ -17,7 +17,7 @@ const DARK: u64 = 10_000;
 const WAKE: u64 = 11_000;
 const HALF: u64 = 500;
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct Power {
     pub(crate) percent: Option<u8>,
     pub(crate) status: u8,

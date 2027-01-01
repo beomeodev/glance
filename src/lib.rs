@@ -9,6 +9,8 @@ pub mod bolt_device;
 pub mod bragi;
 pub mod config;
 pub mod conflict;
+#[cfg(any(windows, test))]
+pub mod desk_trial;
 pub mod devices;
 pub mod diagnostics;
 #[cfg(any(windows, test))]

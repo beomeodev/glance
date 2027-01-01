@@ -1,0 +1,470 @@
+// Scripted K100 transport and a separate source lifetime. Only the test
+// clock advances. No OS calls, hardware, files or sleeps are needed.
+use super::*;
+use crate::{
+    bragi::REPORT_LEN, config::Config, light_trial::HoldGuide, properties::Clearance,
+    status_trial::mock::Device, tray_trial::Guide,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
+
+const METRICS: [Option<f64>; 3] = [Some(20.), Some(30.), Some(80.)];
+const BATTERY: Power = Power {
+    percent: Some(95),
+    status: 0,
+    external: Some(0),
+};
+const CHARGING: Power = Power {
+    status: 1,
+    external: Some(1),
+    ..BATTERY
+};
+
+fn lights(brightness_pct: u8) -> Lights {
+    let mut value = Config::default().lights;
+    value.brightness_pct = brightness_pct;
+    value.unassigned_white_pct = 20;
+    value.charge_half_period_ms = 500;
+    value.colors.blue = [40, 100, 200];
+    value.colors.green = [25, 175, 50];
+    value.colors.red = [200, 0, 25];
+    value
+}
+
+fn pixel(frame: &[u8; REPORT_LEN], index: usize) -> &[u8] {
+    &frame[10 + 3 * index..13 + 3 * index]
+}
+
+struct Desk {
+    clock: Rc<Cell<u64>>,
+    events: RefCell<VecDeque<(u64, Event)>>,
+    active: RefCell<Vec<(u64, bool)>>,
+    editor: RefCell<Vec<(u64, bool)>>,
+    devices: RefCell<Vec<Device>>,
+    opened: Cell<usize>,
+    finished: Cell<usize>,
+    frame_acks: Cell<usize>,
+    waits: Cell<usize>,
+    initial: Power,
+    fresh: Option<[Option<f64>; 3]>,
+    failed_check_at: Option<u64>,
+    fail_finish: bool,
+    fail_io: Option<usize>,
+    reverted: bool,
+}
+
+impl Desk {
+    fn new(events: &[(u64, Event)]) -> Self {
+        Self {
+            clock: Rc::default(),
+            events: RefCell::new(events.iter().copied().collect()),
+            active: RefCell::default(),
+            editor: RefCell::default(),
+            devices: RefCell::default(),
+            opened: Cell::default(),
+            finished: Cell::default(),
+            frame_acks: Cell::default(),
+            waits: Cell::default(),
+            initial: BATTERY,
+            fresh: Some(METRICS),
+            failed_check_at: None,
+            fail_finish: false,
+            fail_io: None,
+            reverted: false,
+        }
+    }
+
+    fn released(&self) {
+        assert_eq!(self.devices.borrow().len(), self.opened.get());
+        assert_eq!(self.finished.get(), self.opened.get());
+        assert!(self.devices.borrow().iter().all(|device| !device.software));
+    }
+
+    fn simulate(&self) -> Option<Summary> {
+        run(self, lights(80), |generation| {
+            self.released();
+            assert_eq!(generation, self.opened.get() + 1);
+            self.opened.set(generation);
+            self.frame_acks.set(0);
+            let mut io = Device {
+                fail: self.fail_io,
+                reverted: self.reverted,
+                ..Device::default()
+            };
+            io.guide.clock = self.clock.clone();
+            Ok((
+                Keyboard { io, desk: self },
+                Feed {
+                    desk: self,
+                    next: Cell::new(self.clock.get() + 3000),
+                },
+            ))
+        })
+        .ok()
+    }
+
+    fn finish(&self) -> Summary {
+        let report = self.simulate().expect("trial cleanup");
+        self.released();
+        // Windows also issues 10 Bolt requests and 3 K100 properties per acquisition.
+        let actual: usize = self
+            .devices
+            .borrow()
+            .iter()
+            .map(|d| 13 + d.writes.len())
+            .sum();
+        assert_eq!(report.expected_attempts(), actual);
+        report
+    }
+}
+
+struct Keyboard<'a> {
+    io: Device,
+    desk: &'a Desk,
+}
+
+impl Drop for Keyboard<'_> {
+    fn drop(&mut self) {
+        self.desk
+            .devices
+            .borrow_mut()
+            .push(std::mem::take(&mut self.io));
+    }
+}
+
+impl Transport for Keyboard<'_> {
+    type Error = ();
+    fn now_ms(&self) -> u64 {
+        self.io.now_ms()
+    }
+    fn clearance(&self) -> Clearance {
+        self.io.clearance()
+    }
+    fn exchange_until(
+        &mut self,
+        packet: &[u8; REPORT_LEN],
+        deadline: u64,
+    ) -> Result<[u8; REPORT_LEN], ()> {
+        let reply = self.io.exchange_until(packet, deadline)?;
+        if packet[2] == 6 {
+            self.desk.frame_acks.set(self.desk.frame_acks.get() + 1);
+        }
+        Ok(reply)
+    }
+}
+
+struct Feed<'a> {
+    desk: &'a Desk,
+    next: Cell<u64>,
+}
+
+impl Sources for Feed<'_> {
+    type Error = u32;
+    fn initial(&self) -> (Power, [Option<f64>; 3]) {
+        (self.desk.initial, METRICS)
+    }
+    fn metrics(&self) -> Option<[Option<f64>; 3]> {
+        let now = self.desk.clock.get();
+        if now < self.next.get() {
+            return None;
+        }
+        self.next.set(now + 3000);
+        self.desk.fresh
+    }
+    fn check(&self) -> Result<(), u32> {
+        if self
+            .desk
+            .failed_check_at
+            .is_some_and(|at| self.desk.clock.get() >= at)
+        {
+            Err(91)
+        } else {
+            Ok(())
+        }
+    }
+    fn finish(self) -> Result<(), u32> {
+        // Do not block keyboard restoration on the receiver worker.
+        assert_eq!(self.desk.devices.borrow().len(), self.desk.opened.get());
+        self.desk.finished.set(self.desk.finished.get() + 1);
+        if self.desk.fail_finish {
+            Err(92)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl HoldGuide for Desk {
+    fn begin(&self) -> bool {
+        !self.cancelled()
+    }
+    fn cancelled(&self) -> bool {
+        self.remaining_ms() == 0
+    }
+}
+
+impl Guide for Desk {
+    fn remaining_ms(&self) -> u64 {
+        LIMIT_MS.saturating_sub(self.clock.get())
+    }
+    fn wait(&self, ms: u64) -> Result<Event, u32> {
+        assert!(ms > 0 && ms <= self.remaining_ms());
+        self.waits.set(self.waits.get() + 1);
+        let until = self.clock.get() + ms;
+        let mut events = self.events.borrow_mut();
+        if let Some(&(at, event)) = events.front()
+            && at <= until
+        {
+            assert!(at >= self.clock.get());
+            self.clock.set(at);
+            events.pop_front();
+            return Ok(event);
+        }
+        self.clock.set(until);
+        Ok(Event::Timeout)
+    }
+    fn set_active(&self, active: bool) -> Result<(), u32> {
+        if active {
+            assert!(self.frame_acks.get() > 0);
+        } else {
+            self.released();
+        }
+        self.active.borrow_mut().push((self.clock.get(), active));
+        Ok(())
+    }
+}
+
+impl TuneGuide for Desk {
+    fn editing(&self, open: bool) -> Result<(), u32> {
+        self.editor.borrow_mut().push((self.clock.get(), open));
+        Ok(())
+    }
+}
+
+#[test]
+fn steady_desktop_holds_one_frame_for_the_full_window() {
+    let desk = Desk::new(&[]);
+    let report = desk.finish();
+    assert!(report.passed());
+    assert_eq!(report.expected_attempts(), 24);
+    assert!(
+        report
+            .to_string()
+            .contains("battery notices=0 charge changes=0 | charging notice seen=false")
+    );
+    assert_eq!(desk.clock.get(), 45_000);
+    // Even counting separate 3 s metric, 5 s safety and 24 s mode wakes,
+    // the static trial never needs a fast polling loop.
+    assert!(desk.waits.get() <= 25);
+    assert_eq!(*desk.active.borrow(), [(0, true)]);
+    assert!(desk.editor.borrow().is_empty());
+    let io = &desk.devices.borrow()[0];
+    assert_eq!(io.frames.len(), 1);
+    assert_eq!(io.writes[6], (24_000, 2, 0));
+    for idx in 0..193 {
+        let expected = match idx {
+            4..=39 | 44..=49 | 51..=56 | 97 => [32, 80, 160],
+            58 | 62..=63 => [20, 140, 40],
+            66..=69 => [160, 0, 20],
+            160..=189 => [41; 3],
+            _ => [0; 3],
+        };
+        assert_eq!(pixel(&io.frames[0], idx), expected, "index {idx}");
+    }
+}
+
+#[test]
+fn unchanged_bars_suppress_frames_and_a_boundary_updates_only_the_usage_row() {
+    let mut desk = Desk::new(&[(8_000, Event::Exit)]);
+    desk.fresh = Some([Some(25.), Some(35.), Some(90.)]);
+    assert!(desk.finish().passed());
+    let io = &desk.devices.borrow()[0];
+    assert_eq!(io.frames.len(), 2);
+    let changed: Vec<_> = (0..193)
+        .filter(|&i| pixel(&io.frames[0], i) != pixel(&io.frames[1], i))
+        .collect();
+    assert_eq!(changed, [59]);
+}
+
+#[test]
+fn charge_events_blink_only_the_digits_then_restore_a_single_percent_digit() {
+    let unplug = Power {
+        percent: Some(75),
+        ..BATTERY
+    };
+    let desk = Desk::new(&[
+        (1_000, Event::Power(1, CHARGING)),
+        (1_300, Event::Power(1, CHARGING)),
+        (2_200, Event::Power(1, unplug)),
+        (2_400, Event::Power(1, unplug)),
+        (6_500, Event::Exit),
+    ]);
+    let report = desk.finish();
+    assert!(report.passed());
+    assert!(
+        report
+            .to_string()
+            .contains("battery notices=4 charge changes=2 | charging notice seen=true")
+    );
+    let io = &desk.devices.borrow()[0];
+    let times: Vec<_> = io
+        .writes
+        .iter()
+        .filter_map(|&(at, op, _)| (op == 6).then_some(at))
+        .collect();
+    assert_eq!(times, [0, 1000, 1500, 2000, 2200]);
+    for i in 0..193 {
+        if (89..=98).contains(&i) {
+            assert_eq!(pixel(&io.frames[1], i), [20, 140, 40]);
+            assert_eq!(pixel(&io.frames[2], i), [0; 3]);
+            assert_eq!(pixel(&io.frames[3], i), [20, 140, 40]);
+            assert_eq!(pixel(&io.frames[4], i) != [0; 3], i == 95);
+        } else {
+            assert!(
+                io.frames
+                    .iter()
+                    .all(|frame| pixel(frame, i) == pixel(&io.frames[0], i))
+            );
+        }
+    }
+}
+
+#[test]
+fn pause_releases_both_sources_and_resume_rejects_stale_power() {
+    let desk = Desk::new(&[
+        (6_200, Event::Pause),
+        (8_000, Event::Power(1, CHARGING)),
+        (18_000, Event::Resume),
+        (18_500, Event::Power(1, CHARGING)),
+        (
+            19_500,
+            Event::Power(
+                2,
+                Power {
+                    percent: Some(80),
+                    ..BATTERY
+                },
+            ),
+        ),
+        (24_500, Event::Exit),
+    ]);
+    assert!(desk.finish().passed());
+    assert_eq!(
+        *desk.active.borrow(),
+        [(0, true), (6200, false), (18_000, true)]
+    );
+    let sessions = desk.devices.borrow();
+    assert_eq!(sessions[0].frames.len(), 1);
+    assert_eq!(sessions[1].frames.len(), 2);
+    assert_eq!(sessions[0].frames[0], sessions[1].frames[0]);
+    assert_eq!(pixel(&sessions[1].frames[1], 96), [32, 80, 160]);
+    assert_eq!(sessions[0].writes.last().unwrap().0, 6200);
+    assert_eq!(sessions[1].writes[0].0, 18_000);
+}
+
+#[test]
+fn settings_are_optional_and_only_changed_saves_refresh_after_mode_readback() {
+    let desk = Desk::new(&[
+        (1_000, Event::Settings),
+        (1_500, Event::Discarded),
+        (2_000, Event::Settings),
+        (2_500, Event::Saved(lights(40))),
+        (4_000, Event::Settings),
+        (4_500, Event::Saved(lights(40))),
+        (7_000, Event::Exit),
+    ]);
+    assert!(desk.finish().passed());
+    assert_eq!(
+        *desk.editor.borrow(),
+        [
+            (1000, true),
+            (1500, false),
+            (2000, true),
+            (2500, false),
+            (4000, true),
+            (4500, false)
+        ]
+    );
+    let io = &desk.devices.borrow()[0];
+    assert_eq!(io.frames.len(), 2);
+    assert_eq!(&io.writes[6..8], &[(2500, 2, 0), (2500, 6, 2)]);
+    assert_eq!(pixel(&io.frames[1], 4), [16, 40, 80]);
+    assert_eq!(pixel(&io.frames[1], 97), [16, 40, 80]);
+}
+
+#[test]
+fn insufficient_fresh_data_cannot_pass_on_the_initial_snapshot_alone() {
+    let early = Desk::new(&[(1_000, Event::Exit)]);
+    assert!(!early.finish().passed());
+    let mut stale = Desk::new(&[(6_500, Event::Exit)]);
+    stale.fresh = None;
+    assert!(!stale.finish().passed());
+}
+
+#[test]
+fn both_source_failure_paths_release_the_keyboard() {
+    for fail_finish in [false, true] {
+        let mut desk = Desk::new(&[(9_000, Event::Exit)]);
+        desk.fail_finish = fail_finish;
+        desk.failed_check_at = (!fail_finish).then_some(1_000);
+        assert!(desk.simulate().is_none());
+        desk.released();
+    }
+}
+
+#[test]
+fn failed_intermediate_readback_stops_refresh_and_verifies_hardware() {
+    let mut desk = Desk::new(&[]);
+    desk.fail_io = Some(7);
+    assert!(desk.simulate().is_none());
+    desk.released();
+    let io = &desk.devices.borrow()[0];
+    assert_eq!(io.frames.len(), 1);
+    assert!(!io.writes.iter().any(|w| w.1 == 5));
+    assert_eq!(&io.writes[7..], &[(24_000, 1, 1), (24_000, 2, 0)]);
+}
+
+#[test]
+fn early_hardware_reply_during_quiet_window_prevents_close_and_reentry() {
+    let mut desk = Desk::new(&[]);
+    desk.reverted = true;
+    assert!(!desk.finish().passed());
+    assert_eq!(desk.opened.get(), 1);
+    let io = &desk.devices.borrow()[0];
+    assert_eq!(io.frames.len(), 1);
+    assert_eq!(io.writes.last(), Some(&(24_000, 2, 0)));
+}
+
+#[test]
+fn missing_percent_unknown_charge_or_absent_gpu_prevents_a_match() {
+    for initial in [
+        Power {
+            percent: None,
+            ..BATTERY
+        },
+        Power {
+            external: None,
+            ..BATTERY
+        },
+    ] {
+        let mut desk = Desk::new(&[(6_500, Event::Exit)]);
+        desk.initial = initial;
+        assert!(!desk.finish().passed());
+    }
+    let mut desk = Desk::new(&[(6_500, Event::Exit)]);
+    desk.fresh = Some([Some(20.), Some(30.), None]);
+    assert!(!desk.finish().passed());
+}
+
+#[test]
+fn interruption_during_charge_stops_before_the_next_blink() {
+    let mut desk = Desk::new(&[(3_200, Event::Interrupted)]);
+    desk.initial = CHARGING;
+    assert!(!desk.finish().passed());
+    let io = &desk.devices.borrow()[0];
+    assert_eq!(io.frames.len(), 7);
+    assert_eq!(io.writes.last().unwrap().0, 3_200);
+}

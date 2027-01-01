@@ -105,6 +105,12 @@ impl Tray {
         Self::start(Panel::Tuning(Tune::Starting))
     }
 
+    pub(super) fn open_desk() -> Result<Self, u32> {
+        // No modal editor on startup. The first acknowledged frame enables
+        // the same controls as a successful resume.
+        Self::start(Panel::Tuning(Tune::Resuming))
+    }
+
     // The owner and its editor share a bounded queue. Editor results contain
     // no HWND or pointer and never arrive via an external window message.
     pub(super) fn editor_channel(&self) -> (SyncSender<Event>, Arc<AtomicBool>) {
@@ -113,7 +119,14 @@ impl Tray {
 
     fn start(initial: Panel) -> Result<Self, u32> {
         let (ready, opened) = sync_channel(0);
-        let (tx, events) = sync_channel(1);
+        // Leave room for sparse battery notices alongside an editor/menu
+        // result. A full queue interrupts the trial instead of blocking I/O.
+        let capacity = if initial == Panel::Tuning(Tune::Resuming) {
+            8
+        } else {
+            1
+        };
+        let (tx, events) = sync_channel(capacity);
         let editor = tx.clone();
         let (done, closed) = sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));

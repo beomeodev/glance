@@ -2,7 +2,7 @@
 //! The transport gets an opaque request and cannot supply a slot or feature index.
 mod battery;
 
-use crate::bolt;
+use crate::{bolt, status_trial::Power};
 use battery::Battery;
 use std::fmt;
 
@@ -175,6 +175,7 @@ enum Stop {
 
 #[derive(Debug, Default)]
 pub struct Summary {
+    slot: u8,
     requests: usize,
     step: &'static str,
     protocol: Option<(u8, u8)>,
@@ -184,6 +185,62 @@ pub struct Summary {
     buttons: [Button; 3],
     wheel: Option<WheelInfo>,
     stop: Option<Stop>,
+}
+
+/// Valid only for the receiver and slot used by this probe. No HID reads,
+/// feature requests or writes are performed by the notification decoder.
+pub(crate) struct PowerFeed {
+    slot: u8,
+    index: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum NoticeError {
+    Format,
+    Slot,
+    Feature,
+    Reply,
+    BatteryStatus,
+}
+
+impl PowerFeed {
+    pub(crate) fn observe(&self, bytes: &[u8; 20]) -> Result<Option<Power>, NoticeError> {
+        let [
+            0x11,
+            slot,
+            index,
+            command,
+            percent,
+            level,
+            status,
+            external,
+            ..,
+        ] = *bytes
+        else {
+            return Err(NoticeError::Format);
+        };
+        if slot != self.slot {
+            return Err(NoticeError::Slot);
+        }
+        if !(1..0x40).contains(&index) {
+            return Err(NoticeError::Feature);
+        }
+        if command & 0x0f != 0 {
+            return Err(NoticeError::Reply);
+        }
+        // Other notifications on the same mouse have no bearing on charge.
+        if index != self.index {
+            return Ok(None);
+        }
+        if command != 0 || !battery::valid_status(percent, level, status, external) {
+            return Err(NoticeError::BatteryStatus);
+        }
+        Ok(Some(Power {
+            percent: Some(percent),
+            status,
+            external: Some(external),
+        }))
+    }
 }
 
 impl Summary {
@@ -258,7 +315,17 @@ impl Summary {
         self.wheel
     }
 
-    pub(crate) fn power_sample(&self) -> Option<crate::status_trial::Power> {
+    pub(crate) fn power_feed(&self, slot: u8) -> Option<PowerFeed> {
+        self.power_sample()?;
+        let index = self.features[0]?.index;
+        (slot == self.slot
+            && (1..=6).contains(&slot)
+            && (1..0x40).contains(&index)
+            && self.battery.as_ref()?.observed_unified())
+        .then_some(PowerFeed { slot, index })
+    }
+
+    pub(crate) fn power_sample(&self) -> Option<Power> {
         let feature = self.features[0]?;
         if self.stop.is_some()
             || self.protocol != Some((4, 5))
@@ -269,7 +336,7 @@ impl Summary {
             return None;
         }
         let b = self.battery.as_ref()?;
-        Some(crate::status_trial::Power {
+        Some(Power {
             percent: b.percent,
             status: b.status,
             external: b.external,
@@ -550,7 +617,10 @@ pub(crate) fn inspect<T: Transport>(
         io,
         slot,
         wheel_query,
-        result: Summary::default(),
+        result: Summary {
+            slot,
+            ..Summary::default()
+        },
         transport_error: None,
     };
     probe.result.stop = probe.run(nonce).err();

@@ -2,11 +2,15 @@
 //! Device cleanup always runs on the owner, never on the tray UI thread.
 use super::{ProbeError, Snapshot, confirm, console, lighting_error, open_command, probe};
 use crate::{
+    desk_trial,
     light_trial::HoldGuide,
+    status_trial::Power,
     tray_trial::{self, Event, Guide, LIMIT_MS},
     tune_trial::{self, TuneGuide},
     windows::{
+        bolt_probe::{self, PowerListener},
         settings::Editor,
+        status_metrics::LiveMeter,
         tray::{Tray, single_instance},
     },
 };
@@ -92,18 +96,25 @@ pub fn tune_trial() -> Result<tune_trial::Summary, ProbeError> {
         editor: Some(editor),
     };
     let mut first = None;
-    let result =
-        tune_trial::run(&menu, initial, || acquire(&menu, &mut first)).map_err(|e| match e {
-            tune_trial::Error::Acquire(error) => error,
-            tune_trial::Error::Editor(crate::settings_trial::Error::Windows(code)) => {
-                ProbeError::Guide(code)
-            }
-            tune_trial::Error::Editor(error) => ProbeError::Settings(error),
-            tune_trial::Error::Device(crate::status_trial::Error::Mode(reason)) => {
-                ProbeError::Mode(reason)
-            }
-            tune_trial::Error::Device(error) => ProbeError::Status(error),
-        });
+    let result = tune_trial::run(&menu, initial, || acquire(&menu, &mut first));
+    finish(menu, result)
+}
+
+fn finish<R>(
+    menu: Menu,
+    result: Result<R, tune_trial::Error<ProbeError, crate::windows::io::Error>>,
+) -> Result<R, ProbeError> {
+    let result = result.map_err(|e| match e {
+        tune_trial::Error::Acquire(error) => error,
+        tune_trial::Error::Editor(crate::settings_trial::Error::Windows(code)) => {
+            ProbeError::Guide(code)
+        }
+        tune_trial::Error::Editor(error) => ProbeError::Settings(error),
+        tune_trial::Error::Device(crate::status_trial::Error::Mode(reason)) => {
+            ProbeError::Mode(reason)
+        }
+        tune_trial::Error::Device(error) => ProbeError::Status(error),
+    });
     drop(menu.tray);
     if let Some(editor) = menu.editor {
         editor.finish();
@@ -115,6 +126,85 @@ pub fn tune_trial() -> Result<tune_trial::Summary, ProbeError> {
         confirm::recovery_warning();
     }
     result
+}
+
+type Sample = [Option<f64>; 3];
+
+struct DeskSources {
+    power: Power,
+    gauges: Sample,
+    meter: LiveMeter,
+    receiver: PowerListener,
+}
+
+impl desk_trial::Sources for DeskSources {
+    type Error = ProbeError;
+    fn initial(&self) -> (Power, Sample) {
+        (self.power, self.gauges)
+    }
+    fn metrics(&self) -> Option<Sample> {
+        self.meter.latest()
+    }
+    fn check(&self) -> Result<(), Self::Error> {
+        self.receiver.check().map_err(ProbeError::Bolt)
+    }
+    fn finish(self) -> Result<(), Self::Error> {
+        drop(self.meter);
+        self.receiver.finish().map_err(ProbeError::Bolt)
+    }
+}
+
+pub fn desk_trial() -> Result<desk_trial::Summary, ProbeError> {
+    let _instance = single_instance().map_err(ProbeError::Guide)?;
+    bolt_probe::clear_before_prompt().map_err(ProbeError::Bolt)?;
+    if !confirm::confirm_desk() {
+        return Err(ProbeError::Cancelled);
+    }
+    let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    super::preflight()?;
+    let bolt = bolt_probe::enumerate_bolt().map_err(ProbeError::Bolt)?;
+    let mut first_meter = Some(LiveMeter::start().ok_or(ProbeError::Sampling)?);
+    let tray = Tray::open_desk().map_err(ProbeError::Guide)?;
+    let end = Instant::now() + Duration::from_millis(desk_trial::LIMIT_MS);
+    let (editor, initial) = Editor::start(&tray, end).map_err(ProbeError::Settings)?;
+    let menu = Menu {
+        tray,
+        end,
+        editor: Some(editor),
+    };
+    let mut first = None;
+    let mut slot = None;
+    let result = desk_trial::run(&menu, initial, |generation| {
+        let (meter, gauges) = first_meter
+            .take()
+            .or_else(LiveMeter::start)
+            .ok_or(ProbeError::Sampling)?;
+        if menu.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        let (events, stopped) = menu.tray.editor_channel();
+        let (power, receiver) = bolt
+            .listen_power(&mut slot, end, move |power| {
+                if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    return true;
+                }
+                events.try_send(Event::Power(generation, power)).is_ok()
+            })
+            .map_err(ProbeError::Bolt)?;
+        let command = acquire(&menu, &mut first)?;
+        receiver.check().map_err(ProbeError::Bolt)?;
+        let gauges = meter.latest().unwrap_or(gauges);
+        Ok((
+            command,
+            DeskSources {
+                power,
+                gauges,
+                meter,
+                receiver,
+            },
+        ))
+    });
+    finish(menu, result)
 }
 
 pub fn tray_trial() -> Result<tray_trial::Summary, ProbeError> {

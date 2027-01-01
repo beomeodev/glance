@@ -13,6 +13,7 @@ pub(crate) const CONFLICT_MS: u64 = 5_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Settings,
+    Power(usize, crate::status_trial::Power),
     Saved(crate::config::Lights),
     Discarded,
     EditorFailed(crate::settings_trial::Error),
