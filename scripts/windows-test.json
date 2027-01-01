@@ -1,8 +1,8 @@
 {
-  "build": "ddac37f",
-  "archive": "Glance-P6Mix-win-x64-ddac37f.zip",
-  "sha256": "8302806491213011709b2f7bb7f7f9d3c1daf4fff8a8048c75f897dd69c99a9d",
-  "exe": "eea02a6115df2252051a98a8c71f608d6bbba4ceee9a9470d8e7f050d055ac43",
+  "build": "24ec155",
+  "archive": "Glance-P6Primary-win-x64-24ec155.zip",
+  "sha256": "fde9761fab8af4501751a9b679cdb3a9a55bd8da899d4bd0c3e3539f05ea0463",
+  "exe": "9decf3773baa5920bde03ac5c5e2e9b17200f26d7fe1972e903dd65b5cd552f1",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "mix-test"
 }
