@@ -1,8 +1,8 @@
 {
-  "build": "5ad3659",
-  "archive": "Glance-P6Desktop-win-x64-5ad3659.zip",
-  "sha256": "21feff603ce326bddd1bae7c9e41eafba3afae7eb9d3a898aacf7379a0067093",
-  "exe": "c0d2e368abeb32fb9d5a318592772c72cab2e7a3da98f6c6e7e7b14d5b2dfb9f",
+  "build": "9ecb824",
+  "archive": "Glance-P6Taskbar-win-x64-9ecb824.zip",
+  "sha256": "fa2994a75ebdac2e5f2c91500d79b6bbf73ee36479530185eff4623eca155205",
+  "exe": "9bc80b36ede9af7a59e13d38848382378a0e809358a22f199c2b2f9af1de423c",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "desktop-test"
 }
