@@ -13,11 +13,11 @@ CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 �
 3. 사전 검사를 통과하면 복구 파일이 있는 폴더와 시험 확인창이 열린다. 목적과 대상 기기가 맞을 때만 동의한다. 시험 중에는 터미널을 닫지 않는다.
 4. 결과 창에 표시된 시험 이름과 출력, 종료 코드, 눈으로 본 결과를 전달한다. 아무 키나 누르면 결과 창이 닫힌다. 출력과 클립보드는 자동 전송하지 않는다.
 
-현재 지정한 시험은 [P6 K100과 MX 2분 통합 실행](P6-PILOT.md)이다. **`Glance e97b8dd / pilot-test`**와 동의창의 `Glance-Pilot.txt` 안내를 확인한다. 이전 시험에서 키보드 입력 이상이 보고돼 이번 빌드는 바탕화면 전환에 Windows 셸을 직접 사용한다. [수정 빌드](https://github.com/beomeodev/glance/releases/tag/win-test-e97b8dd)
+현재 지정한 시험은 [P6 K100과 MX 2분 통합 실행](P6-PILOT.md)이다. **`Glance 4037194 / pilot-test`**와 동의창의 `Glance-Pilot.txt` 안내를 확인한다. MX 초기 조회 중 확인된 배터리·가로 휠 알림이 먼저 도착하면 원래 제한 시간 안에서 응답을 기다린다. 응답이 일치하지 않아 멈추면 결과 파일에 조회 단계와 불일치 유형이 남는다. [수정 빌드](https://github.com/beomeodev/glance/releases/tag/win-test-4037194)
 
 1. iCUE와 Logi Options+를 정상 종료하고 마우스 포인터가 움직이는지 확인한다. K100 조명·MX 버튼 3개의 임시 제어와 로컬 시험 기록에 동의하면 **예**를 누른다.
 2. **최대 2분간 키와 마우스 버튼을 모두 놓고 기다린다.** 필수 조작은 없다. 측면 버튼을 짧게 클릭하면 음량이 바뀌고 엄지 받침은 셸에 바탕화면 전환을 요청한다. Glance는 이 시험에서 키보드 입력을 합성하지 않는다. 가로 휠은 Native로 둔다.
-3. 자동 종료와 양쪽 장치 복귀를 기다린다. 시계 옆 G에서 중단할 수 있다. 종료 후 일반 문자가 입력되는지 확인하고 **Glance-Pilot.txt**의 내용을 전달한다. `Optional actions`가 전부 0이어도 된다. 폴더를 닫았다면 파일 탐색기에서 `%LOCALAPPDATA%\Glance\Tests\e97b8dd`를 연다. `INCOMPLETE`는 최종 결과 미확인이다. 시험을 반복하지 않는다.
+3. 자동 종료와 양쪽 장치 복귀를 기다린다. 시계 옆 G에서 중단할 수 있다. 종료 후 일반 문자가 입력되는지 확인하고 **Glance-Pilot.txt**의 내용을 전달한다. `Optional actions`가 전부 0이어도 된다. 폴더를 닫았다면 파일 탐색기에서 `%LOCALAPPDATA%\Glance\Tests\4037194`를 연다. `INCOMPLETE`는 최종 결과 미확인이다. 시험을 반복하지 않는다.
 
 직접 압축을 푼 경우 해당 빌드 폴더의 PowerShell에서 `.\glance.exe pilot-test --confirm-1b7c`를 실행한다.
 
