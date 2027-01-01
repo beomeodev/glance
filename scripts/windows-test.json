@@ -1,8 +1,8 @@
 {
-  "build": "3c9f5de",
-  "archive": "Glance-P6Settings-win-x64-3c9f5de.zip",
-  "sha256": "d2b7c2bbe64e2b14c9635eac925135ddeb0959fce43bbbdf1a4b05afce8f5831",
-  "exe": "38889095d8ce7b63b88af34b480734775d0ab5aebe0a702031234637bb5968f9",
+  "build": "c360108",
+  "archive": "Glance-P6Apply-win-x64-c360108.zip",
+  "sha256": "7329f42437bfcd06b6dcafceee672ddca79756ae199d8c279f9d7f4733fcf56b",
+  "exe": "02df440d4cc6b86d41450f4ef03986ef48b92af3218ba5412ce3a40d731ce2d5",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "settings-test"
+  "test": "apply-test"
 }
