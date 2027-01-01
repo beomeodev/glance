@@ -589,3 +589,29 @@ fn mix_failure_never_opens_or_reopens_the_click_gate() {
     conflict.released();
     assert_eq!(*conflict.gating.borrow(), [(0, true), (4_000, false)]);
 }
+
+#[test]
+fn mix_ddac37f_matches_windows_summary_and_write_budget() {
+    // The timestamp is synthetic. The Windows log records only aggregates,
+    // so this reproduces one fresh sample and two suppressed frames.
+    let desk = Desk::new(&[(3_500, Event::MixDone)]);
+    let report = crate::mix_trial::Summary {
+        desk: desk.finish(),
+        audio: crate::mix_trial::AudioResult {
+            levels: [47, 45, 47].map(Some),
+            displayed: 2,
+        },
+    };
+    let mut lines = include_str!("../../tests/fixtures/mix-ddac37f.txt").lines();
+    assert_eq!(
+        report.to_string(),
+        lines.by_ref().take(4).collect::<Vec<_>>().join("\n")
+    );
+    assert!(report.passed());
+    assert_eq!(report.expected_attempts(), 24 + 12 + 1);
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", report.expected_attempts())
+    );
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}

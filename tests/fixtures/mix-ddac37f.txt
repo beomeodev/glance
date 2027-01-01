@@ -1,0 +1,7 @@
+Desk | MX=95% Discharging | battery notices=0 charge changes=0 | charging notice seen=false
+Samples=2 valid CPU/RAM/GPU=2/2/2 stale=false | saves=0 frame ACKs=1 suppressed=2
+Hardware returns verified=1 mode checks=0 | end=Complete result=MATCH
+Volume readback: 47 -> 45 -> 47 | OSD=2/2 | mix=MATCH
+Glance HID write attempts=37
+Check the Glance volume bar, F-key gauges, keypad battery and original profile.
+ExitCode=0
