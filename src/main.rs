@@ -100,6 +100,9 @@ fn main() -> ExitCode {
         (Some("apply-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             apply_test()
         }
+        (Some("tune-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            tune_test()
+        }
         (Some("tray-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             tray_test()
         }
@@ -141,7 +144,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -170,6 +173,8 @@ use windows_only as tray_test;
 use windows_only as settings_test;
 #[cfg(not(windows))]
 use windows_only as apply_test;
+#[cfg(not(windows))]
+use windows_only as tune_test;
 
 #[cfg(windows)]
 fn settings_test() -> ExitCode {
@@ -213,6 +218,43 @@ fn apply_test() -> ExitCode {
         println!("Check the visible brightness, language colors and original profile.");
     }
     code
+}
+
+#[cfg(windows)]
+fn tune_test() -> ExitCode {
+    use glance::windows::{ProbeError, report_write_attempts, tune_trial};
+    println!("P6 tune | K100 1B7C | change brightness, save and exit via tray G | up to 3 min");
+    let result = tune_trial();
+    let attempts = report_write_attempts();
+    match result {
+        Ok(report) => {
+            println!("{report}");
+            if !check_attempts(attempts, report.expected_attempts()) {
+                return ExitCode::FAILURE;
+            }
+            println!("Check the brightness after saving and the original profile after exit.");
+            if report.passed() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(3)
+            }
+        }
+        Err(error) => {
+            println!("Glance HID write attempts={attempts}");
+            match error {
+                ProbeError::Settings(_) => {
+                    eprintln!("시험 설정 파일 settings-preview.toml을 확인해 주세요.");
+                    eprintln!("종료 후 키보드 조명과 입력이 원래대로 돌아왔는지 확인해 주세요.");
+                }
+                ProbeError::Mode(glance::mode::Error::IdleReadback(_)) => {
+                    println!("Hardware return verified after readback failure.");
+                    eprintln!("Stopped: {error:?}");
+                }
+                _ => eprintln!("Stopped: {error:?}"),
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(windows)]

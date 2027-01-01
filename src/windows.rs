@@ -37,6 +37,7 @@ pub use settings::settings_test;
 mod status_metrics;
 mod tray;
 mod tray_access;
+mod tray_panel;
 mod tray_pixels;
 mod tsf;
 mod volume;
@@ -47,6 +48,7 @@ pub use io::report_write_attempts;
 pub use query::{
     ProbeError, apply_trial, event_trial, focus_trial, hold_trial, ime_trial, key_trial,
     light_trial, live_trial, mode_trial, preflight, properties, recover, status_trial, tray_trial,
+    tune_trial,
 };
 
 use crate::devices::{CORSAIR, Collection, Interface, K100_OPX, device_container, k100_tags};

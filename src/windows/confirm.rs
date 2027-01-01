@@ -686,3 +686,27 @@ pub(super) fn confirm_apply() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_tune() -> bool {
+    // SAFETY: fixed strings and default No before opening the keyboard.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "iCUE를 종료하고 기존 키보드 입력과 프로필이 정상인지 확인하세요.\r\n\
+                실행 창과 Glance-Recover.cmd가 있는 폴더를 열어 두세요.\r\n\
+                시험 중에는 USB를 분리하지 마세요.\r\n\r\n\
+                K100 RGB OPX(1B1C:1B7C)에 한글 예시 조명을 켭니다.\r\n\
+                1. 자동으로 열린 설정 창에서 전체 밝기를 바꾸세요. 예시 80% → 30%\r\n\
+                2. 저장을 누르고 키보드 밝기가 바로 바뀌는지 확인하세요.\r\n\
+                3. 시계 옆 파란 G에서 종료를 누르세요. 안 보이면 ∧를 눌러 보세요.\r\n\r\n\
+                취소나 Esc는 설정 창만 닫습니다. 종료하거나 3분이 지나면\r\n\
+                키보드를 하드웨어 모드로 돌려놓습니다.\r\n\r\n\
+                시험용 설정 파일에만 저장합니다. 입력기와 MX 설정은 바꾸지 않습니다.\r\n\
+                G키 동작, SSH 접속, 자동 시작 등록은 없습니다. 지금 시작할까요?"
+            ),
+            w!("Glance · K100 밝기 조절 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

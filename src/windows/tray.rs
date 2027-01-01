@@ -1,5 +1,6 @@
 //! One native notification icon. Its owner thread also owns the modal menu,
 //! so a menu left open or an unresponsive Explorer cannot delay HID cleanup.
+use super::tray_panel::{Change, Panel, Tune};
 pub(super) use crate::tray_trial::Event;
 use std::{
     cell::{Cell, OnceCell},
@@ -86,6 +87,7 @@ pub(super) fn interrupt() {
 
 pub(super) struct Tray {
     events: Receiver<Event>,
+    editor: SyncSender<Event>,
     stopped: Arc<AtomicBool>,
     closed: Receiver<()>,
 }
@@ -99,9 +101,20 @@ impl Tray {
         Self::start(Panel::Settings { editing: true })
     }
 
+    pub(super) fn open_tuning() -> Result<Self, u32> {
+        Self::start(Panel::Tuning(Tune::Starting))
+    }
+
+    // The owner and its editor share a bounded queue. Editor results contain
+    // no HWND or pointer and never arrive via an external window message.
+    pub(super) fn editor_channel(&self) -> (SyncSender<Event>, Arc<AtomicBool>) {
+        (self.editor.clone(), self.stopped.clone())
+    }
+
     fn start(initial: Panel) -> Result<Self, u32> {
         let (ready, opened) = sync_channel(0);
         let (tx, events) = sync_channel(1);
+        let editor = tx.clone();
         let (done, closed) = sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
@@ -144,6 +157,7 @@ impl Tray {
             })??;
         Ok(Self {
             events,
+            editor,
             stopped,
             closed,
         })
@@ -180,41 +194,10 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
         interrupt();
         // Bound shutdown even if Explorer has stopped answering.
         let _ = self.closed.recv_timeout(Duration::from_millis(300));
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    // Hold back the hardware menu until the owner acknowledges the transition.
-    Hardware(Option<bool>),
-    Settings { editing: bool },
-    Closing,
-}
-
-impl Panel {
-    fn action(self) -> Option<Event> {
-        match self {
-            Self::Hardware(Some(true)) => Some(Event::Pause),
-            Self::Hardware(Some(false)) => Some(Event::Resume),
-            Self::Settings { editing: false } => Some(Event::Settings),
-            _ => None,
-        }
-    }
-
-    // The modal menu can dispatch a state change. Discard stale actions,
-    // but let Exit reach the editor even while the main thread is busy.
-    fn select(self, opened: Self, command: i32) -> Result<Option<Event>, ()> {
-        match command {
-            0 => Ok(None),
-            1 if self != opened => Ok(None),
-            1 => Ok(self.action()),
-            2 if matches!(self, Self::Settings { editing: true }) => Ok(Some(Event::Interrupted)),
-            2 => Ok(Some(Event::Exit)),
-            _ => Err(()),
-        }
     }
 }
 
@@ -230,10 +213,22 @@ thread_local! {
     static UI: OnceCell<Ui> = const { OnceCell::new() };
 }
 
+impl Drop for Ui {
+    fn drop(&mut self) {
+        // An editor may still own a queue sender if this thread exits
+        // unexpectedly. Do not depend on channel disconnection to wake HID.
+        self.notify_stop();
+    }
+}
+
 impl Ui {
-    fn interrupt(&self) {
+    fn notify_stop(&self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.tx.try_send(Event::Interrupted);
+    }
+
+    fn interrupt(&self) {
+        self.notify_stop();
         // SAFETY: called only by the owner thread, including during a menu.
         unsafe {
             if self.menu.get() {
@@ -261,11 +256,7 @@ impl Ui {
             Ok(Some(event)) => {
                 // Reserve the editor before publishing the request. Exit
                 // remains available even before the window finishes opening.
-                self.panel.set(match event {
-                    Event::Settings => Panel::Settings { editing: true },
-                    Event::Exit => Panel::Closing,
-                    _ => Panel::Hardware(None),
-                });
+                self.panel.set(self.panel.get().reserve(event));
                 if self.tx.try_send(event).is_err() {
                     self.interrupt();
                 }
@@ -278,8 +269,16 @@ impl Ui {
 fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
     let (title, label) = match panel {
         Panel::Hardware(Some(true)) => (w!("Glance  ·  제어 중"), w!("일시 중지")),
-        Panel::Hardware(Some(false)) => (w!("Glance  ·  일시 중지됨"), w!("재개")),
+        Panel::Hardware(Some(false)) | Panel::Tuning(Tune::Paused) => {
+            (w!("Glance  ·  일시 중지됨"), w!("재개"))
+        }
         Panel::Settings { .. } => (w!("Glance  ·  설정 시험"), w!("설정 열기")),
+        Panel::Tuning(Tune::Starting) => (w!("Glance  ·  K100 조명"), w!("준비 중")),
+        Panel::Tuning(Tune::Pausing) => (w!("Glance  ·  K100 조명"), w!("제어 반환 중")),
+        Panel::Tuning(Tune::Resuming) => (w!("Glance  ·  K100 조명"), w!("재개 중")),
+        Panel::Tuning(Tune::Editing | Tune::Active) => {
+            (w!("Glance  ·  K100 조명"), w!("설정 열기"))
+        }
         _ => return Ok(0),
     };
     let flags = if panel.action().is_some() {
@@ -299,6 +298,8 @@ fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
             && AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, title) != 0
             && AppendMenuW(popup, MF_SEPARATOR, 0, null()) != 0
             && AppendMenuW(popup, flags, 1, label) != 0
+            && (panel != Panel::Tuning(Tune::Active)
+                || AppendMenuW(popup, MF_STRING, 3, w!("일시 중지")) != 0)
             && AppendMenuW(popup, MF_STRING, 2, w!("종료")) != 0
         {
             SetForegroundWindow(hwnd);
@@ -338,17 +339,22 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         return 1;
                     }
                     _ if msg == ui.restarted => ui.interrupt(),
-                    STATUS if matches!(ui.panel.get(), Panel::Hardware(_)) => {
-                        let panel = Panel::Hardware(Some(wp != 0));
-                        let data = notification(hwnd, panel);
-                        if Shell_NotifyIconW(NIM_MODIFY, &data) == 0 {
+                    STATUS | EDITING => {
+                        let change = if msg == STATUS {
+                            Change::Active(wp != 0)
+                        } else {
+                            Change::Editing(wp != 0)
+                        };
+                        let Some(panel) = ui.panel.get().acknowledged(change) else {
+                            return 0;
+                        };
+                        if msg == STATUS
+                            && Shell_NotifyIconW(NIM_MODIFY, &notification(hwnd, panel)) == 0
+                        {
                             ui.interrupt();
                         } else {
                             ui.panel.set(panel);
                         }
-                    }
-                    EDITING if matches!(ui.panel.get(), Panel::Settings { .. }) => {
-                        ui.panel.set(Panel::Settings { editing: wp != 0 });
                     }
                     // The legacy callback format uses wParam = icon ID and
                     // lParam = mouse message. React only to a button release.
@@ -374,8 +380,9 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
     };
     let text = match panel {
         Panel::Hardware(Some(true)) => "Glance · 제어 중",
-        Panel::Hardware(_) => "Glance · 일시 중지됨",
+        Panel::Hardware(_) | Panel::Tuning(Tune::Paused) => "Glance · 일시 중지됨",
         Panel::Settings { .. } => "Glance · 설정 시험",
+        Panel::Tuning(_) => "Glance · K100 조명",
         Panel::Closing => "",
     };
     data.szTip
@@ -525,6 +532,7 @@ mod tests {
         let (done, closed) = sync_channel(1);
         let tray = Tray {
             events,
+            editor: send.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             closed,
         };
@@ -536,6 +544,34 @@ mod tests {
         send.try_send(Event::Resume).unwrap();
         tray.stopped.store(true, Ordering::Release);
         assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
+        assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
+    }
+
+    #[test]
+    fn editor_results_share_the_queue_and_icon_thread_shutdown_wins() {
+        let (tx, events) = sync_channel(1);
+        let (done, closed) = sync_channel(1);
+        let tray = Tray {
+            events,
+            editor: tx.clone(),
+            stopped: Arc::new(AtomicBool::new(false)),
+            closed,
+        };
+        done.try_send(()).unwrap();
+        let (editor, stop) = tray.editor_channel();
+        let ui = Ui {
+            tx,
+            stop: tray.stopped.clone(),
+            restarted: 0,
+            panel: Cell::new(Panel::Tuning(Tune::Editing)),
+            menu: Cell::new(false),
+        };
+        editor.try_send(Event::Discarded).unwrap();
+        assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Discarded));
+        assert!(!stop.load(Ordering::Acquire));
+        editor.try_send(Event::Discarded).unwrap();
+        drop(ui);
+        assert!(stop.load(Ordering::Acquire));
         assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
     }
 
@@ -555,25 +591,7 @@ mod tests {
         for editing in [true, false] {
             assert_eq!(tip(Panel::Settings { editing }), "Glance · 설정 시험");
         }
-    }
-
-    #[test]
-    fn editing_disables_only_open_and_keeps_device_commands_separate() {
-        let idle = Panel::Settings { editing: false };
-        let editing = Panel::Settings { editing: true };
-        assert_eq!(idle.select(idle, 1), Ok(Some(Event::Settings)));
-        assert_eq!(editing.select(editing, 1), Ok(None));
-        for panel in [idle, editing] {
-            assert_eq!(panel.select(panel, 0), Ok(None));
-            assert_eq!(idle.select(panel, 2), Ok(Some(Event::Exit)));
-            assert_eq!(editing.select(panel, 2), Ok(Some(Event::Interrupted)));
-            assert!(panel.select(panel, 3).is_err());
-        }
-        assert_eq!(idle.select(editing, 1), Ok(None));
-        assert_eq!(editing.select(idle, 1), Ok(None));
-        let active = Panel::Hardware(Some(true));
-        let paused = Panel::Hardware(Some(false));
-        assert_eq!(active.select(active, 1), Ok(Some(Event::Pause)));
-        assert_eq!(paused.select(paused, 1), Ok(Some(Event::Resume)));
+        assert_eq!(tip(Panel::Tuning(Tune::Active)), "Glance · K100 조명");
+        assert_eq!(tip(Panel::Tuning(Tune::Paused)), "Glance · 일시 중지됨");
     }
 }

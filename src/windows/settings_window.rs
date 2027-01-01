@@ -42,6 +42,13 @@ pub(super) enum Outcome {
     Interrupted,
 }
 
+#[derive(Default, Clone, Copy)]
+enum Mode {
+    #[default]
+    Preview,
+    Tune,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Action {
     #[default]
@@ -54,6 +61,7 @@ enum Action {
 
 #[derive(Default, Clone, Copy)]
 struct View {
+    mode: Mode,
     dpi: i32,
     colors: Option<[[u8; 3]; 3]>,
     error: Option<&'static str>,
@@ -196,7 +204,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 impl Window {
-    fn create(config: &Config, draft: &Draft) -> Result<Self, u32> {
+    fn create(mode: Mode, config: &Config, draft: &Draft) -> Result<Self, u32> {
         // SAFETY: the work area is local, the class and procedure are static,
         // and partial constructions are cleaned up through Drop.
         unsafe {
@@ -239,6 +247,7 @@ impl Window {
             }
             EVENT.set(Action::Idle);
             VIEW.set(View {
+                mode,
                 dpi,
                 colors: draft.preview(config),
                 error: None,
@@ -246,7 +255,10 @@ impl Window {
             window.hwnd = CreateWindowExW(
                 EX,
                 window.class.lpszClassName,
-                w!("Glance  ·  설정 미리보기"),
+                match mode {
+                    Mode::Preview => w!("Glance  ·  설정 미리보기"),
+                    Mode::Tune => w!("Glance  ·  K100 밝기 조절"),
+                },
                 STYLE,
                 work.left + (width - w) / 2,
                 work.top + (height - h) / 2,
@@ -469,6 +481,23 @@ impl Window {
 pub(super) fn edit(
     config: &Config,
     stop: impl Fn() -> bool,
+    save: impl FnMut(Config) -> Result<(), &'static str>,
+) -> Result<Outcome, u32> {
+    show(Mode::Preview, config, stop, save)
+}
+
+pub(super) fn tune(
+    config: &Config,
+    stop: impl Fn() -> bool,
+    save: impl FnMut(Config) -> Result<(), &'static str>,
+) -> Result<Outcome, u32> {
+    show(Mode::Tune, config, stop, save)
+}
+
+fn show(
+    mode: Mode,
+    config: &Config,
+    stop: impl Fn() -> bool,
     mut save: impl FnMut(Config) -> Result<(), &'static str>,
 ) -> Result<Outcome, u32> {
     if stop() {
@@ -481,7 +510,7 @@ pub(super) fn edit(
     }
     let _awareness = Awareness(old);
     let original = Draft::from_config(config);
-    let window = Window::create(config, &original)?;
+    let window = Window::create(mode, config, &original)?;
     while !stop() {
         let action = window.wait()?;
         if action == Action::Stop || stop() {
@@ -531,6 +560,18 @@ fn color([r, g, b]: [u8; 3]) -> u32 {
 }
 
 fn draw(dc: HDC, view: View) -> bool {
+    let (subtitle, steps, note) = match view.mode {
+        Mode::Preview => (
+            "모의 미리보기   ·   실제 장치에는 적용되지 않습니다",
+            "밝기 변경 후 저장   →   트레이 G에서 설정 열기   →   다시 변경 후 취소   →   G에서 종료",
+            "시험용 설정 파일에만 저장합니다.",
+        ),
+        Mode::Tune => (
+            "K100   ·   저장하면 키보드 밝기가 바로 바뀝니다",
+            "전체 밝기 변경 후 저장   →   키보드 조명 확인   →   트레이의 파란 G에서 종료",
+            "시험 파일에만 저장합니다. G키 동작은 실행하지 않습니다.",
+        ),
+    };
     let dpi = view.dpi;
     let bounds = |[x, y, w, h]: [i32; 4]| RECT {
         left: scale(dpi, x),
@@ -587,7 +628,7 @@ fn draw(dc: HDC, view: View) -> bool {
             && label(
                 body,
                 [26, 41, 382, 25],
-                "모의 미리보기   ·   실제 장치에는 적용되지 않습니다",
+                subtitle,
                 color([188, 211, 238]),
                 DT_LEFT,
             )
@@ -595,18 +636,12 @@ fn draw(dc: HDC, view: View) -> bool {
             && label(title, [366, 87, 280, 36], "일반 G키", ink, DT_LEFT)
             && fill([338, 98, 1, 251], line)
             && fill([26, 363, 628, 1], line)
-            && label(
-                body,
-                [26, 367, 628, 36],
-                "밝기 변경 후 저장   →   트레이 G에서 설정 열기   →   다시 변경 후 취소   →   G에서 종료",
-                ink,
-                DT_CENTER,
-            )
+            && label(body, [26, 367, 628, 36], steps, ink, DT_CENTER)
             && fill([0, 404, WIDTH, 64], [240, 245, 252])
             && label(
                 body,
                 [26, 408, 408, 54],
-                view.error.unwrap_or("시험용 설정 파일에만 저장합니다."),
+                view.error.unwrap_or(note),
                 color(if view.error.is_some() {
                     [163, 25, 30]
                 } else {

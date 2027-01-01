@@ -65,6 +65,8 @@ pub mod status_trial;
 #[cfg(any(windows, test))]
 pub mod tray_trial;
 #[cfg(any(windows, test))]
+pub mod tune_trial;
+#[cfg(any(windows, test))]
 mod volume_feedback;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -73,6 +75,9 @@ pub mod windows;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/tray_access.rs"]
 mod tray_access;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/tray_panel.rs"]
+mod tray_panel;
 #[cfg(all(test, not(windows)))]
 #[path = "windows/tray_pixels.rs"]
 mod tray_pixels;

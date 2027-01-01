@@ -269,7 +269,20 @@ pub(crate) fn with_display<T: mode::Transport, S>(
     state: &mut S,
     observe: impl Fn(&mut T, &mut S) -> Result<(), Failure<T::Error>>,
 ) -> Result<bool, Error<T::Error>> {
-    let (result, already_hardware) = mode::with_idle_readback(
+    let (result, already_hardware) = with_checkpoints(io, guide, state, |io, state, _| {
+        mode::IdleRead::Terminal(observe(io, state))
+    })?;
+    result.map_err(Error::Display)?;
+    Ok(already_hardware)
+}
+
+pub(crate) fn with_checkpoints<T: mode::Transport, S, R>(
+    io: &mut T,
+    guide: &impl HoldGuide,
+    state: &mut S,
+    observe: impl Fn(&mut T, &mut S, usize) -> mode::IdleRead<R>,
+) -> Result<(R, bool), Error<T::Error>> {
+    mode::with_idle_readback(
         io,
         || guide.cancelled(),
         |io| {
@@ -281,14 +294,12 @@ pub(crate) fn with_display<T: mode::Transport, S>(
             send(io, &rgb::open(), deadline).map_err(Error::Open)?;
             Ok(state)
         },
-        |io, state, _| mode::IdleRead::Terminal(observe(io, state)),
+        |io, state, checks| observe(io, state, checks),
         |io| {
             let deadline = io.now_ms().saturating_add(REQUEST_MS);
             send(io, &rgb::close(), deadline).map_err(Error::Close)
         },
-    )?;
-    result.map_err(Error::Display)?;
-    Ok(already_hardware)
+    )
 }
 
 #[cfg(test)]

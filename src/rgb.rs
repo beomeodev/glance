@@ -85,13 +85,26 @@ fn paint_language(report: &mut [u8; REPORT_LEN], letters_space: Rgb, numbers_sym
 #[cfg(any(windows, test))]
 pub(crate) fn preview_frame(frame: &Frame) -> [u8; REPORT_LEN] {
     let mut report = status_frame(frame);
+    paint_preview(&mut report, frame);
+    report
+}
+
+/// No status, lock or battery samples are needed for the editor.
+#[cfg(any(windows, test))]
+pub(crate) fn tuning_frame(frame: &Frame) -> [u8; REPORT_LEN] {
+    let mut report = packet(&WRITE);
+    paint_preview(&mut report, frame);
+    report
+}
+
+#[cfg(any(windows, test))]
+fn paint_preview(report: &mut [u8; REPORT_LEN], frame: &Frame) {
     paint_language(
-        &mut report,
+        report,
         frame.color(Key::Character('A')),
         frame.color(Key::Character('3')),
     );
-    paint(&mut report, 160..=189, frame.color(Key::Other));
-    report
+    paint(report, 160..=189, frame.color(Key::Other));
 }
 
 /// Status trial only. Of these 26 candidates, P2 D confirmed keypad 3

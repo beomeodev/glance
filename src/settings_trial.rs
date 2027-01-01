@@ -230,6 +230,13 @@ impl Session {
         })
     }
 
+    pub(crate) fn initial_lights(&self) -> Result<crate::config::Lights, Error> {
+        self.disk
+            .as_ref()
+            .map(|config| config.lights)
+            .ok_or(Error::Missing)
+    }
+
     fn current(&self) -> Config {
         self.disk.clone().unwrap_or_else(|| Config {
             start_at_login: false,

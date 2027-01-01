@@ -7,12 +7,15 @@ use crate::{
 use std::fmt;
 
 pub(crate) const LIMIT_MS: u64 = 90_000;
-const CHECK_MS: u64 = 24_000;
-const CONFLICT_MS: u64 = 5_000;
+pub(crate) const CHECK_MS: u64 = 24_000;
+pub(crate) const CONFLICT_MS: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Settings,
+    Saved(crate::config::Lights),
+    Discarded,
+    EditorFailed(crate::settings_trial::Error),
     Pause,
     Resume,
     Exit,

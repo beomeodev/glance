@@ -1,7 +1,7 @@
 //! Shared exclusive access checks. Only confirmed device
 //! trials can attempt a software mode transition.
 mod tray;
-pub use tray::tray_trial;
+pub use tray::{tray_trial, tune_trial};
 
 use super::{
     Endpoint, Snapshot, Stage, capabilities, confirm, conflict, console, event_guide::Guide,

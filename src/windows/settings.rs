@@ -1,4 +1,4 @@
-//! Bounded native editor. It never opens HID handles, activates apps, runs
+//! The editor never opens HID handles, activates apps, runs
 //! commands, registers autostart, or loads the production configuration.
 use super::{
     confirm, console,
@@ -95,8 +95,86 @@ pub fn settings_test() -> Result<Summary, Error> {
             Event::Exit => break End::Exit,
             Event::Timeout => break End::Deadline,
             Event::Interrupted => break End::Interrupted,
-            Event::Pause | Event::Resume => return Err(Error::State),
+            _ => return Err(Error::State),
         }
     };
     session.finish(end)
+}
+
+/// This worker owns the form, the validated session and every disk operation.
+/// It wakes only when requested. No device handle or UI pointer crosses threads.
+pub(super) struct Editor {
+    open: std::sync::mpsc::SyncSender<()>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl Editor {
+    pub(super) fn start(
+        tray: &Tray,
+        deadline: Instant,
+    ) -> Result<(Self, crate::config::Lights), Error> {
+        use std::sync::{atomic::Ordering, mpsc::sync_channel};
+        let mut session = Session::start(preview_path(false)?)?;
+        let lights = session.initial_lights()?;
+        let (events, stopped) = tray.editor_channel();
+        let (open, requests) = sync_channel(1);
+        let (finished, done) = sync_channel(1);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let stop = || {
+                    stopped.load(Ordering::Acquire)
+                        || console::interrupted()
+                        || Instant::now() >= deadline
+                };
+                let work = || -> Result<(), Error> {
+                    while requests.recv().is_ok() && !stop() {
+                        let base = session.open()?;
+                        let mut saved = None;
+                        let outcome = settings_window::tune(&base, stop, |next| {
+                            if stop() {
+                                return Err("시험이 종료되어 저장하지 않았습니다.");
+                            }
+                            let lights = next.lights;
+                            session.save(next)?;
+                            saved = Some(lights);
+                            Ok(())
+                        })
+                        .map_err(Error::Windows)?;
+                        let event = match outcome {
+                            Outcome::Saved => Event::Saved(saved.ok_or(Error::State)?),
+                            Outcome::Cancelled { changed } => {
+                                session.cancel(changed)?;
+                                Event::Discarded
+                            }
+                            Outcome::Interrupted => Event::Interrupted,
+                        };
+                        events.try_send(event).map_err(|_| Error::State)?;
+                    }
+                    Ok(())
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                    .unwrap_or(Err(Error::State));
+                if let Err(error) = result
+                    && events.try_send(Event::EditorFailed(error)).is_err()
+                {
+                    stopped.store(true, Ordering::Release);
+                    super::tray::interrupt();
+                }
+                let _ = finished.try_send(());
+            })
+            .map_err(|_| Error::Windows(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE))?;
+        Ok((Self { open, done }, lights))
+    }
+
+    pub(super) fn show(&self) -> Result<(), u32> {
+        self.open
+            .try_send(())
+            .map_err(|_| windows_sys::Win32::Foundation::ERROR_GEN_FAILURE)
+    }
+
+    // Only after the keyboard has been released and tray shutdown signalled.
+    pub(super) fn finish(self) {
+        drop(self.open);
+        let _ = self.done.recv_timeout(Duration::from_millis(750));
+    }
 }
