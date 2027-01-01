@@ -658,6 +658,45 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
 }
 
 #[test]
+fn pilot_4037194_matches_device_results_and_total_requests_without_actions() {
+    // The Windows log contains aggregates only. One initial gauge sample
+    // leaves 39 refreshes. Don't infer individual CPU or memory observations.
+    let pilot = crate::pilot_trial::Summary {
+        desk: Summary {
+            sessions: 1,
+            frames: 23,
+            checks: 4,
+            suppressed: 41,
+            samples: 40,
+            valid: [40; 3],
+            live: 39,
+            last: Some(BATTERY),
+            end: End::Complete,
+            ..Default::default()
+        },
+        actions: [0; 3],
+        setup_notices: 0,
+        resources: Default::default(),
+        win_down_at_end: false,
+    };
+    let recorded = include_str!("../../tests/fixtures/pilot-4037194-complete.txt");
+    let mut lines = recorded.lines().skip(2);
+    let summary = pilot.to_string();
+    let (devices, _) = summary.split_once("\nGlance self |").unwrap();
+    assert_eq!(
+        devices,
+        lines.by_ref().take(6).collect::<Vec<_>>().join("\n")
+    );
+    assert!(pilot.passed());
+    let attempts = pilot.expected_attempts();
+    assert_eq!(attempts, 70 + 12 + 23 + 4);
+    let report = crate::pilot_trial::record::summary_text(&pilot, attempts);
+    let ending = lines.skip(2).collect::<Vec<_>>().join("\n");
+    assert_eq!(ending, "Glance HID write attempts=109\nExitCode=0");
+    assert!(report.ends_with(&ending));
+}
+
+#[test]
 fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
     let deadline = crate::pilot_trial::SECONDS * 1000;
     for interrupt in [100_000, deadline] {

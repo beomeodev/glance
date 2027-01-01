@@ -307,9 +307,11 @@ fn integrated_idle_run_needs_no_prescribed_input_and_reports_only_verified_setti
     assert!(result.passed() && !result.needs_recovery());
     assert_eq!(mouse.state.settings, INITIAL.settings);
     assert_eq!(mouse.calls, 18);
-    let text = result.to_string();
-    assert!(text.contains("MX lifecycle | enabled=3/3 | restored=3/3 | result=MATCH"));
-    assert!(!text.contains("Down/up") && !text.contains("sequence="));
+    let recorded = include_str!("../../../tests/fixtures/pilot-4037194-complete.txt");
+    assert_eq!(
+        result.to_string(),
+        recorded.lines().take(2).collect::<Vec<_>>().join("\n")
+    );
 }
 
 #[test]
