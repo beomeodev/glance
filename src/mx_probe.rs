@@ -3,7 +3,7 @@
 mod battery;
 pub(crate) mod temporary;
 
-use crate::{bolt, status_trial::Power};
+use crate::{bolt, mx_reports::Reports, status_trial::Power};
 use battery::Battery;
 use std::fmt;
 
@@ -33,6 +33,8 @@ pub(crate) enum WheelQuery {
     Details,
     /// Read-only comparison, including changes to current button reporting.
     Batch,
+    /// The same GETs, with early feature discovery for setup and cleanup.
+    Temporary,
     /// Stop before any button or wheel query.
     BatteryOnly,
 }
@@ -100,18 +102,51 @@ impl Packet {
     }
 }
 
-pub(crate) struct Request(Packet);
+// A single GET may be interleaved with notifications on the long collection.
+// Limit the number of extra reads as well as the transport's absolute deadline.
+const MAX_NOTICES: usize = 8;
+
+pub(crate) struct Request {
+    packet: Packet,
+    reports: Option<Reports>,
+    skipped: usize,
+}
 
 impl Request {
     pub(crate) fn packet(&self) -> &Packet {
-        &self.0
+        &self.packet
+    }
+
+    /// Read only. The caller owns the one submission and its original deadline.
+    pub(crate) fn receive<E>(
+        &mut self,
+        mut read: impl FnMut() -> Result<Packet, E>,
+    ) -> Result<Packet, E> {
+        loop {
+            let packet = read()?;
+            if self.skipped < MAX_NOTICES && self.background(&packet) {
+                self.skipped += 1;
+                continue;
+            }
+            return Ok(packet);
+        }
+    }
+
+    fn background(&self, packet: &Packet) -> bool {
+        // Restrict this to event 0 of the verified battery and wheel. Button
+        // presses, releases and auxiliary movement must never be swallowed.
+        matches!((&self.reports, packet), (Some(map), Packet::Long(bytes))
+            if bytes[3] == 0 && map.background(bytes))
     }
 
     fn decode<'a>(&self, packet: &'a Packet) -> Result<&'a [u8], Stop> {
         let sent = self.packet().bytes();
         let bytes = packet.bytes();
+        if !matches!((bytes[0], bytes.len()), (0x10, 7) | (0x11, 20)) {
+            return Err(Stop::Unexpected(Mismatch::Format));
+        }
         if bytes[1] != sent[1] {
-            return Err(Stop::Unexpected);
+            return Err(Stop::Unexpected(Mismatch::Slot));
         }
         match bytes {
             [0x10, _, 0x8f, idx, command, code, 0] if [*idx, *command] == sent[2..4] => {
@@ -120,16 +155,33 @@ impl Request {
             [0x11, _, 0xff, idx, command, code, ..] if [*idx, *command] == sent[2..4] => {
                 Err(Stop::Device(*code))
             }
-            [0x10, ..] if bytes.len() == 7 && bytes[2..4] == sent[2..4] => Ok(&bytes[4..]),
-            [0x11, ..] if bytes.len() == 20 && bytes[2..4] == sent[2..4] => Ok(&bytes[4..]),
-            _ => Err(Stop::Unexpected),
+            _ if bytes[2..4] == sent[2..4] => Ok(&bytes[4..]),
+            _ => {
+                let reason = if self.skipped == MAX_NOTICES && self.background(packet) {
+                    Mismatch::NoticeLimit
+                } else if matches!(bytes[2], 0x8f | 0xff) {
+                    Mismatch::ErrorHeader
+                } else if bytes[3] & 0x0f == 0 {
+                    Mismatch::Notification {
+                        index: bytes[2],
+                        command: bytes[3],
+                    }
+                } else if bytes[2] != sent[2] {
+                    Mismatch::Feature
+                } else if bytes[3] >> 4 != sent[3] >> 4 {
+                    Mismatch::Function
+                } else {
+                    Mismatch::SoftwareId
+                };
+                Err(Stop::Unexpected(reason))
+            }
         }
     }
 }
 
 pub(crate) trait Transport {
     type Error;
-    fn get(&mut self, request: &Request) -> Result<Packet, Self::Error>;
+    fn get(&mut self, request: &mut Request) -> Result<Packet, Self::Error>;
 }
 
 // No set, diversion, notification enable, or user-supplied payload.
@@ -147,13 +199,13 @@ enum Read {
 }
 
 impl Read {
-    fn request(self, slot: u8, sequence: usize) -> Request {
+    fn packet(self, slot: u8, sequence: usize) -> Packet {
         // Distinct consecutive software IDs, excluding unsolicited reports
         // and IDs associated with G HUB, Solaar, OpenRGB and LGSTrayEx.
         let id = [8, 9, 12, 14][sequence % 4];
         let (index, function, params) = match self {
             Self::Ping(nonce) => {
-                return Request(Packet::Short([0x10, slot, 0, 0x10 | id, 0, 0, nonce]));
+                return Packet::Short([0x10, slot, 0, 0x10 | id, 0, 0, nonce]);
             }
             Self::Feature(feature) => (0, 0, feature),
             Self::BatteryCaps(f) => (f.index, u8::from(f.id == LEGACY), 0),
@@ -167,7 +219,7 @@ impl Read {
         let mut bytes = [0u8; 20];
         bytes[..4].copy_from_slice(&[0x11, slot, index, function << 4 | id]);
         bytes[4..6].copy_from_slice(&params.to_be_bytes());
-        Request(Packet::Long(bytes))
+        Packet::Long(bytes)
     }
 }
 
@@ -184,9 +236,23 @@ struct Button {
     reporting: Option<(u16, u16)>,
 }
 
+// Only protocol header categories and public feature/event codes reach logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mismatch {
+    Format,
+    Slot,
+    ErrorHeader,
+    Notification { index: u8, command: u8 },
+    NoticeLimit,
+    Feature,
+    Function,
+    SoftwareId,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
-    Unexpected,
+    Unexpected(Mismatch),
+    BadBattery,
     Receiver(u8),
     Device(u8),
     BadPing,
@@ -203,6 +269,8 @@ pub struct Summary {
     slot: u8,
     requests: usize,
     step: &'static str,
+    control_ordinal: Option<u8>,
+    skipped: usize,
     protocol: Option<(u8, u8)>,
     features: [Option<Feature>; 4],
     battery: Option<Battery>,
@@ -271,6 +339,45 @@ impl PowerFeed {
 impl Summary {
     pub fn requests(&self) -> usize {
         self.requests
+    }
+
+    pub(crate) fn skipped_notices(&self) -> usize {
+        self.skipped
+    }
+
+    fn scan_step(&self) -> String {
+        match self.control_ordinal {
+            Some(n) => format!("{} #{}", self.step, n + 1),
+            None => self.step.to_owned(),
+        }
+    }
+
+    pub(crate) fn scan_diagnostic(&self) -> String {
+        let detail = match self.stop {
+            Some(stop) => format!("{} | {stop:?}", self.scan_step()),
+            None => "profile check".to_owned(),
+        };
+        format!(
+            "MX requests={} | {detail} | skipped notices={}",
+            self.requests, self.skipped
+        )
+    }
+
+    // Only the temporary scan learns this map before the descriptors.
+    // Rebuild it from the current pairing and feature replies every time.
+    fn notification_map(&self) -> Option<Reports> {
+        let battery = self.power_feed(self.slot)?;
+        let controls = self.features[2]?;
+        let wheel = self.features[3]?;
+        if controls.version != 5 || wheel.version != 0 || wheel.index == 0 {
+            return None;
+        }
+        Some(Reports::new(
+            self.slot,
+            controls.index,
+            Some(battery.index),
+            Some(wheel.index),
+        ))
     }
 
     /// Passive input requires a verified live 1B04 v5 response for all three
@@ -440,7 +547,10 @@ impl fmt::Display for Summary {
             }
         }
         if let Some(stop) = self.stop {
-            write!(f, "\nMX stopped at {}: {stop:?}", self.step)?;
+            write!(f, "\nMX stopped at {}: {stop:?}", self.scan_step())?;
+        }
+        if self.skipped > 0 {
+            write!(f, "\nMX skipped notices={}", self.skipped)?;
         }
         Ok(())
     }
@@ -457,17 +567,31 @@ struct Probe<'a, T: Transport> {
 impl<T: Transport> Probe<'_, T> {
     fn read(&mut self, step: &'static str, op: Read) -> Result<Packet, Stop> {
         self.result.step = step;
+        self.result.control_ordinal = match op {
+            Read::Info(_, ordinal) => Some(ordinal),
+            _ => None,
+        };
         let limit = match self.wheel_query {
             WheelQuery::BatteryOnly => POWER_REQUESTS,
-            WheelQuery::Batch => BATCH_REQUESTS,
+            WheelQuery::Batch | WheelQuery::Temporary => BATCH_REQUESTS,
             _ => MAX_REQUESTS,
         };
         if self.result.requests >= limit {
             return Err(Stop::Limit);
         }
-        let request = op.request(self.slot, self.result.requests);
+        let mut request = Request {
+            packet: op.packet(self.slot, self.result.requests),
+            reports: if self.wheel_query == WheelQuery::Temporary {
+                self.result.notification_map()
+            } else {
+                None
+            },
+            skipped: 0,
+        };
         self.result.requests += 1;
-        let packet = self.io.get(&request).map_err(|err| {
+        let reply = self.io.get(&mut request);
+        self.result.skipped += request.skipped;
+        let packet = reply.map_err(|err| {
             self.transport_error = Some(err);
             Stop::Transport
         })?;
@@ -541,7 +665,7 @@ impl<T: Transport> Probe<'_, T> {
     }
 
     fn run(&mut self, nonce: u8) -> Result<(), Stop> {
-        let batch = self.wheel_query == WheelQuery::Batch;
+        let batch = matches!(self.wheel_query, WheelQuery::Batch | WheelQuery::Temporary);
         let power_only = self.wheel_query == WheelQuery::BatteryOnly;
         let observed = batch || power_only;
         let reply = self.read("ping", Read::Ping(nonce))?;
@@ -564,7 +688,7 @@ impl<T: Transport> Probe<'_, T> {
             self.result.battery =
                 battery::parse(feature.id, &caps.bytes()[4..], &status.bytes()[4..]);
             if self.result.battery.is_none() {
-                return Err(Stop::Unexpected);
+                return Err(Stop::BadBattery);
             }
         }
         if power_only {
@@ -581,6 +705,13 @@ impl<T: Transport> Probe<'_, T> {
         self.result.count = Some(count);
         if usize::from(count) > MAX_CONTROLS || (batch && count != 8) {
             return Err(Stop::BadCount);
+        }
+        // Discover 2150 before the descriptor loop. Keep the two wheel
+        // detail GETs behind full control validation and never guess an index.
+        if self.wheel_query == WheelQuery::Temporary {
+            self.feature(THUMB_WHEEL)?
+                .filter(|f| f.version == 0)
+                .ok_or(Stop::BadFeature)?;
         }
         let mut seen = [0; MAX_CONTROLS];
         for ordinal in 0..count {
@@ -613,7 +744,11 @@ impl<T: Transport> Probe<'_, T> {
             ));
         }
         if batch || (self.wheel_query != WheelQuery::None && self.result.action_index().is_some()) {
-            let wheel = self.feature(THUMB_WHEEL)?;
+            let wheel = if self.wheel_query == WheelQuery::Temporary {
+                self.result.features[3]
+            } else {
+                self.feature(THUMB_WHEEL)?
+            };
             if batch || self.wheel_query == WheelQuery::Details {
                 let wheel = wheel.filter(|f| f.version == 0).ok_or(Stop::BadFeature)?;
                 self.result.wheel = Some(self.wheel_details(wheel.index)?);

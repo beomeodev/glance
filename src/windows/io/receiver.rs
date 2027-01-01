@@ -29,7 +29,7 @@ pub(in crate::windows) fn receiver_get(
 pub(in crate::windows) fn mouse_get(
     short: &OwnedHandle,
     long: &OwnedHandle,
-    request: &Request,
+    request: &mut Request,
     deadline: Instant,
 ) -> Result<Packet, Error> {
     flush(short, long)?;
@@ -37,7 +37,14 @@ pub(in crate::windows) fn mouse_get(
         Packet::Short(mut bytes) => transfer(short, Phase::Write, &mut bytes, deadline)?,
         Packet::Long(mut bytes) => transfer(long, Phase::Write, &mut bytes, deadline)?,
     }
-    read_reply(short, long, deadline)
+    // A background notification does not complete the outstanding GET.
+    // Continue receiving without flushing, writing or extending its budget.
+    request.receive(|| {
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout(Phase::Read));
+        }
+        read_reply(short, long, deadline)
+    })
 }
 
 // Separate from the GET-only transport. Only 1B04 functions 2/3 on a

@@ -20,6 +20,7 @@ use std::{
 };
 
 pub(in crate::windows) struct PilotListener {
+    pub(in crate::windows) setup_notices: usize,
     stop: SyncSender<()>,
     done: Receiver<temporary::Outcome<BoltError>>,
 }
@@ -34,6 +35,7 @@ impl PilotListener {
         let (report, mut receiver, initial) = prepare()?;
         let slot = report.pairing.observed_slot().ok_or(BoltError::Changed)?;
         let mouse = report.mouse.as_ref().ok_or(BoltError::Changed)?;
+        let setup_notices = mouse.skipped_notices();
         let feed = mouse
             .power_feed(slot)
             .ok_or(BoltError::BatteryUnavailable)?;
@@ -68,7 +70,11 @@ impl PilotListener {
                 let _ = result.send(outcome);
             })
             .map_err(|_| BoltError::Worker)?;
-        let listener = Self { stop, done };
+        let listener = Self {
+            setup_notices,
+            stop,
+            done,
+        };
         let started = ready.recv_timeout(
             deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(1),
         );

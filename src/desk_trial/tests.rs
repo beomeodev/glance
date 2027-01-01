@@ -633,6 +633,7 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     let mut pilot = crate::pilot_trial::Summary {
         desk: summary,
         actions: [0; 3],
+        setup_notices: 2,
         resources: Default::default(),
         win_down_at_end: false,
     };
@@ -646,6 +647,7 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     let record = crate::pilot_trial::record::summary_text(&pilot, 87);
     assert!(record.starts_with("MX lifecycle | restored=3/3\n"));
     assert!(record.contains(&pilot.to_string()));
+    assert!(record.contains("MX setup | skipped notices=2"));
     assert!(record.ends_with("Glance HID write attempts=87\nExitCode=0"));
     assert!(crate::pilot_trial::record::summary_text(&pilot, 86).ends_with("ExitCode=1"));
     pilot.win_down_at_end = true;

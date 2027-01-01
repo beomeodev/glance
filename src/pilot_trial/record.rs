@@ -34,7 +34,7 @@ impl Record {
 
     pub(crate) fn finish(
         self,
-        result: Result<&Summary, (&'static str, bool)>,
+        result: Result<&Summary, (String, bool)>,
         attempts: usize,
     ) -> io::Result<()> {
         let text = match result {
@@ -66,6 +66,17 @@ impl Record {
     }
 }
 
+pub(crate) fn mx_setup_failure(
+    pairing_requests: usize,
+    mouse: Option<&crate::mx_probe::Summary>,
+) -> String {
+    let diagnostic = match mouse {
+        Some(scan) => scan.scan_diagnostic(),
+        None => format!("Bolt pairing requests={pairing_requests}"),
+    };
+    format!("MX setup | {diagnostic} | no settings changed")
+}
+
 pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
     let expected = report.expected_attempts();
     // Cancellation can precede acquisition. A completed session only yields
@@ -92,6 +103,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn setup_failure_identifies_pairing_or_mouse_scan_in_one_line() {
+        assert_eq!(
+            mx_setup_failure(3, None),
+            "MX setup | Bolt pairing requests=3 | no settings changed"
+        );
+        let scan = crate::mx_probe::Summary::default();
+        let failure = mx_setup_failure(6, Some(&scan));
+        assert_eq!(
+            failure,
+            format!(
+                "MX setup | {} | no settings changed",
+                scan.scan_diagnostic()
+            )
+        );
+        assert!(!failure.contains(['\r', '\n']));
+    }
+
+    #[test]
     fn consent_replaces_stale_success_even_if_the_pilot_never_finishes() {
         let dir = std::env::temp_dir().join(format!("glance-pilot-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -102,7 +131,7 @@ mod tests {
         let marker = fs::read_to_string(&path).unwrap();
         assert!(marker.contains("INCOMPLETE"));
         assert!(!marker.contains("ExitCode"));
-        record.finish(Err(("Cancelled", true)), 5).unwrap();
+        record.finish(Err(("Cancelled".into(), true)), 5).unwrap();
         let stopped = fs::read_to_string(&path).unwrap();
         assert!(stopped.starts_with(marker.lines().next().unwrap()));
         assert!(
@@ -112,6 +141,7 @@ mod tests {
         let report = Summary {
             desk: Default::default(),
             actions: [0; 3],
+            setup_notices: 0,
             resources: Default::default(),
             win_down_at_end: false,
         };

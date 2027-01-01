@@ -710,7 +710,7 @@ impl bolt::Transport for Receiver {
 
 impl mx_probe::Transport for Receiver {
     type Error = BoltError;
-    fn get(&mut self, request: &mx_probe::Request) -> Result<mx_probe::Packet, BoltError> {
+    fn get(&mut self, request: &mut mx_probe::Request) -> Result<mx_probe::Packet, BoltError> {
         self.exchange_checked(1200, |deadline| {
             io::mouse_get(&self.short, &self.long, request, deadline)
         })

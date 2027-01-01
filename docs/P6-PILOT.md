@@ -4,6 +4,12 @@ Windows 11 x64용 서명되지 않은 시험 빌드다. K100 RGB OPX USB `1B1C:1
 
 **이번에는 최대 2분간 마우스 버튼과 키를 누르지 않고 기다려도 된다.** 두 장치의 복귀, Win 키 눌림 감지와 Glance의 자원 사용량을 본다. 이전 시험 후 일반 입력이 막혔고 사용자가 Windows를 다시 시작하자 복구됐다. 당시 실행한 빌드와 원인은 미확인이다. 수정판은 바탕화면 전환에 Windows 셸을 직접 사용한다. 이 시험에서 Glance는 키보드 입력을 합성하지 않는다.
 
+## e97b8dd 실기 결과
+
+Windows에서 사전 검사를 통과한 뒤 MX 제어 항목 8개 중 여섯 번째를 조회할 때 응답 식별 정보가 요청과 맞지 않아 중단됐다. K100 속성 3회, Bolt 등록 정보 6회, MX 조회 12회로 총 21회였다. 뒤로와 앞으로의 기능 플래그는 확인했고 엄지 받침은 미확인이다. 어느 항목이 엄지 받침인지, 어떤 패킷이 도착했는지는 이 로그로 판단할 수 없다.
+
+MX 설정 변경, K100 모드 전환, 2분 측정과 버튼 동작은 시작되지 않았다. 결과 파일에 `Win key down detected at exit=false`와 종료 코드 1이 기록됐다. 이 결과에 장치 복구 작업은 필요 없다.
+
 ## 실행
 
 1. 작업을 저장한다. iCUE와 Logi Options+를 정상 종료하되 설치는 유지한다. 마우스가 켜져 있고 포인터가 움직이는지 확인한다. 키보드, Bolt 수신기와 마우스 채널은 그대로 둔다.
@@ -32,6 +38,7 @@ Windows 11 x64용 서명되지 않은 시험 빌드다. K100 RGB OPX USB `1B1C:1
 ## 결과 읽기
 
 - `MX lifecycle`은 세 버튼 임시 전환과 원래 값 복귀를 확인한다. `Desk`는 장치 표본, 키보드 조명 전송 및 생략, 모드 확인과 하드웨어 복귀를 보여 준다. 정상 종료 시 두 장치의 결과와 총 HID 요청 횟수를 대조한다.
+- `MX setup | skipped notices`는 초기 조회 응답을 기다리는 동안 같은 마우스에서 확인한 배터리·가로 휠 알림을 별도로 처리한 횟수다. 초기 조회 중 멈추면 결과 파일에 조회 단계와 불일치 유형이 남는다. `control info #6`은 여섯 번째 항목을 뜻한다. `no settings changed`가 있으면 설정을 바꾸기 전에 멈춘 것이다.
 - `Optional actions`가 전부 0이어도 정상이다. `Shell.ToggleDesktop`은 셸 호출이 성공한 횟수다. 실제 화면 변화와 가로 휠 이동 여부는 추정하지 않는다. [ToggleDesktop](https://learn.microsoft.com/en-us/windows/win32/shell/ishelldispatch4-toggledesktop)
 - `Win key down detected`는 시작과 종료 시 Windows가 왼쪽 또는 오른쪽 Win 키 눌림을 보고했는지 표시한다. 시작 시 감지되면 장치를 제어하기 전에 멈춘다. 종료 시 감지되면 장치 복귀에 성공해도 `CHECK`가 나온다. 실제로 키를 누르고 있어도 감지될 수 있다. `false`는 그 순간 눌림이 감지되지 않았다는 뜻이다. 실제 문자 입력은 따로 확인한다. [GetAsyncKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
 - `Glance self`가 **Glance 프로세스 자체**의 관측값이다. CPU는 경과 시간과 논리 CPU 수로 정규화한 평균이다. privateMiB는 전용 작업 집합, handles는 핸들 수의 표본 평균이다. `Sampled first/last/max`는 각 표본의 처음·마지막·최댓값이다. CPU 표본은 1초 이상인 구간만 센다. `?`는 미확인이다.

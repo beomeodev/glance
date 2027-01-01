@@ -109,7 +109,7 @@ impl Script {
 impl Transport for Script {
     type Error = &'static str;
 
-    fn get(&mut self, request: &Request) -> Result<Packet, Self::Error> {
+    fn get(&mut self, request: &mut Request) -> Result<Packet, Self::Error> {
         let ([index, function, hi, lo], payload) =
             self.steps.pop_front().expect("unplanned request");
         let bytes = request.packet().bytes();
@@ -224,10 +224,18 @@ fn bad_ping_and_mismatched_response_headers_stop_before_feature_discovery() {
     }
 
     // Mutate report ID, device slot, index and software ID separately.
-    for mutate in [flip::<0>, flip::<1>, flip::<2>, flip::<3>] {
+    for (mutate, reason) in [flip::<0>, flip::<1>, flip::<2>, flip::<3>]
+        .into_iter()
+        .zip([
+            Mismatch::Format,
+            Mismatch::Slot,
+            Mismatch::Feature,
+            Mismatch::SoftwareId,
+        ])
+    {
         let mut s = Script::ping(2, 4);
         s.last = mutate;
-        assert_eq!(s.run().stop, Some(Stop::Unexpected));
+        assert_eq!(s.run().stop, Some(Stop::Unexpected(reason)));
     }
     let mut nonce = Script::ping(2, 4);
     nonce.last = flip::<6>;
@@ -657,7 +665,13 @@ fn invalid_mode_stale_status_and_transport_failure_do_not_publish_wheel_info() {
         Ok(Packet::Long(r))
     };
     let result = stale.run_for(WheelQuery::Details);
-    assert_eq!(result.stop, Some(Stop::Unexpected));
+    assert_eq!(
+        result.stop,
+        Some(Stop::Unexpected(Mismatch::Notification {
+            index: 16,
+            command: 0
+        }))
+    );
     assert!(result.wheel_info().is_none());
     let mut failed = status(1);
     failed.last = |_| Err("timeout");
@@ -901,4 +915,146 @@ fn temporary_trial_needs_a_complete_native_snapshot_of_the_same_b034() {
     mouse.features[3].as_mut().unwrap().index = 16;
     mouse.requests -= 1;
     assert!(Snapshot::from_probe(2, &mouse).is_none());
+}
+
+// Use the original GET order for the recorded failure. The log did not
+// contain the offending header, so the mismatched software ID is synthetic.
+#[test]
+fn pilot_e97b8dd_stopped_before_reporting_or_device_control() {
+    let mut io = wheel_script(2, 16, 0);
+    io.steps[3].1 = vec![95, 8, 0, 0];
+    io.steps.truncate(12);
+    io.last = |mut packet| {
+        assert_eq!(&packet[..4], &[0x11, 2, 9, 0x1e]);
+        packet[3] = 0x1c;
+        Ok(Packet::Long(packet))
+    };
+    let report = io.run_for(WheelQuery::Batch);
+    assert_eq!(3 + 6 + report.requests(), 21);
+    assert_eq!(
+        report.buttons.map(|b| b.flags),
+        [Some(0x531), Some(0x531), None]
+    );
+    assert!(report.buttons.iter().all(|b| b.reporting.is_none()));
+    assert!(temporary::Snapshot::from_probe(2, &report).is_none());
+    let reason = crate::pilot_trial::record::mx_setup_failure(6, Some(&report));
+    assert_eq!(
+        reason,
+        "MX setup | MX requests=12 | control info #6 | Unexpected(SoftwareId) | skipped notices=0 | no settings changed"
+    );
+}
+
+struct Interleaved {
+    script: Script,
+    pending: VecDeque<Packet>,
+}
+
+impl Interleaved {
+    fn new(pending: Vec<Packet>) -> Self {
+        let mut script = wheel_script(2, 19, 0);
+        for (_, payload) in script.steps.iter_mut().skip(14).take(3) {
+            payload[2..].fill(0);
+        }
+        // Only the feature lookup moves before the first descriptor.
+        let wheel = script.steps.remove(17).unwrap();
+        script.steps.insert(6, wheel);
+        script.expect([19, 0, 0, 0], &[0, 18, 0, 120, 0]);
+        script.expect([19, 1, 0, 0], &[0, 0]);
+        Self {
+            script,
+            pending: pending.into(),
+        }
+    }
+
+    fn scan(&mut self) -> Summary {
+        inspect(self, &table(2, EMPTY), NONCE, WheelQuery::Temporary)
+            .unwrap()
+            .unwrap()
+    }
+}
+
+impl Transport for Interleaved {
+    type Error = &'static str;
+
+    fn get(&mut self, request: &mut Request) -> Result<Packet, Self::Error> {
+        let mut response = Some(self.script.get(request));
+        let sixth = request.packet().bytes()[2..5] == [9, 0x18, 5];
+        request.receive(|| {
+            if sixth && let Some(packet) = self.pending.pop_front() {
+                return Ok(packet);
+            }
+            response.take().expect("read past matching reply")
+        })
+    }
+}
+
+fn wheel_notice(index: u8) -> Packet {
+    let mut bytes = notification(2, index, 0, [0; 4]);
+    bytes[8..10].copy_from_slice(&[1, 0]);
+    Packet::Long(bytes)
+}
+
+#[test]
+fn temporary_scan_waits_for_descriptor_without_resubmitting_or_counting_events_as_replies() {
+    let mut io = Interleaved::new(vec![
+        wheel_notice(19),
+        Packet::Long(notification(2, 8, 0, [99, 8, 1, 1])),
+    ]);
+    let report = io.scan();
+    assert_eq!(report.requests(), BATCH_REQUESTS);
+    assert!(io.pending.is_empty() && io.script.steps.is_empty());
+    assert_eq!(report.skipped_notices(), 2);
+    assert_eq!(report.batch_sample().unwrap().percent, Some(97));
+    assert!(temporary::Snapshot::from_probe(2, &report).is_some());
+}
+
+#[test]
+fn temporary_scan_rejects_unrelated_headers_invalid_notifications_and_buttons() {
+    for packet in [
+        wheel_notice(16), // historical index, not the one observed now
+        Packet::Long(notification(2, 19, 0, [0; 4])), // invalid wheel flags
+        Packet::Long(notification(2, 8, 0, [101, 8, 0, 0])),
+        Packet::Long(notification(3, 8, 0, [95, 8, 0, 0])),
+        Packet::Long(notification(2, 9, 0, [0, 0xc3, 0, 0])),
+        Packet::Long(notification(2, 9, 0, [0; 4])),
+        Packet::Long(notification(2, 9, 0x10, [0; 4])),
+        Packet::Long(notification(2, 9, 0x19, [0; 4])),
+        Packet::Long(notification(2, 9, 0x28, [0; 4])),
+        Packet::Long(notification(2, 0xff, 9, [0x18, 2, 0, 0])),
+        Packet::Short([0x10, 2, 0x8f, 9, 0x18, 2, 0]),
+        Packet::Short([0x10, 2, 8, 0, 95, 8, 0]),
+    ] {
+        let mut io = Interleaved::new(vec![wheel_notice(19), packet, wheel_notice(19)]);
+        let report = io.scan();
+        assert_eq!(report.skipped_notices(), 1);
+        assert_eq!(report.requests(), 13);
+        assert_eq!(io.pending.len(), 1);
+        assert!(report.scan_diagnostic().contains("control info #6"));
+        assert!(temporary::Snapshot::from_probe(2, &report).is_none());
+    }
+}
+
+#[test]
+fn notification_limit_and_read_failure_cannot_authorize_a_snapshot() {
+    for count in [MAX_NOTICES, MAX_NOTICES + 1] {
+        let mut io = Interleaved::new((0..count).map(|_| wheel_notice(19)).collect());
+        let report = io.scan();
+        assert_eq!(report.skipped_notices(), MAX_NOTICES);
+        if count == MAX_NOTICES {
+            assert!(report.complete());
+        } else {
+            assert_eq!(report.stop, Some(Stop::Unexpected(Mismatch::NoticeLimit)));
+            assert!(report.batch_sample().is_none());
+        }
+    }
+
+    let mut io = Interleaved::new(vec![wheel_notice(19)]);
+    io.script.steps.truncate(13);
+    io.script.last = |_| Err("timeout");
+    let (report, error) =
+        inspect(&mut io, &table(2, EMPTY), NONCE, WheelQuery::Temporary).unwrap_err();
+    assert_eq!(error, "timeout");
+    assert_eq!(report.skipped_notices(), 1);
+    assert_eq!(report.stop, Some(Stop::Transport));
+    assert!(report.batch_sample().is_none());
 }

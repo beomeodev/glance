@@ -97,6 +97,7 @@ impl Buttons {
 pub struct Summary {
     pub(crate) desk: desk_trial::Summary,
     pub(crate) actions: [usize; 3],
+    pub(crate) setup_notices: usize,
     pub(crate) resources: pilot_metrics::Summary,
     pub(crate) win_down_at_end: bool,
 }
@@ -122,6 +123,7 @@ impl Summary {
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{}", self.desk)?;
+        writeln!(f, "MX setup | skipped notices={}", self.setup_notices)?;
         writeln!(
             f,
             "Win key down detected | start=false end={}{}",

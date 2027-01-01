@@ -21,6 +21,7 @@ use std::{
 #[derive(Default)]
 struct Results {
     counts: Cell<[usize; 3]>,
+    setup_notices: Cell<usize>,
     resources: Cell<pilot_metrics::Summary>,
 }
 
@@ -120,7 +121,7 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
 }
 
 // Keep the local file independent of the debug representation of device errors.
-fn stop_reason(error: &ProbeError) -> &'static str {
+fn stop_reason(error: &ProbeError) -> String {
     use crate::mode;
     match error {
         ProbeError::WinKeyDownAtStart => "Win key down detected before device control",
@@ -129,12 +130,21 @@ fn stop_reason(error: &ProbeError) -> &'static str {
         ProbeError::Mode(_) => "K100 mode",
         ProbeError::Bolt(BoltError::Desktop(_)) => "Shell desktop toggle",
         ProbeError::Bolt(BoltError::Audio(_) | BoltError::VolumeBar(_)) => "Volume",
+        // Only the initial, read-only prepare() can surface Partial here.
+        // Cleanup failures are contained in the temporary session's outcome.
+        ProbeError::Bolt(BoltError::Partial(report, _)) => {
+            return crate::pilot_trial::record::mx_setup_failure(
+                report.pairing.requests(),
+                report.mouse.as_ref(),
+            );
+        }
         ProbeError::Bolt(_) => "MX session",
         ProbeError::Cancelled => "Cancelled",
         ProbeError::Settings(_) => "Settings",
         ProbeError::Sampling => "Sampling",
         _ => "Device or tray session",
     }
+    .into()
 }
 
 fn run() -> Result<Summary, ProbeError> {
@@ -165,6 +175,7 @@ fn run() -> Result<Summary, ProbeError> {
         }
         let (power, listener) =
             PilotListener::start(end, stopped, events, clicks).map_err(ProbeError::Bolt)?;
+        result.setup_notices.set(listener.setup_notices);
         let gauges = meter.latest().unwrap_or(first);
         Ok((
             command,
@@ -183,6 +194,7 @@ fn run() -> Result<Summary, ProbeError> {
     Ok(Summary {
         desk,
         actions: result.counts.get(),
+        setup_notices: result.setup_notices.get(),
         resources: result.resources.get(),
         win_down_at_end: win_down_detected(),
     })

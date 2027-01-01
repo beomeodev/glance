@@ -72,7 +72,7 @@ impl temporary::Host for Session {
         let before = io::report_write_attempts();
         let report = self
             .receiver
-            .run(true, mx_probe::WheelQuery::Batch, Some(slot))?;
+            .run(true, mx_probe::WheelQuery::Temporary, Some(slot))?;
         if report.requests() != SCAN || io::report_write_attempts() - before != SCAN {
             return Err(BoltError::RequestCount);
         }
@@ -83,13 +83,17 @@ impl temporary::Host for Session {
 fn prepare() -> Result<(BoltReport, Receiver, Snapshot), BoltError> {
     let view = enumerate_bolt()?;
     let before = io::report_write_attempts();
-    let (report, receiver) = view.read_snapshot(true, mx_probe::WheelQuery::Batch, None, None)?;
+    let (report, receiver) =
+        view.read_snapshot(true, mx_probe::WheelQuery::Temporary, None, None)?;
     let Some(initial) = snapshot(&report) else {
+        let reason = if report.requests() < SCAN {
+            "Incomplete MX scan; no settings changed"
+        } else {
+            "Could not verify native B034 profile; no settings changed"
+        };
         return Err(BoltError::Partial(
             Box::new(report),
-            Box::new(BoltError::Temporary(
-                "Expected native B034 profile; no settings changed",
-            )),
+            Box::new(BoltError::Temporary(reason)),
         ));
     };
     if report.requests() != SCAN || io::report_write_attempts() - before != SCAN {
