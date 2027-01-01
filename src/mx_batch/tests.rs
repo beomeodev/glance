@@ -227,3 +227,32 @@ fn power_cycle_stops_with_only_the_valid_prefix_on_cancel_or_pairing_change() {
     assert_eq!(pair.samples.len(), 1);
     assert!(!pair.passed());
 }
+
+#[test]
+fn power_cycle_1d503ba_replays_the_observed_reset_and_read_budget() {
+    // The log reports settings, not raw packets, battery percent or level.
+    let before = BatchSample {
+        percent: None,
+        level_mask: 0,
+        ..cycle()[0]
+    };
+    let after = BatchSample {
+        buttons: [(0x0531, 0, 0); 3],
+        wheel: WheelInfo {
+            mode: WheelMode::Native,
+            ..before.wheel
+        },
+        ..before
+    };
+    let pair = power_pair(before, after);
+    assert!(!pair.passed());
+    let attempts = pair.samples.len() * (6 + crate::mx_probe::BATCH_REQUESTS);
+    assert_eq!(attempts, 52);
+    let code = if pair.passed() { 0 } else { 3 };
+    let replay = format!("{pair}\nGlance HID write attempts={attempts}\nExitCode={code}");
+    let recorded = include_str!("../../tests/fixtures/mx-cycle-1d503ba.txt");
+    assert_eq!(
+        replay.lines().collect::<Vec<_>>(),
+        recorded.lines().collect::<Vec<_>>()
+    );
+}

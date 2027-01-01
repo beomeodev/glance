@@ -1,0 +1,5 @@
+MX cycle 2/2 | buttons=CHANGED wheel=CHANGED | switch=manual | result=CHECK
+Before | reporting/mapping Back=0101/0053 Forward=0101/0056 Thumb=0111/00C3 | wheel=Diverted resolution=18/120 positiveRight=false inverted=false | code=0 external=0 observedSettings=true
+After | reporting/mapping Back=0000/0000 Forward=0000/0000 Thumb=0000/0000 | wheel=Native resolution=18/120 positiveRight=false inverted=false | code=0 external=0 observedSettings=false
+Glance HID write attempts=52
+ExitCode=3
