@@ -1,0 +1,5 @@
+Glance HID write attempts=17
+Saved preview | idle=simulated | frame ACKs=5/5 stopped=false | result=MATCH
+Mode before cleanup: Software | Hardware return verified
+Check the visible brightness, language colors and original profile.
+ExitCode=0

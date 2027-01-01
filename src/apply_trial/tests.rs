@@ -28,6 +28,35 @@ fn pixel(report: &[u8; REPORT_LEN], index: usize) -> &[u8] {
 }
 
 #[test]
+fn apply_c360108_replays_the_windows_ack_and_return_summary() {
+    // The report contains no saved percentages, metrics or observed colors.
+    // Replay the five phases with synthetic settings and device responses.
+    let mut lights = Config::default().lights;
+    lights.brightness_pct = 71;
+    lights.dim_factor_pct = 34;
+    lights.idle_enabled = true;
+    let plan = prepare(lights).unwrap();
+    let mut io = Device::default();
+    let result = run(&mut io, &Window::default(), &plan).unwrap();
+    let mut lines = include_str!("../../tests/fixtures/apply-c360108.txt").lines();
+    // Windows also queries three properties before entering this transport.
+    let attempts = io.writes.len() + 3;
+    assert_eq!(result.expected_attempts(), attempts);
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={attempts}")
+    );
+    assert_eq!(lines.next().unwrap(), result.to_string());
+    assert!(!result.already_hardware && !io.software);
+    assert_eq!(
+        lines.next(),
+        Some("Mode before cleanup: Software | Hardware return verified")
+    );
+    assert!(result.passed());
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
 fn editor_swatches_match_composite_packets_without_rescaling() {
     let mut cfg = Config::default();
     cfg.lights.brightness_pct = 67;
