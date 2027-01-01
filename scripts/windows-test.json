@@ -1,8 +1,8 @@
 {
-  "build": "1d503ba",
-  "archive": "Glance-P6Cycle-win-x64-1d503ba.zip",
-  "sha256": "32de6ac433f50f9998dc1c5596ec33b2c72c7ade60d6e364a3f9d4129c5f657d",
-  "exe": "04528af8e2282e2d6fc018f1760eefe04079bce9ea97d76918f8ad761d6b5f7f",
+  "build": "ccba5e5",
+  "archive": "Glance-P6Temp-win-x64-ccba5e5.zip",
+  "sha256": "1b67bf10dea53f7100982e18c1ad26773f054b9d0b3f4e0343468e4b61badeac",
+  "exe": "728daf0fba967c809002936cabbd228e570a31b21fe4e4ddfbf8ff64cb44b7c7",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "mx-cycle-test"
+  "test": "mx-temp-test"
 }
