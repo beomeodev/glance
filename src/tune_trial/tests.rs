@@ -377,3 +377,26 @@ fn editor_failure_reports_cause_after_release_without_sending_pending_edits() {
     assert!(!io.software);
     assert_eq!(io.frames.len(), 1);
 }
+
+#[test]
+fn tune_0917648_replays_live_brightness_save_and_exit() {
+    // The Windows log contains counts only. Levels and timings are synthetic.
+    let g = Fake::new(&[(6_000, Event::Saved(lights(32))), (9_000, Event::Exit)]);
+    let report = g.finish();
+    let observed = include_str!("../../tests/fixtures/tune-0917648.txt");
+    let mut lines = observed.lines();
+    assert_eq!(
+        report.to_string(),
+        lines.by_ref().take(2).collect::<Vec<_>>().join("\n")
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", report.expected_attempts())
+    );
+    assert!(report.passed());
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+    let devices = g.released.borrow();
+    let frames = &devices[0].frames;
+    assert_eq!(frames.len(), 2);
+    assert_ne!(frames[0], frames[1]);
+}

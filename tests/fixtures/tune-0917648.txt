@@ -1,0 +1,5 @@
+Tune | saves=1 updates=1 cancelled=0 | frame ACKs=2 mode checks=1
+Hardware returns verified=1 | end=Exit result=MATCH
+Glance HID write attempts=15
+Check the brightness after saving and the original profile after exit.
+ExitCode=0
