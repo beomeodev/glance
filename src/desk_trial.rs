@@ -24,6 +24,11 @@ pub(crate) trait Sources {
     fn initial(&self) -> (Power, Sample);
     fn metrics(&self) -> Option<Sample>;
     fn check(&self) -> Result<(), Self::Error>;
+    // Input is optional. Keep it disabled through setup, every K100 mode
+    // readback and cleanup, including failed readbacks.
+    fn arm(&self) {}
+    fn suspend(&self) {}
+    fn disarm(&self) {}
     fn finish(self) -> Result<(), Self::Error>;
 }
 
@@ -125,6 +130,7 @@ struct Session {
     dashboard: Dashboard,
     mouse: u64,
     previous: Option<[u8; REPORT_LEN]>,
+    mix_done: bool,
     editing: bool,
     saved: bool,
     sample_due: u64,
@@ -134,6 +140,7 @@ struct Session {
 impl Session {
     fn begin(&mut self, at: u64, (power, sample): (Power, Sample)) {
         self.previous = None;
+        self.mix_done = false;
         self.dashboard = Dashboard::default();
         let focus = self.dashboard.focus_changed();
         self.dashboard.ime(
@@ -188,6 +195,7 @@ impl Session {
                 self.dashboard
                     .battery(self.mouse, now, power.reading(false));
             }
+            Event::MixDone => self.mix_done = true,
             Event::Timeout | Event::Power(..) => {}
             Event::Settings if !self.editing => {
                 guide.editing(true).map_err(UiError::Windows)?;
@@ -243,6 +251,7 @@ fn observe<T: Transport, S: Sources>(
     state.summary.checks += usize::from(checks > 0);
     let mode_due = io.now_ms().saturating_add(CHECK_MS);
     let mut safety_due = io.now_ms();
+    let mut armed = false;
     loop {
         let left = guide.remaining_ms();
         if left == 0 {
@@ -275,6 +284,14 @@ fn observe<T: Transport, S: Sources>(
             }
         } else {
             state.summary.suppressed += 1;
+        }
+        if state.mix_done && state.summary.live > 0 {
+            sources.check().map_err(Error::Acquire)?;
+            return Ok(Terminal(Event::MixDone));
+        }
+        if !armed && !state.mix_done && !guide.cancelled() {
+            sources.arm();
+            armed = true;
         }
         if state.saved {
             state.close(guide).map_err(Error::Editor)?;
@@ -319,6 +336,7 @@ pub(crate) fn run<T: Transport, S: Sources>(
         dashboard: Dashboard::default(),
         mouse: 0,
         previous: None,
+        mix_done: false,
         editing: false,
         saved: false,
         sample_due: 0,
@@ -337,9 +355,18 @@ pub(crate) fn run<T: Transport, S: Sources>(
         let result =
             status_trial::with_checkpoints(&mut io, guide, &mut state, |io, state, checks| {
                 match observe(io, guide, &sources, state, checks) {
-                    Ok(IdleRead::Checkpoint(event)) => IdleRead::Checkpoint(Ok(event)),
-                    Ok(IdleRead::Terminal(event)) => IdleRead::Terminal(Ok(event)),
-                    Err(error) => IdleRead::Terminal(Err(error)),
+                    Ok(IdleRead::Checkpoint(event)) => {
+                        sources.suspend();
+                        IdleRead::Checkpoint(Ok(event))
+                    }
+                    Ok(IdleRead::Terminal(event)) => {
+                        sources.disarm();
+                        IdleRead::Terminal(Ok(event))
+                    }
+                    Err(error) => {
+                        sources.disarm();
+                        IdleRead::Terminal(Err(error))
+                    }
                 }
             });
         // Never wait on a pending receiver operation until Hardware cleanup
@@ -353,7 +380,7 @@ pub(crate) fn run<T: Transport, S: Sources>(
             break End::HardwareEarly;
         }
         match event {
-            Event::Timeout => break End::Complete,
+            Event::MixDone | Event::Timeout => break End::Complete,
             Event::Interrupted => break End::Interrupted,
             Event::Exit => break End::Exit,
             Event::Pause => guide.set_active(false).map_err(ui)?,

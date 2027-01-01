@@ -361,6 +361,8 @@ fn wheel_scan_requires_verified_buttons_and_reads_the_live_index() {
         observed_buttons(&mut s, controls);
         s.expect([0, 0, 0x21, 0x50], &[wheel, 0, 0]);
         let result = s.run_for(WheelQuery::Index);
+        assert!(crate::mix_trial::Buttons::from_probe(slot, &result).is_some());
+        assert!(crate::mix_trial::Buttons::from_probe(1, &result).is_none());
         assert_eq!(result.requests(), 18);
         assert_eq!(
             result.input_indices(),
@@ -377,6 +379,7 @@ fn wheel_scan_requires_verified_buttons_and_reads_the_live_index() {
     // A changed reporting flag disables even the extra root lookup.
     s.steps.back_mut().unwrap().1[2] = 0;
     let result = s.run_for(WheelQuery::Index);
+    assert!(crate::mix_trial::Buttons::from_probe(2, &result).is_none());
     assert_eq!(result.requests(), 17);
     assert_eq!(result.input_indices(), None);
 }

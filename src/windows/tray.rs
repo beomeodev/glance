@@ -105,6 +105,10 @@ impl Tray {
         Self::start(Panel::Tuning(Tune::Starting))
     }
 
+    pub(super) fn open_mix() -> Result<Self, u32> {
+        Self::start(Panel::Mix)
+    }
+
     pub(super) fn open_desk() -> Result<Self, u32> {
         // No modal editor on startup. The first acknowledged frame enables
         // the same controls as a successful resume.
@@ -121,7 +125,7 @@ impl Tray {
         let (ready, opened) = sync_channel(0);
         // Leave room for sparse battery notices alongside an editor/menu
         // result. A full queue interrupts the trial instead of blocking I/O.
-        let capacity = if initial == Panel::Tuning(Tune::Resuming) {
+        let capacity = if matches!(initial, Panel::Tuning(Tune::Resuming) | Panel::Mix) {
             8
         } else {
             1
@@ -281,6 +285,10 @@ impl Ui {
 
 fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
     let (title, label) = match panel {
+        Panel::Mix => (
+            w!("Glance  ·  K100 조명과 MX 음량"),
+            w!("뒤로 한 번 → 음량 표시 → 앞으로 한 번"),
+        ),
         Panel::Hardware(Some(true)) => (w!("Glance  ·  제어 중"), w!("일시 중지")),
         Panel::Hardware(Some(false)) | Panel::Tuning(Tune::Paused) => {
             (w!("Glance  ·  일시 중지됨"), w!("재개"))
@@ -396,6 +404,7 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
         Panel::Hardware(_) | Panel::Tuning(Tune::Paused) => "Glance · 일시 중지됨",
         Panel::Settings { .. } => "Glance · 설정 시험",
         Panel::Tuning(_) => "Glance · K100 조명",
+        Panel::Mix => "Glance · K100 조명과 MX 음량",
         Panel::Closing => "",
     };
     data.szTip

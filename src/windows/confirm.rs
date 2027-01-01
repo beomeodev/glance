@@ -195,9 +195,10 @@ pub(super) fn retry_bolt(blockers: &crate::conflict::BoltControllers) -> bool {
         "마우스 제어 앱과 이름이 일치하는 프로세스를 찾았습니다.\r\n\r\n\
         {blockers}\r\n\r\n\
         수신기에 요청을 보내지 않았습니다.\r\n\
-        해당 앱을 트레이나 앱 메뉴에서 정상 종료한 뒤 ‘다시 시도’를 누르세요.\r\n\
-        이미 종료했거나 종료 메뉴가 없으면 ‘취소’를 누르고 결과를 확인하세요.\r\n\
-        프로세스나 서비스를 강제 종료하지 마세요.\r\n\r\n\
+        트레이에 아이콘이 없어도 백그라운드에서 실행 중일 수 있습니다.\r\n\
+        앱을 정상 종료한 뒤 ‘다시 시도’를 누르세요. 위 목록에 나온 항목이\r\n\
+        계속 실행 중이면 ‘취소’를 누르세요. 강제 종료는 피하세요.\r\n\
+        Logi Options+ Updater와 Windows 서비스는 그대로 두세요.\r\n\r\n\
         다시 시도하면 실행 중인 앱만 재검사합니다. 등록 정보 조회는 별도로 묻습니다."
     )
     .encode_utf16()
@@ -731,6 +732,31 @@ pub(super) fn confirm_desk() -> bool {
                 키 입력이나 버튼 재지정, SSH 접속과 자동 시작 등록은 없습니다.\r\n\
                 45초 후 K100은 하드웨어 모드로 돌아갑니다. 시작할까요?"),
             w!("Glance · K100과 MX Master 3S 상태 표시"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
+pub(super) fn confirm_mix() -> bool {
+    // SAFETY: fixed strings, default No before any device or volume change.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "iCUE와 Logi Options+를 종료하고 Windows 음량을 2 이상으로 맞추세요.\r\n\
+                실행 창과 Glance-Recover.cmd가 있는 폴더는 열어 두세요.\r\n\r\n\
+                K100(1B7C)에 한글 예시 조명이 켜지면 시작하세요.\r\n\
+                F키는 CPU·RAM·GPU 사용량을, 숫자패드는 MX 배터리 잔량을 표시합니다.\r\n\r\n\
+                1. MX 뒤로(손목 쪽)를 짧게 한 번 눌렀다 떼세요. 음량이 1~2 내려갑니다.\r\n\
+                2. 화면 하단에 Glance 음량 막대가 보이면 앞으로(손끝 쪽)를 짧게 한 번\r\n\
+                눌렀다 떼세요. 출력 장치·음소거·음량이 그대로면 원래 음량으로 돌아갑니다.\r\n\r\n\
+                다른 버튼과 음량, 케이블은 그대로 두세요. 길게 눌러도 반복되지 않습니다.\r\n\
+                마우스 설정을 바꾸거나 단축키를 보내지 않습니다.\r\n\
+                확인이 끝나거나 45초가 지나면 K100을 하드웨어 모드로 돌리고 종료합니다.\r\n\
+                중단하려면 시계 옆 파란 G에서 종료하세요. 필요하면 음량을 직접 복원하세요.\r\n\r\n\
+                조명과 실제 Windows 음량 조절을 함께 시험할까요?"
+            ),
+            w!("Glance · K100과 Bolt MX Master 3S 조명·음량 시험"),
             CONFIRM,
         ) == IDYES
     }

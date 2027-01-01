@@ -4,17 +4,22 @@ use super::{ProbeError, Snapshot, confirm, console, lighting_error, open_command
 use crate::{
     desk_trial,
     light_trial::HoldGuide,
+    mix_trial::AudioResult,
     status_trial::Power,
     tray_trial::{self, Event, Guide, LIMIT_MS},
     tune_trial::{self, TuneGuide},
     windows::{
         bolt_probe::{self, PowerListener},
-        settings::Editor,
+        mix::Audio,
+        settings::{self, Editor},
         status_metrics::LiveMeter,
         tray::{Tray, single_instance},
     },
 };
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_INVALID_HANDLE};
 
 struct Menu {
@@ -130,14 +135,15 @@ fn finish<R>(
 
 type Sample = [Option<f64>; 3];
 
-struct DeskSources {
+struct DeskSources<'a> {
+    audio: Option<(Audio, &'a Cell<AudioResult>)>,
     power: Power,
     gauges: Sample,
     meter: LiveMeter,
     receiver: PowerListener,
 }
 
-impl desk_trial::Sources for DeskSources {
+impl desk_trial::Sources for DeskSources<'_> {
     type Error = ProbeError;
     fn initial(&self) -> (Power, Sample) {
         (self.power, self.gauges)
@@ -145,33 +151,86 @@ impl desk_trial::Sources for DeskSources {
     fn metrics(&self) -> Option<Sample> {
         self.meter.latest()
     }
+    fn arm(&self) {
+        if let Some((audio, _)) = &self.audio {
+            audio.arm();
+        }
+    }
+    fn suspend(&self) {
+        if let Some((audio, _)) = &self.audio {
+            audio.suspend();
+        }
+    }
+    fn disarm(&self) {
+        if let Some((audio, _)) = &self.audio {
+            audio.disarm();
+        }
+    }
     fn check(&self) -> Result<(), Self::Error> {
+        if let Some((audio, _)) = &self.audio {
+            audio.check().map_err(ProbeError::Bolt)?;
+        }
         self.receiver.check().map_err(ProbeError::Bolt)
     }
     fn finish(self) -> Result<(), Self::Error> {
         drop(self.meter);
-        self.receiver.finish().map_err(ProbeError::Bolt)
+        let reader = self.receiver.finish();
+        if let Some((audio, result)) = self.audio {
+            let volume = audio.finish();
+            reader.map_err(ProbeError::Bolt)?;
+            result.set(volume.map_err(ProbeError::Bolt)?);
+        } else {
+            reader.map_err(ProbeError::Bolt)?;
+        }
+        Ok(())
     }
 }
 
 pub fn desk_trial() -> Result<desk_trial::Summary, ProbeError> {
+    dashboard(None)
+}
+
+pub fn mix_trial() -> Result<crate::mix_trial::Summary, ProbeError> {
+    let audio = Cell::default();
+    let desk = dashboard(Some(&audio))?;
+    Ok(crate::mix_trial::Summary {
+        desk,
+        audio: audio.get(),
+    })
+}
+
+fn dashboard(mix: Option<&Cell<AudioResult>>) -> Result<desk_trial::Summary, ProbeError> {
     let _instance = single_instance().map_err(ProbeError::Guide)?;
     bolt_probe::clear_before_prompt().map_err(ProbeError::Bolt)?;
-    if !confirm::confirm_desk() {
+    let confirmed = if mix.is_some() {
+        confirm::confirm_mix()
+    } else {
+        confirm::confirm_desk()
+    };
+    if !confirmed {
         return Err(ProbeError::Cancelled);
     }
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     super::preflight()?;
     let bolt = bolt_probe::enumerate_bolt().map_err(ProbeError::Bolt)?;
     let mut first_meter = Some(LiveMeter::start().ok_or(ProbeError::Sampling)?);
-    let tray = Tray::open_desk().map_err(ProbeError::Guide)?;
+    let tray = if mix.is_some() {
+        Tray::open_mix()
+    } else {
+        Tray::open_desk()
+    }
+    .map_err(ProbeError::Guide)?;
     let end = Instant::now() + Duration::from_millis(desk_trial::LIMIT_MS);
-    let (editor, initial) = Editor::start(&tray, end).map_err(ProbeError::Settings)?;
-    let menu = Menu {
-        tray,
-        end,
-        editor: Some(editor),
+    let (editor, initial) = if mix.is_some() {
+        (
+            None,
+            settings::saved_lights().map_err(ProbeError::Settings)?,
+        )
+    } else {
+        let (editor, lights) = Editor::start(&tray, end).map_err(ProbeError::Settings)?;
+        (Some(editor), lights)
     };
+    let menu = Menu { tray, end, editor };
     let mut first = None;
     let mut slot = None;
     let result = desk_trial::run(&menu, initial, |generation| {
@@ -183,8 +242,21 @@ pub fn desk_trial() -> Result<desk_trial::Summary, ProbeError> {
             return Err(ProbeError::Cancelled);
         }
         let (events, stopped) = menu.tray.editor_channel();
+        let (audio, input) = if let Some(result) = mix {
+            if generation != 1 {
+                return Err(ProbeError::Cancelled);
+            }
+            let (worker, clicks) =
+                Audio::start(end, stopped.clone(), events.clone()).map_err(ProbeError::Bolt)?;
+            (Some((worker, result)), Some((clicks, events.clone())))
+        } else {
+            (None, None)
+        };
+        if menu.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
         let (power, receiver) = bolt
-            .listen_power(&mut slot, end, move |power| {
+            .listen_power(&mut slot, end, stopped.clone(), input, move |power| {
                 if stopped.load(std::sync::atomic::Ordering::Acquire) {
                     return true;
                 }
@@ -197,6 +269,7 @@ pub fn desk_trial() -> Result<desk_trial::Summary, ProbeError> {
         Ok((
             command,
             DeskSources {
+                audio,
                 power,
                 gauges,
                 meter,

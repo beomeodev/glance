@@ -150,6 +150,8 @@ try {
     Assert-Run 0 'manifest,preflight,explore,tune-test --confirm-1b7c'
     $fixture.manifest.test = 'desk-test'
     Assert-Run 0 'manifest,preflight,explore,desk-test --confirm-1b7c'
+    $fixture.manifest.test = 'mix-test'
+    Assert-Run 0 'manifest,preflight,explore,mix-test --confirm-1b7c'
     $fixture.manifest.test = 'tray-test'
     Assert-Run 0 'manifest,preflight,explore,tray-test --confirm-1b7c'
     $fixture.manifest.test = 'pane-test'
@@ -168,7 +170,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $payload 'glance.exe') -Destination $binary -Force
     Remove-Item -LiteralPath (Join-Path $fixture.cache 'Glance-Recover.cmd')
     Assert-Run 1 'manifest'
-    'PASS - 34 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
+    'PASS - 35 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
 } finally {
     $env:LOCALAPPDATA = $original
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

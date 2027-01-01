@@ -27,6 +27,8 @@ pub mod lights;
 #[cfg(any(windows, test))]
 pub mod live_trial;
 pub mod metrics;
+#[cfg(any(windows, test))]
+pub mod mix_trial;
 pub mod mocks;
 pub mod mode;
 #[cfg(any(windows, test))]

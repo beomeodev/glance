@@ -47,6 +47,8 @@ struct Desk {
     opened: Cell<usize>,
     finished: Cell<usize>,
     frame_acks: Cell<usize>,
+    input: Cell<bool>,
+    gating: RefCell<Vec<(u64, bool)>>,
     waits: Cell<usize>,
     initial: Power,
     fresh: Option<[Option<f64>; 3]>,
@@ -67,6 +69,8 @@ impl Desk {
             opened: Cell::default(),
             finished: Cell::default(),
             frame_acks: Cell::default(),
+            input: Cell::default(),
+            gating: RefCell::default(),
             waits: Cell::default(),
             initial: BATTERY,
             fresh: Some(METRICS),
@@ -148,6 +152,10 @@ impl Transport for Keyboard<'_> {
         packet: &[u8; REPORT_LEN],
         deadline: u64,
     ) -> Result<[u8; REPORT_LEN], ()> {
+        // Only a lighting update can occur with side-button input enabled.
+        if packet[2] != 6 {
+            assert!(!self.desk.input.get());
+        }
         let reply = self.io.exchange_until(packet, deadline)?;
         if packet[2] == 6 {
             self.desk.frame_acks.set(self.desk.frame_acks.get() + 1);
@@ -185,7 +193,27 @@ impl Sources for Feed<'_> {
             Ok(())
         }
     }
+    fn arm(&self) {
+        assert!(self.desk.frame_acks.get() > 0);
+        assert!(!self.desk.input.replace(true));
+        self.desk
+            .gating
+            .borrow_mut()
+            .push((self.desk.clock.get(), true));
+    }
+    fn suspend(&self) {
+        self.disarm();
+    }
+    fn disarm(&self) {
+        if self.desk.input.replace(false) {
+            self.desk
+                .gating
+                .borrow_mut()
+                .push((self.desk.clock.get(), false));
+        }
+    }
     fn finish(self) -> Result<(), u32> {
+        assert!(!self.desk.input.get());
         // Do not block keyboard restoration on the receiver worker.
         assert_eq!(self.desk.devices.borrow().len(), self.desk.opened.get());
         self.desk.finished.set(self.desk.finished.get() + 1);
@@ -502,4 +530,62 @@ fn desk_df4c29c_matches_windows_summary_and_write_budget() {
     );
     assert!(report.passed());
     assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
+fn short_audio_round_trip_waits_for_a_fresh_sample_without_an_extra_keyboard_write() {
+    let desk = Desk::new(&[(1_950, Event::MixDone)]);
+    let report = crate::mix_trial::Summary {
+        desk: desk.finish(),
+        audio: crate::mix_trial::AudioResult {
+            levels: [34, 32, 34].map(Some),
+            displayed: 2,
+        },
+    };
+    assert!(report.passed());
+    assert_eq!(report.expected_attempts(), 24 + 12 + 1);
+    assert_eq!(desk.clock.get(), 3000);
+    assert_eq!(report.desk.samples, 2);
+    assert!(
+        report
+            .to_string()
+            .contains("34 -> 32 -> 34 | OSD=2/2 | mix=MATCH")
+    );
+}
+
+#[test]
+fn mix_keeps_charge_events_live_and_disables_clicks_for_intermediate_mode_reads() {
+    let desk = Desk::new(&[
+        (1_000, Event::Power(1, CHARGING)),
+        (2_200, Event::Power(1, BATTERY)),
+        (25_000, Event::MixDone),
+    ]);
+    let report = desk.finish();
+    assert!(report.passed());
+    assert_eq!(report.transitions, 2);
+    assert_eq!(report.checks, 1);
+    assert_eq!(
+        *desk.gating.borrow(),
+        [(0, true), (24_000, false), (24_000, true), (25_000, false)]
+    );
+    assert_eq!(desk.clock.get(), 25_000);
+}
+
+#[test]
+fn mix_failure_never_opens_or_reopens_the_click_gate() {
+    for (failed, gates) in [
+        (6, vec![]),                           // First frame
+        (7, vec![(0, true), (24_000, false)]), // Checkpoint
+    ] {
+        let mut desk = Desk::new(&[]);
+        desk.fail_io = Some(failed);
+        assert!(desk.simulate().is_none());
+        desk.released();
+        assert_eq!(*desk.gating.borrow(), gates);
+    }
+    let mut conflict = Desk::new(&[(4_000, Event::MixDone)]);
+    conflict.failed_check_at = Some(3_900);
+    assert!(conflict.simulate().is_none());
+    conflict.released();
+    assert_eq!(*conflict.gating.borrow(), [(0, true), (4_000, false)]);
 }

@@ -19,7 +19,11 @@ use crate::{
 use std::collections::BTreeMap;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::sync_channel;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{SyncSender, sync_channel},
+};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
@@ -37,6 +41,7 @@ pub enum BoltError {
     Changed,
     RequestCount,
     BatteryUnavailable,
+    Mix(&'static str),
     Controller(BoltControllers),
     Cancelled,
     OpenShort(u32),
@@ -248,7 +253,8 @@ pub(super) fn power_snapshot() -> Result<crate::status_trial::Power, BoltError> 
     let view = enumerate_bolt()?;
     view.pair()?;
     let before = io::report_write_attempts();
-    let (report, receiver) = view.read_snapshot(true, mx_probe::WheelQuery::BatteryOnly, None)?;
+    let (report, receiver) =
+        view.read_snapshot(true, mx_probe::WheelQuery::BatteryOnly, None, None)?;
     drop(receiver);
     check_controller()?;
     let attempts = io::report_write_attempts() - before;
@@ -286,7 +292,7 @@ pub fn run_mx_batch() -> Result<bool, BoltError> {
         let view = initial.as_ref().ok_or(BoltError::Changed)?;
         let before = io::report_write_attempts();
         let (report, receiver) =
-            view.read_snapshot(true, mx_probe::WheelQuery::Batch, expected_slot)?;
+            view.read_snapshot(true, mx_probe::WheelQuery::Batch, expected_slot, None)?;
         drop(receiver);
         let attempts = io::report_write_attempts() - before;
         if attempts != report.requests() || attempts > 6 + mx_probe::BATCH_REQUESTS {
@@ -335,6 +341,7 @@ impl BoltSnapshot {
         live: bool,
         wheel: mx_probe::WheelQuery,
         expected_slot: Option<u8>,
+        session: Option<(Instant, Arc<AtomicBool>)>,
     ) -> Result<(BoltReport, Receiver), BoltError> {
         check_controller()?;
         let after = enumerate_bolt()?;
@@ -350,11 +357,16 @@ impl BoltSnapshot {
         }
         // The worker owns the handles, including while draining canceled I/O.
         // No retry, fallback or subsequent send after a timeout.
-        let deadline = Instant::now() + Duration::from_secs(if live { 10 } else { 4 });
+        let mut deadline = Instant::now() + Duration::from_secs(if live { 10 } else { 4 });
+        let stopped = session.map(|(end, flag)| {
+            deadline = deadline.min(end);
+            flag
+        });
         let (tx, rx) = sync_channel(1);
         std::thread::Builder::new()
             .spawn(move || {
                 let mut receiver = Receiver {
+                    stopped,
                     short,
                     long,
                     deadline,
@@ -409,7 +421,7 @@ impl BoltSnapshot {
             Trial::Repeat | Trial::Input => mx_probe::WheelQuery::Index,
             _ => mx_probe::WheelQuery::None,
         };
-        let (mut report, receiver) = self.read_snapshot(live, wheel, None)?;
+        let (mut report, receiver) = self.read_snapshot(live, wheel, None, None)?;
         // Use the exact same two exclusive handles as the completed scan.
         // No additional HID sends during the input trials.
         if let Some(slot) = report.pairing.observed_slot()
@@ -580,6 +592,7 @@ fn observe_buttons(handle: &OwnedHandle, signals: &mut Capture) -> Result<(), Bo
 }
 
 struct Receiver {
+    stopped: Option<Arc<AtomicBool>>,
     short: OwnedHandle,
     long: OwnedHandle,
     deadline: Instant,
@@ -646,7 +659,12 @@ impl Receiver {
         exchange: impl FnOnce(Instant) -> Result<T, io::Error>,
     ) -> Result<T, BoltError> {
         check_controller()?;
-        if console::interrupted() {
+        if console::interrupted()
+            || self
+                .stopped
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
             return Err(BoltError::Cancelled);
         }
         let start = Instant::now();
@@ -703,32 +721,93 @@ impl BoltSnapshot {
         &self,
         previous_slot: &mut Option<u8>,
         deadline: Instant,
+        stopped: Arc<AtomicBool>,
+        input: Option<(super::mix::Clicks, SyncSender<crate::tray_trial::Event>)>,
         notify: impl Fn(crate::status_trial::Power) -> bool + Send + 'static,
     ) -> Result<(crate::status_trial::Power, PowerListener), BoltError> {
         // All Bolt requests precede K100 acquisition, so the write counter
         // here cannot include interleaved frame updates.
         let before = io::report_write_attempts();
+        let (query, requests) = if input.is_some() {
+            (
+                mx_probe::WheelQuery::Index,
+                crate::mix_trial::MOUSE_REQUESTS,
+            )
+        } else {
+            (mx_probe::WheelQuery::BatteryOnly, mx_probe::POWER_REQUESTS)
+        };
         let (report, receiver) =
-            self.read_snapshot(true, mx_probe::WheelQuery::BatteryOnly, *previous_slot)?;
+            self.read_snapshot(true, query, *previous_slot, Some((deadline, stopped)))?;
         let count = io::report_write_attempts() - before;
-        if count != report.requests() || count != 6 + mx_probe::POWER_REQUESTS {
+        if count != report.requests() {
             return Err(BoltError::RequestCount);
         }
         let slot = report.pairing.observed_slot().ok_or(BoltError::Changed)?;
         let mouse = report.mouse.as_ref().ok_or(BoltError::BatteryUnavailable)?;
+        // With diversion lost the probe stops before querying 2150. Report
+        // that observation instead of treating a skipped GET as a lost write.
+        let controls = if let Some((clicks, events)) = input {
+            let Some(pair) = crate::mix_trial::Buttons::from_probe(slot, mouse) else {
+                return Err(BoltError::Partial(
+                    Box::new(report),
+                    Box::new(BoltError::Mix(
+                        "Unverified MX button reporting or features. Settings unchanged.",
+                    )),
+                ));
+            };
+            Some((clicks, events, pair))
+        } else {
+            None
+        };
+        if count != 6 + requests {
+            return Err(BoltError::RequestCount);
+        }
         let feed = mouse
             .power_feed(slot)
             .ok_or(BoltError::BatteryUnavailable)?;
         let initial = mouse.power_sample().ok_or(BoltError::BatteryUnavailable)?;
         check_controller()?;
-        let reader = events::passive(receiver.long, deadline, move |bytes| {
+        let battery = move |bytes: &[u8; 20]| {
             if let Some(power) = feed.observe(bytes).map_err(events::Error::PowerNotice)?
                 && !notify(power)
             {
                 return Err(events::Error::NotificationQueue);
             }
             Ok(())
-        })
+        };
+        let reader = if let Some((clicks, events, mut pair)) = controls {
+            let start = Instant::now();
+            let stop = clicks.clone();
+            events::passive_with_stop(
+                receiver.long,
+                deadline,
+                true,
+                move |bytes| {
+                    battery(bytes)?;
+                    let generation = clicks.generation();
+                    if let Some(action) = pair
+                        .observe(bytes, start.elapsed().as_millis() as u64, generation)
+                        .map_err(events::Error::Buttons)?
+                    {
+                        let token = generation.ok_or(events::Error::Cancelled)?;
+                        if !clicks.send(action, token) {
+                            return Err(events::Error::NotificationQueue);
+                        }
+                    }
+                    Ok(())
+                },
+                move |failed| {
+                    // Also close the audio gate on driver errors and disconnect,
+                    // before the owner can block waiting for the next sample.
+                    stop.cancel();
+                    if failed {
+                        let _ = events.try_send(crate::tray_trial::Event::Interrupted);
+                    }
+                },
+            )
+        } else {
+            events::passive(receiver.long, deadline, battery)
+        }
         .map_err(BoltError::Capture)?;
         *previous_slot = Some(slot);
         Ok((

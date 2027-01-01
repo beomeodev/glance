@@ -32,6 +32,7 @@ pub enum Error {
     NotStarted,
     ReportLimit,
     PowerNotice(crate::mx_probe::NoticeError),
+    Buttons(&'static str),
     NotificationQueue,
     Setup(u32),
     Flush(u32),
@@ -153,7 +154,17 @@ impl Drop for Passive {
 pub(super) fn passive(
     handle: OwnedHandle,
     deadline: Instant,
+    accept: impl FnMut(&[u8; 20]) -> Result<(), Error> + Send + 'static,
+) -> Result<Passive, Error> {
+    passive_with_stop(handle, deadline, false, accept, |_| {})
+}
+
+pub(super) fn passive_with_stop(
+    handle: OwnedHandle,
+    deadline: Instant,
+    flush: bool,
     mut accept: impl FnMut(&[u8; 20]) -> Result<(), Error> + Send + 'static,
+    stopped: impl FnOnce(bool) + Send + 'static,
 ) -> Result<Passive, Error> {
     if console::interrupted() {
         return Err(Error::Cancelled);
@@ -167,7 +178,11 @@ pub(super) fn passive(
     std::thread::Builder::new()
         .spawn(move || {
             let result = (|| {
-                // Preserve notifications queued during the initial battery GET.
+                // A passive battery-only session preserves queued power changes.
+                // A button trial must discard stale clicks before its first read.
+                if flush {
+                    flush_queue(&handle)?;
+                }
                 let ready = event()?;
                 let mut started = Some(&send);
                 for _ in 0..REPORT_LIMIT {
@@ -183,6 +198,7 @@ pub(super) fn passive(
                 }
                 Err(Error::ReportLimit)
             })();
+            stopped(result.is_err());
             drop(handle);
             let _ = send.try_send(result);
         })
@@ -379,6 +395,14 @@ fn collect_scheduled<const N: usize>(
     window.check_started()
 }
 
+fn flush_queue(device: &OwnedHandle) -> Result<(), Error> {
+    // SAFETY: the worker owns the verified HID handle and has no pending read.
+    if !unsafe { HidD_FlushQueue(device.as_raw_handle()) } {
+        return Err(Error::Flush(unsafe { GetLastError() }));
+    }
+    Ok(())
+}
+
 fn listen<const N: usize>(
     device: &OwnedHandle,
     window: &Window,
@@ -388,10 +412,7 @@ fn listen<const N: usize>(
     if window.stopped()? {
         return Err(Error::NotStarted);
     }
-    // SAFETY: an owned duplicate of the verified input collection only.
-    if !unsafe { HidD_FlushQueue(device.as_raw_handle()) } {
-        return Err(Error::Flush(unsafe { GetLastError() }));
-    }
+    flush_queue(device)?;
     let ready = event()?;
     forward_reports(window, sender, ignore, || read(device, window, &ready))
 }

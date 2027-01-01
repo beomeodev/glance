@@ -22,6 +22,7 @@ pub(super) enum Panel {
     Hardware(Option<bool>),
     Settings { editing: bool },
     Tuning(Tune),
+    Mix,
     Closing,
 }
 
@@ -75,7 +76,8 @@ impl Panel {
             1 => Ok(self.action()),
             2 if matches!(
                 self,
-                Self::Settings { editing: true }
+                Self::Mix
+                    | Self::Settings { editing: true }
                     | Self::Tuning(Tune::Starting | Tune::Editing | Tune::Pausing | Tune::Resuming)
             ) =>
             {
@@ -91,6 +93,17 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_trial_offers_only_exit_and_sets_the_stop_flag_immediately() {
+        let mix = Panel::Mix;
+        assert_eq!(mix.action(), None);
+        assert_eq!(mix.acknowledged(Change::Active(true)), None);
+        assert_eq!(mix.select(mix, 1), Ok(None));
+        // Interruption closes the audio gate before the owner reads its queue.
+        assert_eq!(mix.select(mix, 2), Ok(Some(Event::Interrupted)));
+        assert_eq!(mix.select(mix, 3), Err(()));
+    }
 
     #[test]
     fn tuning_menu_serializes_edits_pause_and_resume_across_multiple_cycles() {

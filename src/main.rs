@@ -106,6 +106,9 @@ fn main() -> ExitCode {
         (Some("desk-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             desk_test()
         }
+        (Some("mix-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            mix_test()
+        }
         (Some("tray-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             tray_test()
         }
@@ -147,7 +150,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | mix-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -180,6 +183,8 @@ use windows_only as apply_test;
 use windows_only as tune_test;
 #[cfg(not(windows))]
 use windows_only as desk_test;
+#[cfg(not(windows))]
+use windows_only as mix_test;
 
 #[cfg(windows)]
 fn settings_test() -> ExitCode {
@@ -243,6 +248,24 @@ fn desk_test() -> ExitCode {
         |s| (s.expected_attempts(), s.passed()),
         "Check the F-key gauges, keypad battery light and original profile after exit.",
     )
+}
+
+#[cfg(windows)]
+fn mix_test() -> ExitCode {
+    println!(
+        "P6 mix | K100 1B7C + Bolt C548 MX B034 | gauges, battery and Windows volume | up to 45s"
+    );
+    let code = tray_lights_result(
+        glance::windows::mix_trial(),
+        |s| (s.expected_attempts(), s.passed()),
+        "Check the Glance volume bar, F-key gauges, keypad battery and original profile.",
+    );
+    if code != ExitCode::SUCCESS {
+        eprintln!(
+            "Check the volume and original keyboard profile. Restore the volume manually if needed."
+        );
+    }
+    code
 }
 
 #[cfg(windows)]
