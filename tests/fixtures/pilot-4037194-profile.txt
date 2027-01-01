@@ -1,0 +1,21 @@
+Glance HID write attempts=29
+Bolt slot requests=6/6 | 02 InvalidAddress=0 03 InvalidValue=0 08 UnknownDevice=5
+  Mouse slot=2 WPID=B034
+MX pairing=Candidate
+MX requests=20 | Ping OK | HID++ 4.5
+  Feature 1004 index=8 version=3
+  Feature 1B04 index=9 version=5
+  Feature 2150 index=16 version=0
+Wheel 2150 mode=Diverted nativeResolution=18 divertedResolution=120 positiveRight=false inverted=false
+Battery feature=1004 | supportedMask=0x0F levelMask=0x08 flags=0x03 | percent=95 status=0 hint=Discharging externalPower=0
+Controls count=8
+  CID=0053 flags=0531 divertable=true reporting=0101 mapped=0053
+  CID=0056 flags=0531 divertable=true reporting=0101 mapped=0056
+  CID=00C3 flags=0531 divertable=true reporting=0111 mapped=00C3
+Bolt stopped: Temporary("Could not verify native B034 profile; no settings changed")
+ExitCode=1
+
+Stopped | MX setup | MX requests=20 | profile check | skipped notices=0 | no settings changed
+Win key down detected at exit=false
+Glance HID write attempts=29
+ExitCode=1

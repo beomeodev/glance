@@ -944,6 +944,40 @@ fn pilot_e97b8dd_stopped_before_reporting_or_device_control() {
     );
 }
 
+fn temporary_script(wheel_index: u8, mode: u8) -> Script {
+    let mut script = wheel_script(2, wheel_index, 0);
+    // Only the feature lookup moves before the first descriptor.
+    let wheel = script.steps.remove(17).unwrap();
+    script.steps.insert(6, wheel);
+    script.expect([wheel_index, 0, 0, 0], &[0, 18, 0, 120, 0]);
+    script.expect([wheel_index, 1, 0, 0], &[mode, 0]);
+    script
+}
+
+#[test]
+fn pilot_4037194_completes_reads_but_leaves_the_existing_diverted_profile_alone() {
+    let pairing = table(2, EMPTY);
+    let slot = pairing.observed_slot().unwrap();
+    let mut io = temporary_script(16, 1);
+    io.steps[3].1 = vec![95, 8, 0, 0];
+    let mouse = inspect(&mut io, &pairing, NONCE, WheelQuery::Temporary)
+        .unwrap()
+        .unwrap();
+    assert!(io.steps.is_empty());
+    assert!(mouse.batch_sample().unwrap().observed_settings());
+    assert!(temporary::Snapshot::from_probe(slot, &mouse).is_none());
+
+    // Both runs produced the same console scan and local stop reason. The
+    // three K100 property reads precede this simulated receiver exchange.
+    let log = include_str!("../../tests/fixtures/pilot-4037194-profile.txt").replace("\r\n", "\n");
+    let attempts = 3 + pairing.requests() + mouse.requests();
+    assert!(log.starts_with(&format!(
+        "Glance HID write attempts={attempts}\n{pairing}\n{mouse}\n"
+    )));
+    let reason = crate::pilot_trial::record::mx_setup_failure(pairing.requests(), Some(&mouse));
+    assert!(log.contains(&format!("\nStopped | {reason}\n")));
+}
+
 struct Interleaved {
     script: Script,
     pending: VecDeque<Packet>,
@@ -951,15 +985,10 @@ struct Interleaved {
 
 impl Interleaved {
     fn new(pending: Vec<Packet>) -> Self {
-        let mut script = wheel_script(2, 19, 0);
-        for (_, payload) in script.steps.iter_mut().skip(14).take(3) {
+        let mut script = temporary_script(19, 0);
+        for (_, payload) in script.steps.iter_mut().skip(15).take(3) {
             payload[2..].fill(0);
         }
-        // Only the feature lookup moves before the first descriptor.
-        let wheel = script.steps.remove(17).unwrap();
-        script.steps.insert(6, wheel);
-        script.expect([19, 0, 0, 0], &[0, 18, 0, 120, 0]);
-        script.expect([19, 1, 0, 0], &[0, 0]);
         Self {
             script,
             pending: pending.into(),
