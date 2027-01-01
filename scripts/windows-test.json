@@ -1,8 +1,8 @@
 {
-  "build": "0917648",
-  "archive": "Glance-P6Tune-win-x64-0917648.zip",
-  "sha256": "47c5686b7c2565c7b2e421478b218026dee3b4aa58b28280914b6ea801c04082",
-  "exe": "1a32c030c66bb873e082a7cc7f3d8eacd6692125939910e8c6e8b71742509914",
+  "build": "df4c29c",
+  "archive": "Glance-P6Desk-win-x64-df4c29c.zip",
+  "sha256": "06b8e4f05b76986c5214317438f400e780ded1ea92c64d9e9991a2ca3c1041ec",
+  "exe": "8138359eb7dbe2ba9641d8ef75b4491e0d3b9e570f03fed25072f79ef54b8477",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "tune-test"
+  "test": "desk-test"
 }
