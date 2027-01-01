@@ -6,22 +6,16 @@
 
 CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 실행기가 가져온다. Windows 기본 PowerShell을 사용하며 관리자 권한, Rust, Git, SSH 접속이 필요하지 않다. 서명하지 않은 개발용 파일이다. Windows 또는 브라우저가 차단하면 보안 설정을 변경하지 말고 차단 메시지를 확인한다.
 
-## 시험할 때
+## 이번 시험
 
-`4037194`에서 [두 장치 자동 복귀와 종료 후 타이핑](P6-PILOT.md#4037194-통합-시험-완료)을 확인했다. 이 결과를 얻은 뒤에는 손을 놓고 기다리는 시험을 반복할 필요가 없다. [엄지 받침의 바탕화면 전환과 문자 입력](P6-PILOT.md#엄지-받침으로-바탕화면-전환-확인)은 별도로 확인한다.
+**`Glance 5ad3659 / desktop-test`**는 [바탕화면 표시와 창 복귀](P6-DESKTOP.md)를 확인한다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-5ad3659)에서 직접 받거나 기존 실행기를 쓸 수 있다. 이전 [엄지 받침 시험](P6-PILOT.md#엄지-받침으로-바탕화면-전환-확인)에서 화면 전환과 MX 복귀 확인이 중단됐다. `4037194 / pilot-test`는 다시 실행하지 않는다.
 
-1. 작업을 저장하고 iCUE를 트레이에서 정상 종료한다. 기본 입력과 기존 프로필을 확인한다.
-2. **Glance-Test.cmd**를 더블클릭한다. 매번 실행할 때만 GitHub의 [지정 빌드와 시험](../scripts/windows-test.json)을 확인한다. 같은 파일이라도 다음번에는 시험 내용이 달라질 수 있다.
-3. 사전 검사를 통과하면 복구 파일이 있는 폴더와 시험 확인창이 열린다. 목적과 대상 기기가 맞을 때만 동의한다. 시험 중에는 터미널을 닫지 않는다.
-4. 결과 창에 표시된 시험 이름과 출력, 종료 코드, 눈으로 본 결과를 전달한다. 아무 키나 누르면 결과 창이 닫힌다. 출력과 클립보드는 자동 전송하지 않는다.
+1. 작업을 저장하고 화면 공유를 멈춘다. 기존 K100 사전 검사를 위해 iCUE를 트레이에서 정상 종료한다. 마우스는 그대로 둔다.
+2. **Glance-Test.cmd**를 더블클릭한다. 실행할 때마다 GitHub의 [지정 빌드와 시험](../scripts/windows-test.json)을 확인한다. `desktop-test`가 맞는지 본다. 사전 검사가 끝나면 실행기가 복구 폴더를 연다. 이번에는 복구 파일을 실행할 필요가 없다.
+3. 바탕화면 전환에 동의하면 **예**를 클릭하고 키보드와 마우스에서 손을 뗀다. **엄지 버튼은 누르지 않는다.** 창들이 잠시 내려갔다 돌아오는지 확인한다. 중단하려면 Esc를 길게 누른다.
+4. 창이 복귀하지 않으면 시험 종료 후 작업 표시줄에서 직접 연다. 콘솔의 `P6 desktop`부터 `ExitCode`까지와 실제 화면 변화, 일반 입력 상태를 전달한다. 두 단계 모두 `Glance HID write attempts=0`이어야 한다. 별도 결과 파일과 자동 전송은 없다. 시험을 반복하지 않는다.
 
-현재 지정한 시험은 [P6 K100과 MX 2분 통합 실행](P6-PILOT.md)이다. **`Glance 4037194 / pilot-test`**와 동의창의 `Glance-Pilot.txt` 안내를 확인한다. MX 초기 조회 중 확인된 배터리·가로 휠 알림이 먼저 도착하면 원래 제한 시간 안에서 응답을 기다린다. 응답이 일치하지 않아 멈추면 결과 파일에 조회 단계와 불일치 유형이 남는다. [수정 빌드](https://github.com/beomeodev/glance/releases/tag/win-test-4037194)
-
-1. iCUE와 Logi Options+를 정상 종료하고 마우스 포인터가 움직이는지 확인한다. K100 조명·MX 버튼 3개의 임시 제어와 로컬 시험 기록에 동의하면 **예**를 누른다.
-2. **최대 2분간 키와 마우스 버튼을 모두 놓고 기다린다.** 필수 조작은 없다. 측면 버튼을 짧게 클릭하면 음량이 바뀌고 엄지 받침은 셸에 바탕화면 전환을 요청한다. Glance는 이 시험에서 키보드 입력을 합성하지 않는다. 가로 휠은 Native로 둔다.
-3. 자동 종료와 양쪽 장치 복귀를 기다린다. 시계 옆 G에서 중단할 수 있다. 종료 후 일반 문자가 입력되는지 확인하고 **Glance-Pilot.txt**의 내용을 전달한다. `Optional actions`가 전부 0이어도 된다. 폴더를 닫았다면 파일 탐색기에서 `%LOCALAPPDATA%\Glance\Tests\4037194`를 연다. `INCOMPLETE`는 최종 결과 미확인이다. 시험을 반복하지 않는다.
-
-직접 압축을 푼 경우 해당 빌드 폴더의 PowerShell에서 `.\glance.exe pilot-test --confirm-1b7c`를 실행한다.
+직접 압축을 푼 경우 해당 빌드 폴더의 PowerShell에서 `.\glance.exe desktop-test --confirm-1b7c`를 실행한다.
 
 ## 중단되면
 
@@ -36,7 +30,7 @@ CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 �
 
 실행기는 시작할 때만 공개 저장소의 master에서 작은 JSON 파일을 읽는다. 다운로드 주소는 이 저장소의 GitHub 릴리스로 한정한다. 새 버전은 임시 폴더에서 ZIP의 SHA-256을 검사한 뒤 압축을 풀고 실행 파일과 복구 CMD의 SHA-256을 확인한다. 기존 버전도 실행 전 두 파일을 다시 확인한다. 해시는 내려받은 파일을 지정된 빌드와 대조하는 값이다. 게시자 신뢰는 이 저장소의 쓰기 권한과 배포 관리에 의존한다.
 
-지정된 로컬 실행 파일에 `preflight`를 먼저 전달하고, 성공하면 시험 명령을 한 번 실행한다. `check-mode`는 `hold-test --confirm-1b7c --check-mode`로 고정한다. 일반 시험 이름은 영문 소문자로 시작하고 숫자와 하이픈만 추가할 수 있으며 `-test`로 끝난다. 일반 시험에는 고정 인자 `--confirm-1b7c`를 붙인다. `settings-test`, `pane-test`, `mx-test`, `bolt-test`, `mx-live-test`, `mx-buttons-test`, `mx-actions-test`, `mx-repeat-test`, `mx-input-test`, `mx-wheel-test`, `mx-scroll-test`, `mx-batch-test`, `mx-cycle-test`, `mx-temp-test`는 이 인자를 실행기 호환용으로만 받고 자체 확인창을 띄운다. `mx-batch-test`는 세 차례, `mx-cycle-test`는 두 차례 조회에 첫 화면에서 동의한다. `mx-temp-test`는 세 버튼의 임시 설정 변경과 복귀를 명시적으로 동의받고 기기의 기본 상태를 확인한 뒤에만 변경한다. `status-test`와 `live-test`는 한 창에서 마우스 조회와 K100 소프트웨어 모드 진입·복귀를 함께 안내하고 동의받는다. `focus-test`는 확인창 동의 후 기본 브라우저에서 해당 시험의 입력칸과 지정한 작업 표시줄 아이콘을 확인해야 K100 모드 진입 검사를 시작한다. `pilot-test`는 양쪽 기기와 실제 입력 동작에 함께 동의받고 실기와 일치하는 임시 전환 상태 및 K100 첫 프레임을 확인한 뒤 선택 입력을 허용한다. `mix-test`는 확인 후 Bolt 버튼 보고 상태와 음량을 검증하고 K100 첫 프레임 응답 뒤에만 실제 음량 변경을 허용한다. `desk-test`는 동의 후 Bolt 조회와 배터리 알림 수신을 준비하고 K100과 트레이를 연결한다. `tray-test`와 `tune-test`는 별도 확인 후 트레이가 준비되면 K100 제어를 시작한다. `keys-test`, `apps-test`, `shortcuts-test`, `terminal-test`는 별도 확인 후 안내창이 활성화돼야 키보드 모드 전환을 진행한다. 기존 개별 Bolt 시험은 기기 확인 후 2/2 창에서 요청에 동의한다. 원격 PowerShell 코드, 별도 프로그램 경로, 임의의 명령 인자를 받지 않는다. 레지스트리, 시작 프로그램, 셸 프로필과 실행 정책을 변경하지 않는다.
+지정된 로컬 실행 파일에 `preflight`를 먼저 전달하고, 성공하면 시험 명령을 한 번 실행한다. `check-mode`는 `hold-test --confirm-1b7c --check-mode`로 고정한다. 일반 시험 이름은 영문 소문자로 시작하고 숫자와 하이픈만 추가할 수 있으며 `-test`로 끝난다. 일반 시험에는 고정 인자 `--confirm-1b7c`를 붙인다. `desktop-test`, `settings-test`, `pane-test`, `mx-test`, `bolt-test`, `mx-live-test`, `mx-buttons-test`, `mx-actions-test`, `mx-repeat-test`, `mx-input-test`, `mx-wheel-test`, `mx-scroll-test`, `mx-batch-test`, `mx-cycle-test`, `mx-temp-test`는 이 인자를 실행기 호환용으로만 받고 자체 확인창을 띄운다. `mx-batch-test`는 세 차례, `mx-cycle-test`는 두 차례 조회에 첫 화면에서 동의한다. `mx-temp-test`는 세 버튼의 임시 설정 변경과 복귀를 명시적으로 동의받고 기기의 기본 상태를 확인한 뒤에만 변경한다. `status-test`와 `live-test`는 한 창에서 마우스 조회와 K100 소프트웨어 모드 진입·복귀를 함께 안내하고 동의받는다. `focus-test`는 확인창 동의 후 기본 브라우저에서 해당 시험의 입력칸과 지정한 작업 표시줄 아이콘을 확인해야 K100 모드 진입 검사를 시작한다. `pilot-test`는 양쪽 기기와 실제 입력 동작에 함께 동의받고 실기와 일치하는 임시 전환 상태 및 K100 첫 프레임을 확인한 뒤 선택 입력을 허용한다. `mix-test`는 확인 후 Bolt 버튼 보고 상태와 음량을 검증하고 K100 첫 프레임 응답 뒤에만 실제 음량 변경을 허용한다. `desk-test`는 동의 후 Bolt 조회와 배터리 알림 수신을 준비하고 K100과 트레이를 연결한다. `tray-test`와 `tune-test`는 별도 확인 후 트레이가 준비되면 K100 제어를 시작한다. `keys-test`, `apps-test`, `shortcuts-test`, `terminal-test`는 별도 확인 후 안내창이 활성화돼야 키보드 모드 전환을 진행한다. 기존 개별 Bolt 시험은 기기 확인 후 2/2 창에서 요청에 동의한다. 원격 PowerShell 코드, 별도 프로그램 경로, 임의의 명령 인자를 받지 않는다. 레지스트리, 시작 프로그램, 셸 프로필과 실행 정책을 변경하지 않는다.
 
 ## 다음 시험 게시
 
