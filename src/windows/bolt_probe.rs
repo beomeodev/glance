@@ -1,5 +1,7 @@
 //! Read C548 metadata first. Only a new, explicit confirmation can open
-//! the vendor collections for the selected one-shot read-only trial.
+//! the vendor collections. Temporary button writes are isolated in temp.
+mod temp;
+mod temp_capture;
 use super::{
     Endpoint, Stage, attributes, confirm, conflict, console, events, io, mouse_guide,
     open_metadata, read_caps, visit_hid,
@@ -25,6 +27,7 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 use std::time::{Duration, Instant};
+pub use temp::run_mx_temp;
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
         DEVPKEY_DeviceInterface_HID_ProductId, DEVPKEY_DeviceInterface_HID_VendorId,
@@ -41,6 +44,7 @@ pub enum BoltError {
     Changed,
     RequestCount,
     BatteryUnavailable,
+    Temporary(&'static str),
     Mix(&'static str),
     Controller(BoltControllers),
     Cancelled,
@@ -376,6 +380,7 @@ impl BoltSnapshot {
         std::thread::Builder::new()
             .spawn(move || {
                 let mut receiver = Receiver {
+                    cleaning: false,
                     stopped,
                     short,
                     long,
@@ -602,6 +607,9 @@ fn observe_buttons(handle: &OwnedHandle, signals: &mut Capture) -> Result<(), Bo
 }
 
 struct Receiver {
+    // Only the temporary trial can enter this phase, after terminating all
+    // observation. Ctrl+C cancels setup but must not cancel restoration.
+    cleaning: bool,
     stopped: Option<Arc<AtomicBool>>,
     short: OwnedHandle,
     long: OwnedHandle,
@@ -669,7 +677,7 @@ impl Receiver {
         exchange: impl FnOnce(Instant) -> Result<T, io::Error>,
     ) -> Result<T, BoltError> {
         check_controller()?;
-        if console::interrupted()
+        if (console::interrupted() && !self.cleaning)
             || self
                 .stopped
                 .as_ref()

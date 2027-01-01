@@ -285,6 +285,56 @@ pub(super) fn confirm_mouse_buttons() -> bool {
     }
 }
 
+pub(super) fn confirm_mx_temp() -> bool {
+    let prompt: Vec<u16> = format!(
+        "Logi Options+를 종료하고 마우스 버튼을 모두 놓으세요.\r\n\
+        시험이 끝날 때까지 Bolt 수신기(C548)는 꽂아 두고\r\n\
+        MX Master 3S(B034)는 전원을 켜 둔 채 채널을 유지하세요.\r\n\r\n\
+        뒤로·앞으로·엄지 받침 세 버튼만 잠시 Glance로 신호를 보냅니다.\r\n\
+        그동안 원래 버튼 동작이 멈출 수 있습니다. 시험 후 복귀를 확인합니다.\r\n\
+        버튼 연결 대상, 영구 설정, 포인터 이동 보고와 휠 설정은 바꾸지 않습니다.\r\n\
+        Glance는 음량을 조절하거나 Windows에 키 입력을 보내지 않습니다.\r\n\r\n\
+        자동 확인이 끝나고 안내창이 뜨면 {}초 안에 뒤로 → 앞으로 → 엄지 받침\r\n\
+        순으로 한 번씩 눌렀다 떼세요. Esc로 중단할 수 있습니다.\r\n\
+        복귀 경고가 뜨면 Glance 종료 후 마우스를 끄고 5초 뒤 다시 켜세요.\r\n\r\n\
+        세 버튼의 신호를 임시로 전환하고 복귀를 시험할까요?",
+        super::mouse_guide::SECONDS,
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: live, terminated text. Only an explicit Yes permits temporary
+    // button changes. No and dialog creation failures both cancel the trial.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · MX Master 3S 버튼 임시 전환과 복귀"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
+pub(super) fn mx_temp_warning() {
+    // SAFETY: static NUL-terminated strings. Restoration requires no action
+    // on the keyboard, its USB connection or the Bolt receiver.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "마우스 버튼이 원래 상태로 돌아왔는지 확인하지 못했습니다.\r\n\
+                일부 버튼이 평소처럼 작동하지 않을 수 있습니다.\r\n\r\n\
+                이 창을 닫고 Glance 시험이 끝날 때까지 기다리세요.\r\n\
+                Bolt 수신기는 꽂아 두고 마우스 바닥 전원 스위치만 끄세요.\r\n\
+                5초 뒤 다시 켜고 포인터와 버튼 동작을 확인하세요.\r\n\r\n\
+                키보드용 Glance-Recover.cmd는 실행하지 마세요."
+            ),
+            w!("Glance · MX Master 3S 버튼 복귀 확인 필요"),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
+}
+
 pub(super) fn confirm_mouse_actions() -> bool {
     let prompt: Vec<u16> = format!(
         "작업을 저장하고 미디어 재생을 멈춘 뒤 Logi Options+를 종료하세요.\r\n\

@@ -1,4 +1,4 @@
-//! One receiver GET. Success and error arrive on different Windows collections.
+//! One receiver exchange. Success and error arrive on different Windows collections.
 use super::*;
 use crate::bolt::{self, Reply};
 use crate::mx_probe::{Packet, Request};
@@ -37,6 +37,26 @@ pub(in crate::windows) fn mouse_get(
         Packet::Short(mut bytes) => transfer(short, Phase::Write, &mut bytes, deadline)?,
         Packet::Long(mut bytes) => transfer(long, Phase::Write, &mut bytes, deadline)?,
     }
+    read_reply(short, long, deadline)
+}
+
+// Separate from the GET-only transport. Only 1B04 functions 2/3 on a
+// validated device, with an exact CID allowlist and no mapping or high flags.
+pub(in crate::windows) fn temporary_button(
+    short: &OwnedHandle,
+    long: &OwnedHandle,
+    request: &crate::mx_probe::temporary::Command,
+    deadline: Instant,
+    cleaning: bool,
+) -> Result<Packet, Error> {
+    let mut packet = request
+        .checked_bytes(cleaning)
+        .ok_or(Error::System(Phase::Write, ERROR_INVALID_DATA))?;
+    flush(short, long)?;
+    if !cleaning && super::super::console::interrupted() {
+        return Err(Error::System(Phase::Write, ERROR_OPERATION_ABORTED));
+    }
+    transfer(long, Phase::Write, &mut packet, deadline)?;
     read_reply(short, long, deadline)
 }
 

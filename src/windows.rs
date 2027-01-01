@@ -44,7 +44,7 @@ mod tsf;
 mod volume;
 mod volume_osd;
 pub use bolt_probe::{
-    BoltError, BoltReport, BoltSnapshot, enumerate_bolt, run_mx_batch, run_mx_cycle,
+    BoltError, BoltReport, BoltSnapshot, enumerate_bolt, run_mx_batch, run_mx_cycle, run_mx_temp,
 };
 pub use confirm::{confirm_bolt, confirm_mx};
 pub use io::report_write_attempts;

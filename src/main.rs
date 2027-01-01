@@ -76,6 +76,9 @@ fn main() -> ExitCode {
         {
             mx_cycle()
         }
+        (Some("mx-temp-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
+            mx_temp()
+        }
         (Some("preflight"), None) => preflight(),
         (Some("properties"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             properties()
@@ -155,7 +158,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | mix-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | settings-test | apply-test | tune-test | desk-test | mix-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -381,6 +384,8 @@ use windows_only as mx_batch;
 #[cfg(not(windows))]
 use windows_only as mx_cycle;
 #[cfg(not(windows))]
+use windows_only as mx_temp;
+#[cfg(not(windows))]
 use windows_only as recover;
 
 #[cfg(not(windows))]
@@ -445,7 +450,7 @@ fn mx_scan(prompt: bool) -> ExitCode {
 #[cfg(windows)]
 fn mx_batch() -> ExitCode {
     println!("P4 MX batch | Bolt C548 | battery + settings | read-only");
-    mx_snapshot_result(glance::windows::run_mx_batch())
+    mx_trial_result(glance::windows::run_mx_batch())
 }
 
 #[cfg(windows)]
@@ -453,11 +458,19 @@ fn mx_cycle() -> ExitCode {
     println!(
         "P6 MX cycle | Bolt C548 MX B034 | settings before and after manual mouse power cycle | read-only"
     );
-    mx_snapshot_result(glance::windows::run_mx_cycle())
+    mx_trial_result(glance::windows::run_mx_cycle())
 }
 
 #[cfg(windows)]
-fn mx_snapshot_result(result: Result<bool, glance::windows::BoltError>) -> ExitCode {
+fn mx_temp() -> ExitCode {
+    println!(
+        "P6 MX temp | Bolt C548 MX B034 | temporarily change reporting on 3 buttons | 12s observation | restore and verify | no wheel changes"
+    );
+    mx_trial_result(glance::windows::run_mx_temp())
+}
+
+#[cfg(windows)]
+fn mx_trial_result(result: Result<bool, glance::windows::BoltError>) -> ExitCode {
     let passed = match result {
         Ok(passed) => passed,
         Err(error) => return bolt_error(error),

@@ -28,6 +28,7 @@ const SHELL_TRANSITION: isize = 2;
 
 enum Trial {
     Buttons,
+    Temporary,
     Actions(u8),
     Repeat(u8),
 }
@@ -80,6 +81,11 @@ impl MouseGuide {
         Self::create(initial.map_or(Trial::Buttons, Trial::Actions))
     }
 
+    /// Open only after verifying temporary reporting for all three buttons.
+    pub(super) fn open_temp() -> Result<Self, u32> {
+        Self::create(Trial::Temporary)
+    }
+
     pub(super) fn open_repeat(initial: u8) -> Result<Self, u32> {
         Self::create(Trial::Repeat(initial))
     }
@@ -87,6 +93,7 @@ impl MouseGuide {
     fn create(trial: Trial) -> Result<Self, u32> {
         let actions = matches!(trial, Trial::Actions(_));
         let repeat = matches!(trial, Trial::Repeat(_));
+        let temporary = matches!(trial, Trial::Temporary);
         // SAFETY: static UTF-16 literals, a process-lifetime callback and
         // thread-local ownership of all windows and the shared control font.
         unsafe {
@@ -120,6 +127,7 @@ impl MouseGuide {
                 view.class.lpszClassName,
                 match trial {
                     Trial::Buttons => w!("Glance  ·  MX Master 3S 버튼 신호 확인"),
+                    Trial::Temporary => w!("Glance  ·  MX Master 3S 버튼 임시 전환과 복귀"),
                     Trial::Actions(_) => w!("Glance  ·  MX Master 3S 음량과 바탕화면"),
                     Trial::Repeat(_) => w!("Glance  ·  MX Master 3S 음량 버튼 길게 누르기"),
                 },
@@ -142,8 +150,8 @@ impl MouseGuide {
             if view.hwnd.is_null() {
                 return Err(GetLastError());
             }
-            if repeat {
-                // Do not start repeat input without lock/disconnect notifications.
+            if repeat || temporary {
+                // Both trials must stop on session lock or disconnect.
                 if WTSRegisterSessionNotification(view.hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
                     return Err(GetLastError());
                 }
@@ -189,6 +197,14 @@ impl MouseGuide {
                         올릴 때는 시작 음량에서 멈춥니다.\r\n\
                         숫자가 멈춰도 1초쯤 지나면 버튼을 놓으세요."
                     )
+                } else if temporary {
+                    w!("세 버튼을 임시로 전환했습니다. 이 창을 앞에 두세요.\r\n\
+                        포인터를 이 창 안에 놓고 아래 순서로 짧게 눌렀다 떼세요.\r\n\r\n\
+                        1.  뒤로  (손목 쪽) 한 번\r\n\
+                        2.  앞으로  (손끝 쪽) 한 번\r\n\
+                        3.  엄지 받침  (납작한 부분) 한 번\r\n\r\n\
+                        음량 조절과 Win+D는 실행하지 않습니다.\r\n\
+                        세 번째 버튼을 놓으면 자동 종료됩니다. 복귀 결과를 기다리세요.")
                 } else if actions {
                     w!("포인터를 창 안에 두고 1초 간격으로 짧게 눌렀다 떼세요.\r\n\
                         화면 하단의 Glance 음량 막대와 숫자를 확인하세요.\r\n\r\n\
@@ -260,7 +276,7 @@ impl MouseGuide {
             SetForegroundWindow(view.hwnd);
             if GetForegroundWindow() != view.hwnd
                 || !match trial {
-                    Trial::Buttons => view.update(0, 0, None),
+                    Trial::Buttons | Trial::Temporary => view.update(0, 0, None),
                     Trial::Actions(initial) => view.update(0, 0, Some(initial)),
                     Trial::Repeat(initial) => view.update_repeat(0, initial, Stage::Back),
                 }

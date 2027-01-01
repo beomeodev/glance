@@ -1,7 +1,7 @@
 //! Serialized requests on an exclusively opened, overlapped HID command handle.
 
 mod receiver;
-pub(super) use receiver::{mouse_get, receiver_get};
+pub(super) use receiver::{mouse_get, receiver_get, temporary_button};
 
 use std::fmt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

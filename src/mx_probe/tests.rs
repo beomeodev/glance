@@ -878,3 +878,27 @@ fn power_feed_rejects_replies_reserved_indices_malformed_values_and_other_slots(
     }
     assert!(feed.observe(&notification(2, 9, 0x19, [0; 4])).is_err());
 }
+
+#[test]
+fn temporary_trial_needs_a_complete_native_snapshot_of_the_same_b034() {
+    use super::temporary::Snapshot;
+    let mut io = wheel_script(2, 16, 0);
+    for (_, payload) in io.steps.iter_mut().skip(14).take(3) {
+        payload[2..].fill(0);
+    }
+    io.steps[3].1 = vec![95, 8, 0, 0];
+    io.expect([16, 0, 0, 0], &[0, 18, 0, 120, 0]);
+    io.expect([16, 1, 0, 0], &[0, 0]);
+    let mut mouse = io.run_for(WheelQuery::Batch);
+    assert_eq!(mouse.batch_sample().unwrap().buttons, [(0x0531, 0, 0); 3]);
+    assert!(Snapshot::from_probe(2, &mouse).is_some());
+    assert!(Snapshot::from_probe(3, &mouse).is_none());
+    mouse.wheel.as_mut().unwrap().mode = WheelMode::Diverted;
+    assert!(Snapshot::from_probe(2, &mouse).is_none());
+    mouse.wheel.as_mut().unwrap().mode = WheelMode::Native;
+    mouse.features[3].as_mut().unwrap().index = 9;
+    assert!(Snapshot::from_probe(2, &mouse).is_none());
+    mouse.features[3].as_mut().unwrap().index = 16;
+    mouse.requests -= 1;
+    assert!(Snapshot::from_probe(2, &mouse).is_none());
+}

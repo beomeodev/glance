@@ -1,6 +1,7 @@
 //! A bounded, read-only HID++ 2.x trial on the one mouse from a fresh Bolt scan.
 //! The transport gets an opaque request and cannot supply a slot or feature index.
 mod battery;
+pub(crate) mod temporary;
 
 use crate::{bolt, status_trial::Power};
 use battery::Battery;
