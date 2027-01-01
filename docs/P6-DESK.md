@@ -1,15 +1,23 @@
 # Glance · K100과 MX Master 3S 상태 표시
 
-Windows 11 x64용 서명되지 않은 시험 빌드다. 하나의 Glance 프로세스에서 트레이와 설정 창, K100 조명, MX Master 3S 배터리 알림 수신과 사용량 측정을 함께 실행한다. K100 RGB OPX USB `1B1C:1B7C`와 Logi Bolt USB `046D:C548`에 등록된 MX Master 3S `B034`를 대상으로 한다. Windows 실기 검증은 아직 남아 있다.
+Windows 11 x64용 서명되지 않은 시험 빌드다. 하나의 Glance 프로세스에서 트레이와 설정 창, K100 조명, MX Master 3S 배터리 알림 수신과 사용량 측정을 함께 실행한다. K100 RGB OPX USB `1B1C:1B7C`와 Logi Bolt USB `046D:C548`에 등록된 MX Master 3S `B034`를 대상으로 한다.
 
-## 약 45초 동안 자동으로 확인하기
+## df4c29c 실기 결과
+
+Bolt 사전 검사에서 `logioptionsplus_agent.exe`와 `logioptionsplus_appbroker.exe`가 두 차례 함께 감지됐다. 사용자는 트레이에 Options+가 보이지 않아도 이 두 프로세스가 남아 있었고, 직접 종료한 뒤 시험을 진행했다고 보고했다. 별도로 Updater가 다시 실행되는 현상도 관찰했다. [충돌 검사](../src/conflict.rs)는 Updater 단독 실행을 장치 점유로 판정하지 않는다.
+
+[Windows 결과](../tests/fixtures/desk-df4c29c.txt)에서 배터리 알림 3건과 충전 상태 변화 3회를 확인했다. 충전 중으로 해석된 알림이 있었고 마지막 잔량은 95%, 상태는 방전 중이었다. 집계만으로 케이블 조작 횟수나 알림 순서를 알 수 없다.
+
+CPU·메모리·GPU 표본은 각각 15개 모두 유효했다. 조명 프레임 35회 응답, 중복 전송 억제 20회, 중간 모드 조회 1회와 하드웨어 모드 복귀 1회를 확인했다. 설정 저장 없이 자동 종료했고 `result=MATCH`, 종료 코드 0이었다. [회귀 시험](../src/desk_trial/tests.rs)은 집계값으로 보고서와 HID 송신 시도 58회(Bolt 조회 10회, K100 기본 요청 12회, 프레임 35회와 중간 조회 1회)를 대조한다.
+
+사용자는 실제 F키 표시, 충전 중 숫자패드 녹색 점멸, 케이블 분리 후 잔량 표시와 종료 후 기존 프로필 복귀를 모두 확인했다.
+
+## df4c29c 재현 절차
 
 1. 앞선 [설정 시험](P6-SETTINGS.md)과 같은 Windows 계정에서 작업을 저장한다. iCUE와 Logi Options+를 정상 종료하고 K100 입력과 원래 프로필이 정상인지 확인한다. 마우스가 잠들었다면 살짝 움직인다.
-2. 기존 **Glance-Test.cmd**를 열고 `desk-test`를 확인한다. **Glance · K100과 MX Master 3S 상태 표시**에 동의한다. 실행 창과 복구 파일 폴더를 열어 둔다. K100과 Bolt 수신기는 분리하지 않는다.
+2. [df4c29c 시험 파일](https://github.com/beomeodev/glance/releases/tag/win-test-df4c29c)을 풀고 해당 폴더에서 아래 PowerShell 명령을 실행한다. **Glance · K100과 MX Master 3S 상태 표시**에 동의한다. 실행 창과 복구 파일 폴더를 열어 둔다. K100과 Bolt 수신기는 분리하지 않는다. [공용 실행기](WINDOWS-TEST.md)는 다른 시험을 가리킬 수 있다.
 3. 약 3초 동안 준비한다. 한글 예시가 켜지면 F키와 숫자패드를 지켜본다. **필수 조작은 없다.** 선택 사항으로 마우스 충전 케이블만 한 번 연결해 몇 초 기다렸다가 빼면 충전 전환 알림도 확인할 수 있다. 완충 상태에서는 충전 중 표시가 없을 수 있다.
 4. 자동 종료 후 기존 프로필과 문자 입력을 확인한다. `Desk`부터 `ExitCode`까지와 실제 F키·숫자패드가 어떻게 보였는지 알려 준다. 충전 케이블을 사용했다면 그때 보인 변화도 함께 알려 준다.
-
-직접 압축을 풀었으면 해당 빌드 폴더의 PowerShell에서 다음 명령을 실행한다.
 
 ~~~powershell
 .\glance.exe desk-test --confirm-1b7c; "ExitCode=$LASTEXITCODE"

@@ -1,0 +1,6 @@
+Desk | MX=95% Discharging | battery notices=3 charge changes=3 | charging notice seen=true
+Samples=15 valid CPU/RAM/GPU=15/15/15 stale=false | saves=0 frame ACKs=35 suppressed=20
+Hardware returns verified=1 mode checks=1 | end=Complete result=MATCH
+Glance HID write attempts=58
+Check the F-key gauges, keypad battery light and original profile after exit.
+ExitCode=0

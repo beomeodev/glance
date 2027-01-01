@@ -468,3 +468,38 @@ fn interruption_during_charge_stops_before_the_next_blink() {
     assert_eq!(io.frames.len(), 7);
     assert_eq!(io.writes.last().unwrap().0, 3_200);
 }
+
+#[test]
+fn desk_df4c29c_matches_windows_summary_and_write_budget() {
+    // Only aggregate results were logged. One initial sample in the single
+    // session leaves 14 live samples. No packet order or timing is assumed.
+    let report = Summary {
+        sessions: 1,
+        frames: 35,
+        checks: 1,
+        suppressed: 20,
+        samples: 15,
+        valid: [15; 3],
+        live: 14,
+        stale: false,
+        last: Some(BATTERY),
+        notices: 3,
+        transitions: 3,
+        charging_notice: true,
+        saves: 0,
+        end: End::Complete,
+    };
+    let mut lines = include_str!("../../tests/fixtures/desk-df4c29c.txt").lines();
+    assert_eq!(
+        report.to_string(),
+        lines.by_ref().take(3).collect::<Vec<_>>().join("\n")
+    );
+    // Bolt GETs, fixed K100 requests, frame writes and the intermediate GET_MODE.
+    assert_eq!(report.expected_attempts(), 10 + 12 + 35 + 1);
+    assert_eq!(
+        lines.next().unwrap(),
+        format!("Glance HID write attempts={}", report.expected_attempts())
+    );
+    assert!(report.passed());
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
