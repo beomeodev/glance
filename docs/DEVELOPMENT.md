@@ -401,3 +401,11 @@ cargo run --release --locked -- enumerate
 - `0d40916`의 [임시 전환 시험](P6-MX-TEMP.md)은 동의 후 세 버튼의 임시 보고만 전환하고 눌림·해제를 관찰한 뒤 역순으로 해제한다. 조회 전용 시험과 전송 타입을 분리했다. 복귀 전에 알림 읽기 종료, 등록 정보, 기능 인덱스와 각 버튼 상태를 확인한다. [검토 자료와 허용 범위](MX-REVIEW.md)를 참고한다.
 - Mac에서 Rust 465개, Node 3종, PowerShell 실행기 37건과 기준선 검사, 모의 실행, 서식 및 호스트·Windows MSVC 대상 Clippy를 통과했다. Windows MSVC 전체 대상 검사와 GNU LLVM x64 릴리스 빌드 및 테스트 파일 링크를 확인했다. 모의 전송에서는 취소, 부분 전환, 응답 오류·유실, 외부 설정 변경, 연결 해제와 복귀 실패를 검증했다. Windows 전용 테스트 실행과 실제 B034의 설정 응답은 미확인이다.
 - 다음 세션에서는 `mx-temp-test`의 전환 수, 버튼별 시작·전환·복귀 값과 눌림·해제, 복귀 수 및 종료 코드를 함께 검토한다. 복귀가 확인된 경우에만 임시 전환 상태에서 음량·Win+D와 Native 휠 동작을 연결한다. 옵션 프로그램 제거, 상주 중 자동 재연결과 절전 복구는 아직 검증하지 않았다.
+
+### 2027-01-01 · 별도 조작 없는 K100과 MX 통합 운용
+
+- `27445b9`에 [ccba5e5 실기 결과](P6-MX-TEMP.md)를 기록했다. 세 버튼 모두 기본 상태에서 임시 보고만 켜졌고 원래 값으로 복귀했다. [음량과 바탕화면](P4-MX-ACTIONS.md), [반복](P4-MX-REPEAT.md), [가로 스크롤](P4-MX-SCROLL.md)은 이전 설정에서 이미 확인했다. 동일한 수동 절차를 반복하지 않는다.
+- `ca11634` [pilot-test](P6-PILOT.md)는 단일 트레이 세션에서 K100 프레임과 모드 확인, MX 배터리 알림, 실제 짧은 클릭을 연결한다. 세 버튼 전환값이 모두 실기와 일치할 때만 진행한다. 첫 프레임 응답 후 동작을 허용하고 모드 확인 중에는 차단한다. 종료할 때 입력 차단, K100 반환, 알림 읽기 종료, MX 설정 재검사와 해제를 거친다. 가로 휠은 기본 모드로 두며 전용 모드의 스크롤 합성을 사용하지 않는다.
+- 자원 표본은 기존 3초 갱신 시점과 세션 양 끝에서 수집한다. [프로세스 CPU 시간](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)을 [논리 프로세서 수](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getactiveprocessorcount)와 실제 시간으로 정규화한다. [전용 작업 집합](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)을 얻지 못할 때는 미상으로 표시한다. 기존 windows-sys의 ProcessStatus 기능만 추가했다.
+- Mac에서 Rust 478개, PowerShell 실행기 38건 및 기준선 검사, Node 3종, 모의 실행, 서식, 호스트와 Windows MSVC 대상 Clippy를 통과했다. Windows MSVC 전체 대상 컴파일 검사와 GNU LLVM x64 릴리스 빌드 및 테스트 바이너리 링크를 확인했다. 가상 시계 120초 무입력에서 첫 프레임 1건과 모드 조회 4건, 100초 중단 시 반환 순서를 확인했다. Windows 전용 테스트와 사용자 장치의 통합 실행은 미확인이다.
+- 다음 세션은 `pilot-test`의 MX·K100 복귀, 자체 CPU와 전용 작업 집합 및 핸들 추이를 검토한다. 선택 입력 0회는 정상이다. 동작이 달라진 근거가 없으면 단독 시험을 요구하지 않는다. 2분 측정만으로 10분 유휴 기준을 판정하지 않는다. 이후 상주 통합과 중단·절전·장치 재연결 안정성을 우선한다.
