@@ -1,0 +1,5 @@
+Glance HID write attempts=0
+Settings | opened=2 saved=1 reloaded=1 cancelled=1 | end=Exit
+Changed save=true reopened=true cancelled edit preserved=true | result=MATCH
+Preview file only. Device control and autostart unchanged.
+ExitCode=0

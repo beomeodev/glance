@@ -27,6 +27,37 @@ impl Drop for Folder {
 }
 
 #[test]
+fn settings_3c9f5de_matches_saved_reopened_and_cancelled_edit() {
+    // The Windows report contains no field names or values. Use a synthetic
+    // edit and its inverse to replay the sequence in an isolated folder.
+    let folder = Folder::new();
+    let mut app = folder.start();
+    let initial = app.open().unwrap();
+    let mut form = Draft::from_config(&initial);
+    form.idle = !form.idle;
+    let saved = form.apply(&initial).unwrap();
+    app.save(saved.clone()).unwrap();
+    let reopened = app.open().unwrap();
+    assert_eq!(reopened, saved);
+    let original = Draft::from_config(&reopened);
+    let mut edited = original.clone();
+    edited.idle = !edited.idle;
+    app.cancel(edited != original).unwrap();
+    let report = app.finish(End::Exit).unwrap();
+    assert!(report.passed());
+    assert_eq!(Config::load(&folder.path()).unwrap(), saved);
+
+    let mut lines = include_str!("../../tests/fixtures/settings-3c9f5de.txt").lines();
+    // The HID counter is a separate observation from the Windows CLI.
+    assert_eq!(lines.next(), Some("Glance HID write attempts=0"));
+    assert_eq!(
+        lines.by_ref().take(2).collect::<Vec<_>>().join("\n"),
+        report.to_string()
+    );
+    assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
 fn save_reopen_discard_and_restart_touch_only_preview() {
     let f = Folder::new();
     let real = f.0.join("config.toml");
