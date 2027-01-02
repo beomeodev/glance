@@ -1,8 +1,8 @@
 {
-  "build": "154bf03",
-  "archive": "Glance-P6Instance-win-x64-154bf03.zip",
-  "sha256": "3b11cb356b6fa275c4a0272eeeb48c7c1b0c710ccfe2cf397f1ca0840a638640",
-  "exe": "1d51ae3a6b9dc6d7c5b7f0707bf170fb4098f326b1eef85713445da355281e7c",
+  "build": "9d3e015",
+  "archive": "Glance-P6SettingsCycle-win-x64-9d3e015.zip",
+  "sha256": "9bf6ece565ec81c0c4b2632e2803fe3633ea2b4f517d8b40257e3121a496f284",
+  "exe": "c6eefebfd232a3253f449fc289b14829806a4720a5c4d4ee4b2336a52076254c",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "instance-test"
+  "test": "settings-cycle-test"
 }
