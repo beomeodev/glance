@@ -2,8 +2,9 @@
 //! commands, registers autostart, or loads the production configuration.
 use super::{
     confirm, console,
+    instance_gate::{self, Entry, Kind},
     settings_window::{self, Outcome},
-    tray::{Event, Tray, single_instance},
+    tray::{Event, Tray},
 };
 use crate::settings_trial::{End, Error, Session, Summary};
 use std::{
@@ -47,14 +48,17 @@ pub(super) fn saved_lights() -> Result<crate::config::Lights, Error> {
     crate::settings_trial::saved_lights(&preview_path(false)?)
 }
 
-pub fn settings_test() -> Result<Summary, Error> {
-    let _instance = single_instance().map_err(Error::Windows)?;
+pub fn settings_test() -> Result<Option<Summary>, Error> {
+    let Entry::Owner(owner) = instance_gate::enter(Kind::Settings).map_err(Error::Windows)? else {
+        return Ok(None);
+    };
     if !confirm::confirm_settings() {
         return Err(Error::Cancelled);
     }
     let _guard = console::Guard::install().map_err(Error::Windows)?;
     let mut session = Session::start(preview_path(true)?)?;
-    let tray = Tray::open_settings().map_err(Error::Windows)?;
+    let tray =
+        Tray::open_settings(owner.listen().map_err(Error::Windows)?).map_err(Error::Windows)?;
     let deadline = Instant::now() + LIMIT;
     let stop = || console::interrupted() || tray.interrupted() || Instant::now() >= deadline;
     let interrupted = || {
@@ -69,12 +73,17 @@ pub fn settings_test() -> Result<Summary, Error> {
             break interrupted();
         }
         let base = session.open()?;
-        let outcome = settings_window::edit(&base, stop, |config| {
-            if stop() {
-                return Err("시험이 종료되어 저장하지 않았습니다.");
-            }
-            session.save(config)
-        })
+        let outcome = settings_window::edit(
+            &base,
+            stop,
+            |config| {
+                if stop() {
+                    return Err("시험이 종료되어 저장하지 않았습니다.");
+                }
+                session.save(config)
+            },
+            || tray.show_requested(),
+        )
         .map_err(Error::Windows)?;
         match outcome {
             Outcome::Saved => {}
@@ -98,7 +107,8 @@ pub fn settings_test() -> Result<Summary, Error> {
             _ => return Err(Error::State),
         }
     };
-    session.finish(end)
+    tray.finish().map_err(Error::Windows)?;
+    session.finish(end).map(Some)
 }
 
 /// This worker owns the form, the validated session and every disk operation.

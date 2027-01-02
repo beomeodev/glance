@@ -7,13 +7,18 @@ use crate::{
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_GEN_FAILURE, GetLastError, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WPARAM,
+            ERROR_GEN_FAILURE, ERROR_TIMEOUT, GetLastError, HWND, LPARAM, LRESULT, RECT, S_OK,
+            WAIT_FAILED, WPARAM,
         },
-        Graphics::Gdi::*,
+        Graphics::{
+            Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+            Gdi::*,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::*,
@@ -47,6 +52,9 @@ enum Mode {
     #[default]
     Preview,
     Tune,
+    Instance {
+        received: bool,
+    },
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -142,6 +150,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 // Keep a fixed client layout at the system DPI. Windows handles bitmap
 // scaling if the user moves the form to a monitor with a different DPI.
 struct Awareness(DPI_AWARENESS_CONTEXT);
+
+impl Awareness {
+    fn system() -> Result<Self, u32> {
+        // SAFETY: context change is confined to this thread and scoped to one form.
+        let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) };
+        if old.is_null() {
+            return Err(unsafe { GetLastError() });
+        }
+        Ok(Self(old))
+    }
+}
 
 impl Drop for Awareness {
     fn drop(&mut self) {
@@ -258,6 +277,7 @@ impl Window {
                 match mode {
                     Mode::Preview => w!("Glance  ·  설정 미리보기"),
                     Mode::Tune => w!("Glance  ·  K100 밝기 조절"),
+                    Mode::Instance { .. } => w!("Glance  ·  중복 실행 확인"),
                 },
                 STYLE,
                 work.left + (width - w) / 2,
@@ -272,19 +292,23 @@ impl Window {
             if window.hwnd.is_null() {
                 return Err(GetLastError());
             }
-            window.controls(draft, dpi)?;
+            let read_only = matches!(mode, Mode::Instance { .. });
+            window.controls(draft, dpi, read_only)?;
             ShowWindow(window.hwnd, SW_SHOW);
-            SetForegroundWindow(window.hwnd);
-            SetFocus(GetDlgItem(window.hwnd, FIRST));
+            if !read_only {
+                SetForegroundWindow(window.hwnd);
+                SetFocus(GetDlgItem(window.hwnd, FIRST));
+            }
             UpdateWindow(window.hwnd);
             Ok(window)
         }
     }
 
-    fn controls(&self, draft: &Draft, dpi: i32) -> Result<(), u32> {
+    fn controls(&self, draft: &Draft, dpi: i32, read_only: bool) -> Result<(), u32> {
         // SAFETY: each child is owned by this form. Input strings remain
         // valid for the synchronous call. The form font outlives all controls.
         unsafe {
+            let field_style = if read_only { WS_DISABLED } else { WS_TABSTOP };
             let child = |kind, text: &str, style, id: i32, bounds: [i32; 4]| {
                 let [x, y, w, h] = bounds.map(|v| scale(dpi, v));
                 let ex = if (FIRST..FIRST + 6).contains(&id) && id != IDLE {
@@ -329,7 +353,7 @@ impl Window {
                     let check = child(
                         w!("BUTTON"),
                         name,
-                        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                        field_style | BS_AUTOCHECKBOX as u32,
                         id,
                         [26, y, 270, 26],
                     )?;
@@ -339,7 +363,7 @@ impl Window {
                     let field = child(
                         w!("EDIT"),
                         value,
-                        WS_TABSTOP | (ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL) as u32,
+                        field_style | (ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL) as u32,
                         id,
                         [196, y, 86, 26],
                     )?;
@@ -359,7 +383,7 @@ impl Window {
                 let combo = child(
                     w!("COMBOBOX"),
                     "",
-                    WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
+                    field_style | WS_VSCROLL | CBS_DROPDOWNLIST as u32,
                     G1 + i as i32,
                     [410, y, 244, 234],
                 )?;
@@ -374,20 +398,30 @@ impl Window {
                     return Err(ERROR_GEN_FAILURE);
                 }
             }
-            child(
-                w!("BUTTON"),
-                "저장",
-                WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-                IDOK,
-                [552, 418, 102, 34],
-            )?;
-            child(
-                w!("BUTTON"),
-                "취소",
-                WS_TABSTOP,
-                IDCANCEL,
-                [444, 418, 96, 34],
-            )?;
+            if read_only {
+                child(
+                    w!("BUTTON"),
+                    "닫기",
+                    WS_TABSTOP,
+                    IDCANCEL,
+                    [552, 418, 102, 34],
+                )?;
+            } else {
+                child(
+                    w!("BUTTON"),
+                    "저장",
+                    WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+                    IDOK,
+                    [552, 418, 102, 34],
+                )?;
+                child(
+                    w!("BUTTON"),
+                    "취소",
+                    WS_TABSTOP,
+                    IDCANCEL,
+                    [444, 418, 96, 34],
+                )?;
+            }
         }
         Ok(())
     }
@@ -433,13 +467,57 @@ impl Window {
         }
     }
 
-    fn wait(&self) -> Result<Action, u32> {
-        // SAFETY: dispatch only our UI thread's messages. The timeout is
-        // solely for the tray shutdown flag and the overall test deadline.
+    fn visible(&self) -> bool {
+        let mut cloaked = 0u32;
+        // SAFETY: query only this form. DWMWA_CLOAKED writes one DWORD.
+        unsafe {
+            IsWindowVisible(self.hwnd) != 0
+                && IsIconic(self.hwnd) == 0
+                && DwmGetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_CLOAKED as u32,
+                    (&raw mut cloaked).cast(),
+                    size_of::<u32>() as u32,
+                ) == S_OK
+                && cloaked == 0
+        }
+    }
+
+    fn present(&self) -> Result<(), u32> {
+        // SAFETY: restore the original form in place. No focus request,
+        // replacement controls or reload of partially edited settings.
+        unsafe {
+            if IsIconic(self.hwnd) != 0 {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            if SetWindowPos(
+                self.hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            ) == 0
+            {
+                return Err(GetLastError());
+            }
+        }
+        Ok(())
+    }
+
+    fn wait(&self, timeout_ms: u32) -> Result<Action, u32> {
+        // SAFETY: dispatch only our UI thread's messages. Wake periodically
+        // to check for a launch request, interruption or deadline.
         unsafe {
             if EVENT.get() == Action::Idle
-                && MsgWaitForMultipleObjectsEx(0, null(), 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-                    == WAIT_FAILED
+                && MsgWaitForMultipleObjectsEx(
+                    0,
+                    null(),
+                    timeout_ms,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                ) == WAIT_FAILED
             {
                 return Err(GetLastError());
             }
@@ -450,6 +528,14 @@ impl Window {
                 }
                 if msg.message == WM_QUIT {
                     return Ok(Action::Stop);
+                }
+                if msg.message == WM_KEYDOWN
+                    && msg.hwnd == self.hwnd
+                    && msg.wParam == VK_ESCAPE as usize
+                    && matches!(VIEW.get().mode, Mode::Instance { .. })
+                {
+                    signal(Action::Cancel);
+                    break;
                 }
                 if msg.message == WM_KEYDOWN && IsChild(self.hwnd, msg.hwnd) != 0 {
                     let id = GetDlgCtrlID(msg.hwnd);
@@ -478,12 +564,95 @@ impl Window {
     }
 }
 
+/// Use one read-only form for the entire test. No editor session or save
+/// callback exists here, even if Windows sends a submit notification.
+pub(super) fn instance(
+    stop: impl Fn() -> bool,
+    shown: impl FnOnce() -> Result<(), u32>,
+    mut request: impl FnMut() -> Result<bool, u32>,
+) -> Result<bool, u32> {
+    if stop() {
+        return Ok(false);
+    }
+    let _awareness = Awareness::system()?;
+    let config = Config::default();
+    let form = Window::create(
+        Mode::Instance { received: false },
+        &config,
+        &Draft::from_config(&config),
+    )?;
+    let closed = |timeout| -> Result<bool, u32> {
+        if stop() {
+            return Ok(true);
+        }
+        Ok(matches!(form.wait(timeout)?, Action::Stop | Action::Cancel) || stop())
+    };
+    // Window creation and restoration can precede a compositor update.
+    // While the same form settles, keep dispatching close and stop requests.
+    let visible = || -> Result<bool, u32> {
+        let until = Instant::now() + Duration::from_millis(750);
+        if closed(0)? {
+            return Ok(false);
+        }
+        while !form.visible() {
+            if Instant::now() >= until {
+                return Err(ERROR_TIMEOUT);
+            }
+            if closed(40)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if !visible()? {
+        return Ok(false);
+    }
+    shown()?;
+    loop {
+        if closed(50)? {
+            return Ok(false);
+        }
+        if request()? {
+            break;
+        }
+    }
+    if closed(0)? {
+        return Ok(false);
+    }
+    form.present()?;
+    if !visible()? {
+        return Ok(false);
+    }
+    VIEW.set(View {
+        mode: Mode::Instance { received: true },
+        ..VIEW.get()
+    });
+    // SAFETY: repaint the status on the same live UI-thread window.
+    if unsafe { InvalidateRect(form.hwnd, null(), 0) == 0 || UpdateWindow(form.hwnd) == 0 } {
+        return Err(ERROR_GEN_FAILURE);
+    }
+    if closed(0)? {
+        return Ok(false);
+    }
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until && !closed(50)? {}
+    let handle = form.hwnd;
+    drop(form);
+    // SAFETY: only query whether our former handle still names a live
+    // window. Never act on a stale handle.
+    if unsafe { IsWindow(handle) } != 0 {
+        return Err(ERROR_GEN_FAILURE);
+    }
+    Ok(true)
+}
+
 pub(super) fn edit(
     config: &Config,
     stop: impl Fn() -> bool,
     save: impl FnMut(Config) -> Result<(), &'static str>,
+    request: impl FnMut() -> Result<bool, u32>,
 ) -> Result<Outcome, u32> {
-    show(Mode::Preview, config, stop, save)
+    show(Mode::Preview, config, stop, save, request)
 }
 
 pub(super) fn tune(
@@ -491,7 +660,7 @@ pub(super) fn tune(
     stop: impl Fn() -> bool,
     save: impl FnMut(Config) -> Result<(), &'static str>,
 ) -> Result<Outcome, u32> {
-    show(Mode::Tune, config, stop, save)
+    show(Mode::Tune, config, stop, save, || Ok(false))
 }
 
 fn show(
@@ -499,22 +668,21 @@ fn show(
     config: &Config,
     stop: impl Fn() -> bool,
     mut save: impl FnMut(Config) -> Result<(), &'static str>,
+    mut request: impl FnMut() -> Result<bool, u32>,
 ) -> Result<Outcome, u32> {
     if stop() {
         return Ok(Outcome::Interrupted);
     }
-    // SAFETY: context change is confined to this thread and scoped to one form.
-    let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) };
-    if old.is_null() {
-        return Err(unsafe { GetLastError() });
-    }
-    let _awareness = Awareness(old);
+    let _awareness = Awareness::system()?;
     let original = Draft::from_config(config);
     let window = Window::create(mode, config, &original)?;
     while !stop() {
-        let action = window.wait()?;
+        let action = window.wait(500)?;
         if action == Action::Stop || stop() {
             return Ok(Outcome::Interrupted);
+        }
+        if matches!(action, Action::Idle | Action::Refresh) && request()? {
+            window.present()?;
         }
         if action == Action::Idle {
             continue;
@@ -570,6 +738,15 @@ fn draw(dc: HDC, view: View) -> bool {
             "K100   ·   저장하면 키보드 밝기가 바로 바뀝니다",
             "전체 밝기 변경 후 저장   →   키보드 조명 확인   →   트레이의 파란 G에서 종료",
             "시험 파일에만 저장합니다. G키 동작은 실행하지 않습니다.",
+        ),
+        Mode::Instance { received } => (
+            "중복 실행 확인   ·   읽기 전용",
+            if received {
+                "두 번째 실행 요청을 기존 설정 창에서 받았습니다. 잠시 후 자동으로 닫힙니다."
+            } else {
+                "두 번째 실행 요청을 기다리고 있습니다. 아무것도 누르지 않아도 됩니다."
+            },
+            "기본값만 표시합니다. 설정을 저장하지 않습니다.",
         ),
     };
     let dpi = view.dpi;
@@ -668,6 +845,24 @@ fn draw(dc: HDC, view: View) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_before_open_never_launches_or_polls() {
+        let unexpected = || panic!("interrupted editor polled for requests");
+        assert_eq!(
+            instance(|| true, || panic!("launched a second process"), unexpected),
+            Ok(false)
+        );
+        assert!(matches!(
+            edit(
+                &Config::default(),
+                || true,
+                |_| panic!("saved settings"),
+                unexpected
+            ),
+            Ok(Outcome::Interrupted)
+        ));
+    }
 
     #[test]
     fn pending_save_yields_to_close_and_interruption() {

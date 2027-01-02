@@ -3,6 +3,7 @@ use crate::tray_trial::Event;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
+    mpsc::{SyncSender, TrySendError},
 };
 
 pub(super) enum Change {
@@ -41,6 +42,18 @@ pub(super) enum Panel {
 }
 
 impl Panel {
+    // The settings queue has capacity one. A launch while editing means
+    // present the same form. A queued request already covers this launch.
+    pub(super) fn request_settings(self, tx: &SyncSender<Event>) -> Result<Self, ()> {
+        if !matches!(self, Self::Settings { .. }) {
+            return Ok(self);
+        }
+        match tx.try_send(Event::Settings) {
+            Ok(()) | Err(TrySendError::Full(_)) => Ok(Self::Settings { editing: true }),
+            Err(TrySendError::Disconnected(_)) => Err(()),
+        }
+    }
+
     pub(super) fn action(self) -> Option<Event> {
         match self {
             Self::Hardware(Some(true)) | Self::Pilot(Pilot::Active) => Some(Event::Pause),
@@ -173,6 +186,37 @@ impl PilotSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_launch_opens_or_reuses_without_queueing_another_form() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let idle = Panel::Settings { editing: false };
+        let editing = Panel::Settings { editing: true };
+        let opened = idle.request_settings(&tx).unwrap();
+        assert_eq!(opened, editing);
+        assert_eq!(opened.request_settings(&tx), Ok(editing));
+        assert_eq!(rx.try_recv(), Ok(Event::Settings));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(editing.request_settings(&tx), Ok(editing));
+        assert_eq!(rx.try_recv(), Ok(Event::Settings));
+        drop(rx);
+        assert!(editing.request_settings(&tx).is_err());
+    }
+
+    #[test]
+    fn launch_request_never_reopens_a_closing_or_device_trial() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        for panel in [
+            Panel::Closing,
+            Panel::Hardware(Some(true)),
+            Panel::Pilot(Pilot::Active),
+            Panel::Mix,
+            Panel::Tuning(Tune::Active),
+        ] {
+            assert_eq!(panel.request_settings(&tx), Ok(panel));
+        }
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn pilot_allows_pause_and_resume_only_after_device_acknowledgement() {

@@ -1,11 +1,12 @@
 //! One native notification icon. Its owner thread also owns the modal menu,
 //! so a menu left open or an unresponsive Explorer cannot delay HID cleanup.
+use super::instance_gate::Requests;
 use super::tray_panel::{Change, Panel, Pilot, PilotSessions, Tune};
 pub(super) use crate::tray_trial::Event;
 use std::{
     cell::{Cell, OnceCell},
     ffi::c_void,
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     sync::{
         Arc,
@@ -17,8 +18,8 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_ALREADY_EXISTS, ERROR_GEN_FAILURE, ERROR_TIMEOUT, GetLastError, HWND, LPARAM,
-            LRESULT, POINT, SetLastError, WPARAM,
+            ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_GEN_FAILURE, ERROR_TIMEOUT, GetLastError,
+            HWND, LPARAM, LRESULT, POINT, SetLastError, WAIT_OBJECT_0, WPARAM,
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -26,7 +27,7 @@ use windows_sys::{
                 NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
                 WTSUnRegisterSessionNotification,
             },
-            Threading::{CreateMutexW, GetCurrentProcessId},
+            Threading::{CreateMutexW, GetCurrentProcessId, INFINITE},
         },
         UI::{
             Shell::{
@@ -90,7 +91,7 @@ pub(super) struct Tray {
     editor: SyncSender<Event>,
     stopped: Arc<AtomicBool>,
     pilot: PilotSessions,
-    closed: Receiver<()>,
+    closed: Option<Receiver<()>>,
 }
 
 impl Tray {
@@ -98,8 +99,8 @@ impl Tray {
         Self::start(Panel::Hardware(None))
     }
 
-    pub(super) fn open_settings() -> Result<Self, u32> {
-        Self::start(Panel::Settings { editing: true })
+    pub(super) fn open_settings(requests: Requests) -> Result<Self, u32> {
+        Self::start_with_requests(Panel::Settings { editing: true }, Some(requests))
     }
 
     pub(super) fn open_tuning() -> Result<Self, u32> {
@@ -133,6 +134,10 @@ impl Tray {
     }
 
     fn start(initial: Panel) -> Result<Self, u32> {
+        Self::start_with_requests(initial, None)
+    }
+
+    fn start_with_requests(initial: Panel, requests: Option<Requests>) -> Result<Self, u32> {
         let (ready, opened) = sync_channel(0);
         // Leave room for sparse battery notices alongside an editor/menu
         // result. A full queue interrupts the trial instead of blocking I/O.
@@ -157,13 +162,17 @@ impl Tray {
                     Ok(window) => {
                         WINDOW.store(window.hwnd, Ordering::Release);
                         if ready.send(Ok(())).is_ok() {
-                            // SAFETY: the queue and hidden window belong to this thread.
-                            unsafe {
-                                let mut msg = MSG::default();
-                                while !stop.load(Ordering::Acquire)
-                                    && GetMessageW(&mut msg, null_mut(), 0, 0) > 0
-                                {
-                                    DispatchMessageW(&msg);
+                            if let Some(listener) = &requests {
+                                receive_settings(listener, &stop);
+                            } else {
+                                // SAFETY: the queue and hidden window belong to this thread.
+                                unsafe {
+                                    let mut msg = MSG::default();
+                                    while !stop.load(Ordering::Acquire)
+                                        && GetMessageW(&mut msg, null_mut(), 0, 0) > 0
+                                    {
+                                        DispatchMessageW(&msg);
+                                    }
                                 }
                             }
                         }
@@ -179,6 +188,7 @@ impl Tray {
                         let _ = ready.send(Err(error));
                     }
                 }
+                drop(requests);
                 let _ = done.try_send(());
             })
             .map_err(|_| ERROR_GEN_FAILURE)?;
@@ -193,7 +203,7 @@ impl Tray {
             editor,
             stopped,
             pilot,
-            closed,
+            closed: Some(closed),
         })
     }
 
@@ -224,15 +234,80 @@ impl Tray {
             Err(RecvTimeoutError::Disconnected) => Err(ERROR_GEN_FAILURE),
         }
     }
+
+    // The settings editor owns the queue while its form is visible.
+    pub(super) fn show_requested(&self) -> Result<bool, u32> {
+        match self.wait(Duration::ZERO)? {
+            Event::Settings => Ok(true),
+            Event::Timeout => Ok(false),
+            Event::Interrupted | Event::Exit => Err(ERROR_CANCELLED),
+            _ => Err(ERROR_GEN_FAILURE),
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), u32> {
+        self.shutdown(Duration::from_secs(2))
+    }
+
+    fn shutdown(&mut self, timeout: Duration) -> Result<(), u32> {
+        let Some(closed) = self.closed.take() else {
+            return Ok(());
+        };
+        let _ = self.pilot.transition(Event::Interrupted);
+        self.stopped.store(true, Ordering::Release);
+        interrupt();
+        closed.recv_timeout(timeout).map_err(|e| match e {
+            RecvTimeoutError::Timeout => ERROR_TIMEOUT,
+            RecvTimeoutError::Disconnected => ERROR_GEN_FAILURE,
+        })
+    }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        let _ = self.pilot.transition(Event::Interrupted);
-        self.stopped.store(true, Ordering::Release);
-        interrupt();
         // Bound shutdown even if Explorer has stopped answering.
-        let _ = self.closed.recv_timeout(Duration::from_millis(300));
+        let _ = self.shutdown(Duration::from_millis(300));
+    }
+}
+
+// Only the consenting settings owner listens. Wait for the one-bit event
+// alongside Explorer messages, with no idle polling or caller-supplied data.
+fn receive_settings(listener: &Requests, stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        // SAFETY: listener owns the auto-reset event throughout the wait.
+        // Peek and dispatch only our own messages, prioritizing shutdown.
+        unsafe {
+            let wake = MsgWaitForMultipleObjectsEx(
+                1,
+                &listener.as_raw_handle(),
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            if wake != WAIT_OBJECT_0 && wake != WAIT_OBJECT_0 + 1 {
+                return;
+            }
+            let mut msg = MSG::default();
+            for _ in 0..64 {
+                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    break;
+                }
+                if msg.message == WM_QUIT {
+                    return;
+                }
+                DispatchMessageW(&msg);
+            }
+            if wake == WAIT_OBJECT_0 && !stop.load(Ordering::Acquire) {
+                UI.with(|ui| {
+                    if let Some(ui) = ui.get() {
+                        match ui.panel.get().request_settings(&ui.tx) {
+                            Ok(panel) => ui.panel.set(panel),
+                            Err(()) => ui.interrupt(),
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -606,7 +681,7 @@ mod tests {
             editor: send.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             pilot: PilotSessions::new(Panel::Hardware(None)),
-            closed,
+            closed: Some(closed),
         };
         done.try_send(()).unwrap();
         assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Timeout));
@@ -628,7 +703,7 @@ mod tests {
             editor: tx.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             pilot: PilotSessions::new(Panel::Tuning(Tune::Editing)),
-            closed,
+            closed: Some(closed),
         };
         done.try_send(()).unwrap();
         let (editor, stop) = tray.editor_channel();
@@ -661,7 +736,7 @@ mod tests {
                 editor: tx.clone(),
                 stopped: Arc::new(AtomicBool::new(false)),
                 pilot: PilotSessions::new(initial),
-                closed,
+                closed: Some(closed),
             };
             let ui = Ui {
                 tx,

@@ -744,6 +744,26 @@ pub(super) fn confirm_tray() -> bool {
     }
 }
 
+pub(super) fn confirm_instance() -> bool {
+    // SAFETY: fixed strings, default No before the listener or helpers start.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "Glance를 다시 실행했을 때 설정 창이 하나만 열리는지 확인합니다.\r\n\r\n\
+                같은 Glance 실행 파일을 두 번 더 실행해 설정 창 열기만 요청합니다.\r\n\
+                첫 요청으로 읽기 전용 설정 창이 열리고, 두 번째 요청으로 같은 창을 표시합니다.\r\n\
+                설정 창은 확인 후 약 3초 뒤에 자동으로 닫힙니다.\r\n\r\n\
+                설정 파일, 키보드, 마우스와 자동 시작은 변경하지 않습니다.\r\n\
+                터미널을 열어 두세요. 추가 조작은 필요 없습니다.\r\n\r\n\
+                지금 시작할까요?"
+            ),
+            w!("Glance · 중복 실행 확인"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
 pub(super) fn confirm_settings() -> bool {
     // SAFETY: fixed strings, default No before accessing the preview file.
     unsafe {

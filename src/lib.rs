@@ -23,6 +23,8 @@ pub mod focus_trial;
 pub mod ime_trial;
 pub mod input;
 #[cfg(any(windows, test))]
+mod instance_trial;
+#[cfg(any(windows, test))]
 pub mod key_trial;
 pub mod light_trial;
 pub mod lights;
