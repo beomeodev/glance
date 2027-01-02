@@ -8,18 +8,16 @@ CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 �
 
 ## 현재 지정 빌드
 
-**`Glance 9d3e015 / settings-cycle-test`**는 [설정 창 20회 자동 시험](P6-SETTINGS-CYCLE.md)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-9d3e015)에서 직접 받거나 기존 실행기를 사용한다. **[Windows 실기에서 20회 모두 통과했다.](P6-SETTINGS-CYCLE.md#9d3e015-실기-결과)** 재실행이나 복구는 필요 없다. 아래는 당시 절차다.
+**`Glance bb3f114 / pilot-test`**는 [두 장치 사용 중 밝기 조절 시험](P6-PILOT.md#두-장치-사용-중-밝기-조절)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-bb3f114)와 기존 실행기에서 받을 수 있다. Windows 실기 확인 전이다.
 
-1. 다른 Glance 시험을 끝낸 뒤 K100을 연결하고 iCUE를 정상 종료한다. 공용 실행기의 사전 검사에 필요하다. G HUB와 Options+는 그대로 둔다.
-2. **Glance-Test.cmd**를 한 번 실행한다. **Glance · 설정 창 20회 반복 시험** 안내를 읽고 동의하면 **예**를 누른다.
-3. 터미널을 열어 두고 기다린다. Glance가 설정 창을 열고 밝기 칸의 값을 바꾼 뒤 별도 프로세스에서 같은 창을 요청한다. 편집값이 유지되는지 확인하고 취소하는 동작을 자동으로 20회 반복한다. 시험 시간 제한은 90초다.
-4. 처음 터미널에 나온 결과를 전달한다. 정상이라면 `verified=20/20`, `released=true result=MATCH`, HID 송신 시도 0회, 종료 코드 0이 나온다. Glance-Pilot.txt는 갱신하지 않는다.
+1. 작업을 저장하고 일반 입력이 정상인지 확인한다. iCUE, G HUB와 Logi Options+를 정상 종료한다. K100과 Bolt 수신기는 연결한 채로 MX 채널을 유지한다. 이전에 저장한 시험 설정 `settings-preview.toml`이 필요하다.
+2. **Glance-Test.cmd**를 한 번 실행한다. **Glance · K100과 MX 사용 중 밝기 조절** 안내를 읽고 동의하면 **예**를 누른다. 터미널을 열어 둔다.
+3. Glance 조명이 켜지면 **시계 옆 G 우클릭 → 밝기 조절 → 현재와 다른 30% 또는 80% → 적용**을 선택한다. 밝기 변화를 확인하고 5초 뒤 **G → 종료**를 누른다. 일시 중지나 마우스 버튼 조작은 필요 없다.
+4. 종료 후 원래 조명, 일반 타이핑과 마우스 동작을 확인한다. 터미널 결과 또는 열린 폴더의 **Glance-Pilot.txt**와 관찰한 결과를 전달한다. 한 번 변경한 경우 `changedACKs=1`, `restored=3/3`, `Hardware returns verified=1`, `ExitCode=0`을 확인한다.
 
-직접 압축을 풀었다면 해당 빌드 폴더의 PowerShell에서 `.\glance.exe settings-cycle-test --confirm-1b7c`를 실행한다. 이 경로는 K100 사전 검사 없이 실행할 수 있다.
+최대 120초간 K100 조명과 MX 세 버튼을 임시 전환한다. 뒤로·앞으로는 실제 음량을 조절하고 엄지 받침은 바탕 화면을 전환한다. 음량과 창 상태는 남을 수 있다. 키 입력 합성, 가로 휠 변경, 설정 저장과 자동 시작 등록은 없다. 시험 결과는 Glance-Pilot.txt에 덮어쓴다.
 
-## 중단되면
-
-창의 **중단** 또는 ×를 누르거나 트레이 G 메뉴에서 종료할 수 있다. 키보드·마우스 제어와 입력 합성, 설정 저장, 자동 시작 등록은 없다. `CHECK` 또는 오류가 나오면 터미널 결과만 전달한다. 재실행이나 복구 명령은 필요 없다.
+직접 압축을 풀었다면 해당 폴더의 PowerShell에서 `.\glance.exe pilot-test --confirm-1b7c`로 실행한다. 오류 발생 시 반복하지 않고 아래 안내를 확인한다.
 
 ## 장치 제어 시험의 중단과 복구
 
