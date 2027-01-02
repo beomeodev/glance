@@ -12,7 +12,10 @@ use crate::{
         record::{self, Record},
     },
     windows::{
-        BoltError, bolt_probe::PilotListener, desktop::win_down_detected, mix::PilotAudio,
+        BoltError,
+        bolt_probe::{PilotListener, PilotReservation},
+        desktop::win_down_detected,
+        mix::PilotAudio,
         report_write_attempts,
     },
 };
@@ -179,7 +182,18 @@ fn stop_reason(error: &ProbeError) -> String {
                 report.mouse.as_ref(),
             );
         }
+        ProbeError::Bolt(BoltError::Controller(blockers)) => {
+            return format!("Bolt controller check | {blockers}");
+        }
         ProbeError::Bolt(error) => {
+            if let Some(open) = error.open_failure() {
+                let mut text = open.diagnostic();
+                if open.busy() {
+                    text.push_str(" | ");
+                    text.push_str(&crate::windows::conflict::bolt_busy_context());
+                }
+                return text;
+            }
             return action_detail(error).unwrap_or_else(|| "MX session".into());
         }
         ProbeError::Cancelled => "Cancelled",
@@ -194,6 +208,14 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     super::super::preflight()?;
     let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
+    let mut reserved = Some(PilotReservation::reserve().map_err(ProbeError::Bolt)?);
+    if console::interrupted() {
+        return Err(ProbeError::Cancelled);
+    }
+    if win_down_detected() {
+        return Err(ProbeError::WinKeyDownAtStart);
+    }
+    println!("Bolt access | exclusive short + long | no HID reports sent");
     let mut live = Some(LiveMeter::pilot().ok_or(ProbeError::Sampling)?);
     let tray = Tray::open_pilot().map_err(ProbeError::Guide)?;
     let end = Instant::now() + Duration::from_secs(SECONDS);
@@ -209,15 +231,22 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
         let (meter, first) = live.take().ok_or(ProbeError::Sampling)?;
         let (events, stopped) = menu.tray.editor_channel();
         let (audio, clicks) = PilotAudio::start(end, stopped.clone()).map_err(ProbeError::Bolt)?;
-        // Validate K100 first. Don't change its mode until the receiver
-        // confirms diversion and the passive reader is ready.
+        // Keep both Bolt handles while checking K100 properties. Do not change
+        // mode until diversion is verified and the passive reader is ready.
+        bolt_probe::check_controller().map_err(ProbeError::Bolt)?;
         let command = acquire(&menu, &mut None)?;
         if menu.cancelled() {
             return Err(ProbeError::Cancelled);
         }
-        let (power, listener) =
-            PilotListener::start(end, stopped, events, clicks, &result.lifecycle)
-                .map_err(ProbeError::Bolt)?;
+        let (power, listener) = PilotListener::start(
+            reserved.take().ok_or(ProbeError::Cancelled)?,
+            end,
+            stopped,
+            events,
+            clicks,
+            &result.lifecycle,
+        )
+        .map_err(ProbeError::Bolt)?;
         result.setup_notices.set(listener.setup_notices);
         let gauges = meter.latest().unwrap_or(first);
         Ok((

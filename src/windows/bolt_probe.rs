@@ -27,8 +27,8 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 use std::time::{Duration, Instant};
-pub(super) use temp::PilotListener;
 pub use temp::run_mx_temp;
+pub(super) use temp::{PilotListener, PilotReservation};
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
         DEVPKEY_DeviceInterface_HID_ProductId, DEVPKEY_DeviceInterface_HID_VendorId,
@@ -65,6 +65,17 @@ pub enum BoltError {
     ScrollSession,
     ScrollTarget(super::scroll_target::Error),
     Partial(Box<BoltReport>, Box<BoltError>),
+}
+
+impl BoltError {
+    pub(super) fn open_failure(&self) -> Option<crate::pilot_trial::access::OpenFailure> {
+        let (role, code) = match *self {
+            Self::OpenShort(code) => (Role::Short, code),
+            Self::OpenLong(code) => (Role::Long, code),
+            _ => return None,
+        };
+        Some(crate::pilot_trial::access::OpenFailure { role, code })
+    }
 }
 
 #[derive(Debug)]
@@ -334,6 +345,14 @@ fn run_snapshots(kind: Kind) -> Result<bool, BoltError> {
     Ok(batch.passed())
 }
 
+// Both vendor handles live together. A partial open or failed validation
+// drops every acquired handle before control returns to the caller.
+struct ExclusivePair {
+    short: OwnedHandle,
+    long: OwnedHandle,
+    live: bool,
+}
+
 impl BoltSnapshot {
     pub fn report(&self) -> &Report {
         &self.report
@@ -359,6 +378,11 @@ impl BoltSnapshot {
         expected_slot: Option<u8>,
         session: Option<(Instant, Arc<AtomicBool>)>,
     ) -> Result<(BoltReport, Receiver), BoltError> {
+        let opened = self.open_pair(live)?;
+        self.read_pair(opened, wheel, expected_slot, session)
+    }
+
+    fn open_pair(&self, live: bool) -> Result<ExclusivePair, BoltError> {
         check_controller()?;
         let after = enumerate_bolt()?;
         if after.pair()? != self.pair()? {
@@ -367,10 +391,29 @@ impl BoltSnapshot {
         let (a, b) = after.pair()?;
         let short = exclusive(a, Role::Short, live)?;
         let long = exclusive(b, Role::Long, live)?;
-        let held = snapshot(&[(a, &short), (b, &long)])?;
+        Ok(ExclusivePair { short, long, live })
+    }
+
+    fn verify_pair(&self, opened: &ExclusivePair) -> Result<(), BoltError> {
+        let (a, b) = self.pair()?;
+        let held = snapshot(&[(a, &opened.short), (b, &opened.long)])?;
         if held.pair()? != (a, b) {
             return Err(BoltError::Changed);
         }
+        Ok(())
+    }
+
+    fn read_pair(
+        &self,
+        opened: ExclusivePair,
+        wheel: mx_probe::WheelQuery,
+        expected_slot: Option<u8>,
+        session: Option<(Instant, Arc<AtomicBool>)>,
+    ) -> Result<(BoltReport, Receiver), BoltError> {
+        // The pilot may already have queried the keyboard. Revalidate the
+        // original endpoints using the retained handles before any Bolt GET.
+        self.verify_pair(&opened)?;
+        let ExclusivePair { short, long, live } = opened;
         // The worker owns the handles, including while draining canceled I/O.
         // No retry, fallback or subsequent send after a timeout.
         let mut deadline = Instant::now() + Duration::from_secs(if live { 10 } else { 4 });

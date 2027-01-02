@@ -1,6 +1,6 @@
 //! One read-only process snapshot per check. No process handles or raw results.
 use crate::{
-    conflict::{BoltControllers, classify},
+    conflict::{BoltBusyContext, BoltControllers, classify},
     properties::Clearance,
 };
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -13,14 +13,14 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn scan() -> Clearance {
-    scan_with(classify)
+    scan_with(|image, _| classify(image))
 }
 
 pub(super) fn scan_bolt() -> BoltControllers {
     let mut controllers = BoltControllers::default();
     // Keep scanning for simultaneous blockers. Distinguish normal enumeration
     // completion from an incomplete snapshot even after finding a name.
-    let result = scan_with(|image| {
+    let result = scan_with(|image, _| {
         controllers.observe(image);
         Clearance::Clear
     });
@@ -30,7 +30,18 @@ pub(super) fn scan_bolt() -> BoltControllers {
     controllers
 }
 
-fn scan_with(mut check: impl FnMut(&[u16]) -> Clearance) -> Clearance {
+/// An on-demand snapshot after a sharing violation. Do not retain any IDs.
+pub(super) fn bolt_busy_context() -> String {
+    let mut context = BoltBusyContext::default();
+    let current = std::process::id();
+    let result = scan_with(|image, pid| {
+        context.observe(image, pid == current);
+        Clearance::Clear
+    });
+    context.summary(result == Clearance::Clear)
+}
+
+fn scan_with(mut check: impl FnMut(&[u16], u32) -> Clearance) -> Clearance {
     // SAFETY: TH32CS_SNAPPROCESS ignores the process ID. Transfer ownership of
     // the successful snapshot to a single CloseHandle guard on all paths.
     let snapshot = unsafe {
@@ -49,7 +60,7 @@ fn scan_with(mut check: impl FnMut(&[u16]) -> Clearance) -> Clearance {
         return Clearance::Unknown;
     }
     loop {
-        let status = check(&entry.szExeFile);
+        let status = check(&entry.szExeFile, entry.th32ProcessID);
         if status != Clearance::Clear {
             return status;
         }

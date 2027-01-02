@@ -1,5 +1,6 @@
 //! A bounded tray run has no required clicks. Report the actions that really
 //! occurred, independently of the device lifecycle and the resource samples.
+pub(crate) mod access;
 pub(crate) mod record;
 
 use crate::{

@@ -70,10 +70,30 @@ pub(crate) fn mx_setup_failure(
     pairing_requests: usize,
     mouse: Option<&crate::mx_probe::Summary>,
 ) -> String {
-    let diagnostic = match mouse {
+    let mut diagnostic = match mouse {
         Some(scan) => scan.scan_diagnostic(),
         None => format!("Bolt pairing requests={pairing_requests}"),
     };
+    // Only record a complete, validated set of GET replies. A recognized
+    // configuration identifies neither its owner nor permission to change it.
+    if pairing_requests == 6
+        && let Some(scan) = mouse
+        && scan.requests() == crate::mx_probe::BATCH_REQUESTS
+        && let Some(sample) = scan.batch_sample()
+    {
+        let profile = if sample.observed_settings() {
+            "KnownNonNative"
+        } else {
+            "Other"
+        };
+        let [back, forward, thumb] = sample
+            .buttons
+            .map(|(_, flags, mapped)| format!("{flags:04X}/{mapped:04X}"));
+        diagnostic.push_str(&format!(
+            " | profile={profile} | wheel={:?} | reporting/mapped Back={back} Forward={forward} Thumb={thumb}",
+            sample.wheel.mode
+        ));
+    }
     format!("MX setup | {diagnostic} | no settings changed")
 }
 

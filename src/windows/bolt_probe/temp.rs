@@ -2,8 +2,8 @@
 //! Hold the same exclusive receiver handles through verification and cleanup.
 mod pilot;
 use super::{
-    BoltError, BoltReport, Receiver, check_controller, clear_before_prompt, confirm, console,
-    enumerate_bolt, io, temp_capture,
+    BoltError, BoltReport, BoltSnapshot, ExclusivePair, Receiver, check_controller,
+    clear_before_prompt, confirm, console, enumerate_bolt, io, temp_capture,
 };
 use crate::{
     mx_probe::{
@@ -117,14 +117,59 @@ impl temporary::Host for Session {
     }
 }
 
-fn prepare() -> Result<(BoltReport, Receiver, Snapshot), BoltError> {
-    let view = enumerate_bolt()?;
+pub(in crate::windows) struct PilotReservation {
+    view: BoltSnapshot,
+    opened: ExclusivePair,
+}
+
+impl PilotReservation {
+    // No reports, tray windows or K100 command handle while asking the user.
+    // Each attempt checks controllers and the original endpoint identities.
+    pub(in crate::windows) fn reserve() -> Result<Self, BoltError> {
+        use crate::{pilot_trial::access, windows::conflict};
+        let view = enumerate_bolt()?;
+        view.pair()?;
+        let opened = access::reserve(
+            || {
+                if console::interrupted() {
+                    return Err(BoltError::Cancelled);
+                }
+                let opened = view.open_pair(true)?;
+                view.verify_pair(&opened)?;
+                Ok(opened)
+            },
+            BoltError::open_failure,
+            |failure| {
+                if console::interrupted() {
+                    return false;
+                }
+                let context = conflict::bolt_busy_context();
+                println!("{} | {context}", failure.diagnostic());
+                confirm::retry_bolt_access(failure, &context)
+            },
+        )?;
+        Ok(Self { view, opened })
+    }
+}
+
+fn prepare(
+    view: BoltSnapshot,
+    opened: ExclusivePair,
+) -> Result<(BoltReport, Receiver, Snapshot), BoltError> {
     let before = io::report_write_attempts();
-    let (report, receiver) =
-        view.read_snapshot(true, mx_probe::WheelQuery::Temporary, None, None)?;
+    let (report, receiver) = view.read_pair(opened, mx_probe::WheelQuery::Temporary, None, None)?;
     let Some(initial) = snapshot(&report) else {
         let reason = if report.requests() < SCAN {
             "Incomplete MX scan; no settings changed"
+        } else if report.pairing.requests() == 6
+            && report.mouse.as_ref().is_some_and(|mouse| {
+                mouse.requests() == mx_probe::BATCH_REQUESTS
+                    && mouse
+                        .batch_sample()
+                        .is_some_and(|sample| sample.observed_settings())
+            })
+        {
+            "Existing MX button and wheel diversion; native profile required; no settings changed"
         } else {
             "Could not verify native B034 profile; no settings changed"
         };
@@ -151,7 +196,9 @@ pub fn run_mx_temp() -> Result<bool, BoltError> {
     }
     let _guard = console::Guard::install().map_err(BoltError::Console)?;
     let before = io::report_write_attempts();
-    let (_, mut receiver, initial) = prepare()?;
+    let view = enumerate_bolt()?;
+    let opened = view.open_pair(true)?;
+    let (_, mut receiver, initial) = prepare(view, opened)?;
     // Bound the caller even if a driver stalls draining an OVERLAPPED.
     // The worker retains the buffers and handles until the OS releases them.
     let start = Instant::now();

@@ -1,6 +1,6 @@
 //! Keep the verified MX settings for exactly one bounded dashboard interval.
 //! Only the worker owns the receiver. No concurrent GET and notification reads.
-use super::{BoltError, Session, check_controller, confirm, prepare, temporary};
+use super::{BoltError, PilotReservation, Session, check_controller, confirm, prepare, temporary};
 use crate::windows::desktop::Foreground;
 use crate::{
     mx_probe::PowerFeed,
@@ -29,13 +29,14 @@ pub(in crate::windows) struct PilotListener<'a> {
 
 impl<'a> PilotListener<'a> {
     pub(in crate::windows) fn start(
+        reservation: PilotReservation,
         end: Instant,
         stopped: Arc<AtomicBool>,
         tx: SyncSender<Event>,
         clicks: PilotClicks,
         diagnostic: &'a RefCell<Option<String>>,
     ) -> Result<(Power, Self), BoltError> {
-        let (report, mut receiver, initial) = prepare()?;
+        let (report, mut receiver, initial) = prepare(reservation.view, reservation.opened)?;
         let slot = report.pairing.observed_slot().ok_or(BoltError::Changed)?;
         let mouse = report.mouse.as_ref().ok_or(BoltError::Changed)?;
         let setup_notices = mouse.skipped_notices();

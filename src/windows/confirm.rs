@@ -234,6 +234,36 @@ pub(super) fn retry_bolt(blockers: &crate::conflict::BoltControllers) -> bool {
     }
 }
 
+pub(super) fn retry_bolt_access(
+    failure: crate::pilot_trial::access::OpenFailure,
+    context: &str,
+) -> bool {
+    let prompt: Vec<u16> = format!(
+        "Bolt 수신기를 단독으로 열 수 없습니다. Open{:?}({})\r\n\
+         키보드와 마우스에 아직 요청을 보내지 않았습니다.\r\n\r\n\
+         {context}\r\n\
+         위 표시는 실행 여부입니다. 어느 앱이 점유했는지는 알 수 없습니다.\r\n\r\n\
+         실행 중인 G HUB와 Options+ 등 마우스 앱을 정상 종료한 뒤\r\n\
+         ‘다시 시도’를 누르면 수신기 접근을 한 번 더 확인합니다.\r\n\
+         수신기와 채널은 그대로 두고 서비스나 프로세스를 강제 종료하지 마세요.\r\n\r\n\
+         접근이 가능하면 동의한 통합 시험이 이어집니다. 중단하려면 ‘취소’를 누르세요.",
+        failure.role, failure.code
+    )
+    .encode_utf16()
+    .chain([0])
+    .collect();
+    // SAFETY: only our fixed labels and the numeric error enter this buffer.
+    // All partial handles have been released. Cancel is the default.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            prompt.as_ptr(),
+            w!("Glance · Logi Bolt 수신기 사용 중"),
+            MB_RETRYCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+        ) == IDRETRY
+    }
+}
+
 pub(super) fn confirm_bolt_get() -> bool {
     // SAFETY: static, NUL-terminated UTF-16. Failure or No means zero requests.
     unsafe {
@@ -838,7 +868,7 @@ pub(super) fn confirm_pilot() -> bool {
         MessageBoxW(
             null_mut(),
             w!("최대 2분간 Glance의 CPU와 메모리 사용량을 측정합니다.\r\n\
-                iCUE와 Logi Options+를 종료하고 키와 마우스 버튼을 모두 놓으세요.\r\n\
+                iCUE, G HUB와 Logi Options+를 종료하고 키와 마우스 버튼을 모두 놓으세요.\r\n\
                 터미널을 열어 두고 장치 연결과 채널을 유지하세요. 필수 조작은 없습니다.\r\n\r\n\
                 K100 RGB OPX(1B1C:1B7C)에 한글 예시 조명과 CPU·RAM·GPU 사용량,\r\n\
                 MX 배터리 잔량을 표시합니다.\r\n\

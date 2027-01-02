@@ -967,15 +967,67 @@ fn pilot_4037194_completes_reads_but_leaves_the_existing_diverted_profile_alone(
     assert!(mouse.batch_sample().unwrap().observed_settings());
     assert!(temporary::Snapshot::from_probe(slot, &mouse).is_none());
 
-    // Both runs produced the same console scan and local stop reason. The
-    // three K100 property reads precede this simulated receiver exchange.
+    // Both runs produced the same console scan and original local stop reason.
+    // Keep that fixture intact when extending the pilot file.
     let log = include_str!("../../tests/fixtures/pilot-4037194-profile.txt").replace("\r\n", "\n");
     let attempts = 3 + pairing.requests() + mouse.requests();
     assert!(log.starts_with(&format!(
         "Glance HID write attempts={attempts}\n{pairing}\n{mouse}\n"
     )));
+    let original = format!("MX setup | {}", mouse.scan_diagnostic());
+    assert!(log.contains(&format!("\nStopped | {original} | no settings changed\n")));
     let reason = crate::pilot_trial::record::mx_setup_failure(pairing.requests(), Some(&mouse));
-    assert!(log.contains(&format!("\nStopped | {reason}\n")));
+    assert_eq!(
+        reason,
+        format!(
+            "{original} | profile=KnownNonNative | wheel=Diverted | reporting/mapped Back=0101/0053 Forward=0101/0056 Thumb=0111/00C3 | no settings changed"
+        )
+    );
+}
+
+#[test]
+fn pilot_profile_labels_only_the_exact_observed_button_and_wheel_settings() {
+    let reason = |mouse: &Summary| crate::pilot_trial::record::mx_setup_failure(6, Some(mouse));
+    let native = temporary_script(16, 0).run_for(WheelQuery::Temporary);
+    assert!(reason(&native).contains("profile=Other | wheel=Native"));
+
+    for i in 0..3 {
+        let mut mouse = temporary_script(16, 1).run_for(WheelQuery::Temporary);
+        let (flags, cid) = mouse.buttons[i].reporting.unwrap();
+        for changed in [(flags, 0), (0, cid)] {
+            mouse.buttons[i].reporting = Some(changed);
+            let text = reason(&mouse);
+            assert!(text.contains("profile=Other | wheel=Diverted"));
+            let label = ["Back", "Forward", "Thumb"][i];
+            assert!(text.contains(&format!("{label}={:04X}/{:04X}", changed.0, changed.1)));
+            assert!(temporary::Snapshot::from_probe(2, &mouse).is_none());
+        }
+    }
+}
+
+#[test]
+fn pilot_setup_never_infers_settings_from_partial_or_failed_reads() {
+    let mut io = temporary_script(16, 1);
+    io.last = |mut reply| {
+        reply[4] = 2; // invalid wheel mode on the final GET
+        Ok(Packet::Long(reply))
+    };
+    let failed = io.run_for(WheelQuery::Temporary);
+    assert_eq!(failed.requests(), BATCH_REQUESTS);
+    let mut partial = temporary_script(16, 1).run_for(WheelQuery::Temporary);
+    partial.requests -= 1;
+    let mut missing = temporary_script(16, 1).run_for(WheelQuery::Temporary);
+    missing.buttons[2].reporting = None;
+    let complete = temporary_script(16, 1).run_for(WheelQuery::Temporary);
+    for (requests, mouse) in [(6, failed), (6, partial), (6, missing), (5, complete)] {
+        assert_eq!(
+            crate::pilot_trial::record::mx_setup_failure(requests, Some(&mouse)),
+            format!(
+                "MX setup | {} | no settings changed",
+                mouse.scan_diagnostic()
+            )
+        );
+    }
 }
 
 struct Interleaved {
