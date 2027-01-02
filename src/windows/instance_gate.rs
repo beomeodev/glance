@@ -159,11 +159,13 @@ mod tests {
     fn one_bit_only_after_consent_for_the_same_kind() {
         // Use an unnamed mutex and the isolated test event names. An active
         // Glance process outside this test cannot receive these requests.
-        let mutex = unsafe {
+        // SAFETY: null name creates an isolated, non-inheritable mutex.
+        let make_mutex = || unsafe {
             let raw = CreateMutexW(null(), 0, null());
             assert!(!raw.is_null());
             Arc::new(OwnedHandle::from_raw_handle(raw))
         };
+        let mutex = make_mutex();
         let instance = Arc::downgrade(&mutex);
         let owner = Owner {
             kind: Kind::Trial,
@@ -184,5 +186,14 @@ mod tests {
         drop(requests);
         assert!(instance.upgrade().is_none());
         assert!(matches!(Kind::Trial.forward(), Err(ERROR_NOT_READY)));
+
+        // Recreate the same listener name, as the trial does after the
+        // original tray shuts down. No request may survive the old owner.
+        let fresh = Owner {
+            kind: Kind::Trial,
+            mutex: make_mutex(),
+        };
+        let reopened = fresh.listen().unwrap();
+        assert!(!reopened.take().unwrap());
     }
 }

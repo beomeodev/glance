@@ -188,6 +188,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn instance_154bf03_routes_two_completed_launches_to_one_editor() {
+        use crate::instance_trial::{Exchange, Status};
+        use std::time::Instant;
+
+        // Exercise both possible notification orders. The Windows log reports
+        // totals, not the order of each child's exit relative to delivery.
+        let recorded = include_str!("../../tests/fixtures/instance-154bf03.txt");
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let mut panel = Panel::Settings { editing: false };
+        let (mut requests, mut opened, mut reused) = (0, 0, 0);
+        let now = Instant::now();
+        for exit_first in [false, true] {
+            let mut launch = Exchange::new(now);
+            let previous = panel;
+            panel = panel.request_settings(&tx).unwrap();
+            assert_eq!(rx.try_recv(), Ok(Event::Settings));
+            assert!(rx.try_recv().is_err());
+            assert_eq!(
+                launch.update(now, false, !exit_first, exit_first.then_some(true)),
+                Status::Pending
+            );
+            assert_eq!(
+                launch.update(now, false, exit_first, (!exit_first).then_some(true)),
+                Status::Received
+            );
+            requests += 1;
+            assert_eq!(panel, Panel::Settings { editing: true });
+            if previous == panel {
+                reused += 1;
+            } else {
+                opened += 1;
+            }
+        }
+        // Window visibility and the named-object release are Windows observations.
+        let (counts, outcome) = recorded.split_once(" released=").unwrap();
+        assert_eq!(
+            counts,
+            format!(
+                "Instance | helpers=2 requests={requests} settingsOpened={opened} reused={reused}"
+            )
+        );
+        assert_eq!(
+            outcome.lines().collect::<Vec<_>>(),
+            [
+                "true result=MATCH",
+                "Glance HID write attempts=0",
+                "ExitCode=0"
+            ]
+        );
+    }
+
+    #[test]
     fn duplicate_launch_opens_or_reuses_without_queueing_another_form() {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let idle = Panel::Settings { editing: false };

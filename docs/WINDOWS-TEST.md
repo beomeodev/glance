@@ -8,7 +8,7 @@ CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 �
 
 ## 현재 지정 빌드
 
-**`Glance 154bf03 / instance-test`**는 [중복 실행과 설정 창 재사용 시험](P6-INSTANCE.md)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-154bf03)에서 직접 받거나 기존 실행기를 사용한다. Windows 실기 확인 전이다. [이전 두 장치 일시 중지·재개·종료 시험](P6-PILOT.md#d32eb03-트레이-통합-시험-완료)은 완료했다.
+**`Glance 154bf03 / instance-test`**는 [중복 실행과 설정 창 재사용 시험](P6-INSTANCE.md)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-154bf03)에서 직접 받거나 기존 실행기를 사용한다. **[Windows 실기 시험](P6-INSTANCE.md#154bf03-실기-결과)을 통과했다.** 창 하나에서 두 요청을 처리하고 종료 후 잠금도 풀렸다. 재실행이나 복구는 필요 없다. 아래는 당시 절차다.
 
 1. 다른 Glance 시험이 끝난 상태에서 K100을 연결하고 iCUE를 정상 종료한다. 기존 실행기의 사전 검사에 필요하다. 마우스와 G HUB·Options+ 상태는 그대로 둔다.
 2. **Glance-Test.cmd**를 한 번만 실행한다. **Glance · 중복 실행 확인** 안내를 읽고 동의하면 **예**를 누른다. 터미널을 열어 둔다.
