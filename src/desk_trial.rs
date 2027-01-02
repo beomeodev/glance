@@ -44,6 +44,7 @@ enum End {
 #[derive(Default, Debug)]
 pub struct Summary {
     sessions: usize,
+    pauses: usize,
     frames: usize,
     checks: usize,
     suppressed: usize,
@@ -60,6 +61,14 @@ pub struct Summary {
 }
 
 impl Summary {
+    pub(crate) fn sessions(&self) -> usize {
+        self.sessions
+    }
+
+    pub(crate) fn pauses(&self) -> usize {
+        self.pauses
+    }
+
     pub fn expected_attempts(&self) -> usize {
         self.sessions * status_trial::expected_attempts(0, false) + self.frames + self.checks
             - if self.end == End::HardwareEarly { 3 } else { 0 }
@@ -388,7 +397,12 @@ pub(crate) fn run<T: Transport, S: Sources>(
             Event::MixDone | Event::Timeout => break End::Complete,
             Event::Interrupted => break End::Interrupted,
             Event::Exit => break End::Exit,
-            Event::Pause => guide.set_active(false).map_err(ui)?,
+            Event::Pause => {
+                // Resume becomes available only after both owners have
+                // released their handles and confirmed the device returns.
+                guide.set_active(false).map_err(ui)?;
+                state.summary.pauses += 1;
+            }
             _ => return Err(Error::Editor(UiError::State)),
         }
         loop {

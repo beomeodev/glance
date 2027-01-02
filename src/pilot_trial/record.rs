@@ -123,10 +123,11 @@ pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
     let expected = report.expected_attempts();
     // Cancellation can precede acquisition. A completed session only yields
     // a Summary when all three temporary button settings were restored.
-    let mx = if expected == 0 {
-        "not started"
+    let restored = 3 * report.desk.sessions();
+    let mx = if restored == 0 {
+        "not started".into()
     } else {
-        "restored=3/3"
+        format!("restored={restored}/{restored}")
     };
     let code = if attempts != expected {
         1
@@ -209,6 +210,10 @@ mod tests {
         Record::begin(&exe).unwrap().finish(Ok(&report), 0).unwrap();
         let interrupted = fs::read_to_string(&path).unwrap();
         assert!(interrupted.contains("MX lifecycle | not started"));
+        assert!(
+            interrupted
+                .contains("Pilot | sessions=0 pausesVerified=0 resumes=0 MX returns verified=0")
+        );
         assert!(interrupted.contains(
             "Optional actions | volume down=0 up=0 Taskbar.Invoke=0 \
              fromDesktop=0 expired=0 blocked=0 | wheel=Native (no injection)"

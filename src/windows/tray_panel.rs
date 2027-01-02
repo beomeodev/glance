@@ -1,5 +1,9 @@
 //! Pure menu policy shared by the native tray and device-free tests.
 use crate::tray_trial::Event;
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) enum Change {
     Active(bool),
@@ -17,21 +21,32 @@ pub(super) enum Tune {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pilot {
+    Starting,
+    Active,
+    Pausing,
+    Paused,
+    Resuming,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     // Hold back the hardware menu until the owner acknowledges the transition.
     Hardware(Option<bool>),
     Settings { editing: bool },
     Tuning(Tune),
     Mix,
-    Pilot,
+    Pilot(Pilot),
     Closing,
 }
 
 impl Panel {
     pub(super) fn action(self) -> Option<Event> {
         match self {
-            Self::Hardware(Some(true)) => Some(Event::Pause),
-            Self::Hardware(Some(false)) | Self::Tuning(Tune::Paused) => Some(Event::Resume),
+            Self::Hardware(Some(true)) | Self::Pilot(Pilot::Active) => Some(Event::Pause),
+            Self::Hardware(Some(false))
+            | Self::Tuning(Tune::Paused)
+            | Self::Pilot(Pilot::Paused) => Some(Event::Resume),
             Self::Settings { editing: false } | Self::Tuning(Tune::Active) => Some(Event::Settings),
             _ => None,
         }
@@ -42,6 +57,12 @@ impl Panel {
     pub(super) fn acknowledged(self, change: Change) -> Option<Self> {
         match (self, change) {
             (Self::Hardware(_), Change::Active(active)) => Some(Self::Hardware(Some(active))),
+            (Self::Pilot(Pilot::Starting | Pilot::Resuming), Change::Active(true)) => {
+                Some(Self::Pilot(Pilot::Active))
+            }
+            (Self::Pilot(Pilot::Pausing), Change::Active(false)) => {
+                Some(Self::Pilot(Pilot::Paused))
+            }
             (Self::Settings { .. }, Change::Editing(editing)) => Some(Self::Settings { editing }),
             (Self::Tuning(Tune::Starting), Change::Editing(true)) => {
                 Some(Self::Tuning(Tune::Editing))
@@ -60,6 +81,8 @@ impl Panel {
     pub(super) fn reserve(self, event: Event) -> Self {
         match (self, event) {
             (_, Event::Exit) => Self::Closing,
+            (Self::Pilot(Pilot::Active), Event::Pause) => Self::Pilot(Pilot::Pausing),
+            (Self::Pilot(Pilot::Paused), Event::Resume) => Self::Pilot(Pilot::Resuming),
             (Self::Tuning(_), Event::Settings) => Self::Tuning(Tune::Editing),
             (Self::Tuning(_), Event::Pause) => Self::Tuning(Tune::Pausing),
             (Self::Tuning(_), Event::Resume) => Self::Tuning(Tune::Resuming),
@@ -72,13 +95,14 @@ impl Panel {
     // but let Exit reach the editor even while the main thread is busy.
     pub(super) fn select(self, opened: Self, command: i32) -> Result<Option<Event>, ()> {
         match command {
+            _ if self == Self::Closing => Ok(None),
             0 => Ok(None),
             1 | 3 if self != opened => Ok(None),
             1 => Ok(self.action()),
             2 if matches!(
                 self,
                 Self::Mix
-                    | Self::Pilot
+                    | Self::Pilot(Pilot::Starting | Pilot::Resuming)
                     | Self::Settings { editing: true }
                     | Self::Tuning(Tune::Starting | Tune::Editing | Tune::Pausing | Tune::Resuming)
             ) =>
@@ -92,17 +116,149 @@ impl Panel {
     }
 }
 
+// The owner can bind once at startup and once per accepted Resume.
+// Serialize binding with the icon thread's close so an Exit racing startup
+// either rejects the bind or revokes its flag. No I/O while holding the lock.
+#[derive(Clone)]
+pub(super) struct PilotSessions(Arc<Mutex<Binding>>);
+
+enum Binding {
+    Ready,
+    Bound(Arc<AtomicBool>),
+    Paused,
+    Closed,
+}
+
+impl PilotSessions {
+    pub(super) fn new(initial: Panel) -> Self {
+        Self(Arc::new(Mutex::new(
+            if initial == Panel::Pilot(Pilot::Starting) {
+                Binding::Ready
+            } else {
+                Binding::Closed
+            },
+        )))
+    }
+
+    fn binding(&self) -> MutexGuard<'_, Binding> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(super) fn bind(&self) -> Result<Arc<AtomicBool>, ()> {
+        let mut binding = self.binding();
+        if !matches!(*binding, Binding::Ready) {
+            return Err(());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        *binding = Binding::Bound(stop.clone());
+        Ok(stop)
+    }
+
+    pub(super) fn transition(&self, event: Event) -> Result<(), ()> {
+        let mut binding = self.binding();
+        let next = match (&*binding, event) {
+            (_, Event::Interrupted | Event::Exit) => Binding::Closed,
+            (Binding::Bound(_), Event::Pause) => Binding::Paused,
+            (Binding::Paused, Event::Resume) => Binding::Ready,
+            _ => return Err(()),
+        };
+        if let Binding::Bound(stop) = &*binding {
+            stop.store(true, Ordering::Release);
+        }
+        *binding = next;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pilot_requires_no_clicks_or_editor_and_closes_the_gate_on_exit() {
-        let panel = Panel::Pilot;
-        assert_eq!(panel.action(), None);
-        assert_eq!(panel.select(panel, 2), Ok(Some(Event::Interrupted)));
-        assert!(panel.acknowledged(Change::Active(true)).is_none());
-        assert!(panel.select(panel, 3).is_err());
+    fn pilot_allows_pause_and_resume_only_after_device_acknowledgement() {
+        use Pilot::*;
+        let pilot = Panel::Pilot;
+        for state in [Starting, Resuming] {
+            let pending = pilot(state);
+            assert_eq!(pending.acknowledged(Change::Active(false)), None);
+            assert_eq!(
+                pending.acknowledged(Change::Active(true)),
+                Some(pilot(Active))
+            );
+        }
+        let active = pilot(Active);
+        assert_eq!(active.select(active, 1), Ok(Some(Event::Pause)));
+        let pausing = active.reserve(Event::Pause);
+        assert_eq!(pausing, pilot(Pausing));
+        assert_eq!(pausing.acknowledged(Change::Active(true)), None);
+        let paused = pausing.acknowledged(Change::Active(false)).unwrap();
+        assert_eq!(paused, pilot(Paused));
+        assert_eq!(paused.select(paused, 1), Ok(Some(Event::Resume)));
+        assert_eq!(paused.reserve(Event::Resume), pilot(Resuming));
+        assert_eq!(active.select(paused, 1), Ok(None));
+        assert_eq!(paused.select(active, 1), Ok(None));
+        for p in [Starting, Pausing, Resuming].map(pilot) {
+            assert!(p.action().is_none());
+            assert_eq!(p.select(active, 1), Ok(None));
+            assert_eq!(active.select(p, 1), Ok(None));
+        }
+        for p in [Starting, Active, Pausing, Paused, Resuming].map(pilot) {
+            let exit = if matches!(p, Panel::Pilot(Starting | Resuming)) {
+                Event::Interrupted
+            } else {
+                assert_eq!(p.reserve(Event::Exit), Panel::Closing);
+                Event::Exit
+            };
+            assert_eq!(p.select(p, 2), Ok(Some(exit)));
+            assert_eq!(p.select(active, 2), Ok(Some(exit)));
+            assert_eq!(p.acknowledged(Change::Editing(true)), None);
+            assert!(p.select(p, 3).is_err());
+            assert_eq!(Panel::Closing.select(p, 2), Ok(None));
+        }
+        for active in [true, false] {
+            assert_eq!(Panel::Closing.acknowledged(Change::Active(active)), None);
+        }
+    }
+
+    #[test]
+    fn pilot_never_rearms_a_held_flag_or_binds_twice() {
+        let owner = PilotSessions::new(Panel::Pilot(Pilot::Starting));
+        let ui = owner.clone();
+        let first = owner.bind().unwrap();
+        assert!(owner.bind().is_err());
+        assert!(!first.load(Ordering::Acquire));
+        ui.transition(Event::Pause).unwrap();
+        assert!(first.load(Ordering::Acquire));
+        assert!(owner.bind().is_err());
+        ui.transition(Event::Resume).unwrap();
+        let second = owner.bind().unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(first.load(Ordering::Acquire));
+        assert!(!second.load(Ordering::Acquire));
+        ui.transition(Event::Exit).unwrap();
+        assert!(second.load(Ordering::Acquire));
+        assert!(ui.transition(Event::Resume).is_err());
+        assert!(owner.bind().is_err());
+    }
+
+    #[test]
+    fn pilot_exit_and_interruption_prevent_future_bindings_even_between_sessions() {
+        for command in [Event::Exit, Event::Interrupted] {
+            for steps in 0..=3 {
+                let sessions = PilotSessions::new(Panel::Pilot(Pilot::Starting));
+                let flag = (steps > 0).then(|| sessions.bind().unwrap());
+                if steps > 1 {
+                    sessions.transition(Event::Pause).unwrap();
+                }
+                if steps > 2 {
+                    sessions.transition(Event::Resume).unwrap();
+                }
+                sessions.transition(command).unwrap();
+                assert!(flag.is_none_or(|value| value.load(Ordering::Acquire)));
+                assert!(sessions.bind().is_err());
+                assert!(sessions.transition(Event::Resume).is_err());
+            }
+        }
     }
 
     #[test]

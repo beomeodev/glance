@@ -1,6 +1,6 @@
 //! One native notification icon. Its owner thread also owns the modal menu,
 //! so a menu left open or an unresponsive Explorer cannot delay HID cleanup.
-use super::tray_panel::{Change, Panel, Tune};
+use super::tray_panel::{Change, Panel, Pilot, PilotSessions, Tune};
 pub(super) use crate::tray_trial::Event;
 use std::{
     cell::{Cell, OnceCell},
@@ -89,6 +89,7 @@ pub(super) struct Tray {
     events: Receiver<Event>,
     editor: SyncSender<Event>,
     stopped: Arc<AtomicBool>,
+    pilot: PilotSessions,
     closed: Receiver<()>,
 }
 
@@ -106,7 +107,7 @@ impl Tray {
     }
 
     pub(super) fn open_pilot() -> Result<Self, u32> {
-        Self::start(Panel::Pilot)
+        Self::start(Panel::Pilot(Pilot::Starting))
     }
 
     pub(super) fn open_mix() -> Result<Self, u32> {
@@ -125,13 +126,19 @@ impl Tray {
         (self.editor.clone(), self.stopped.clone())
     }
 
+    // The pilot has a separate stop flag for each active interval. Pausing
+    // disables its workers but leaves the tray able to receive Resume or Exit.
+    pub(super) fn pilot_channel(&self) -> Result<(SyncSender<Event>, Arc<AtomicBool>), ()> {
+        Ok((self.editor.clone(), self.pilot.bind()?))
+    }
+
     fn start(initial: Panel) -> Result<Self, u32> {
         let (ready, opened) = sync_channel(0);
         // Leave room for sparse battery notices alongside an editor/menu
         // result. A full queue interrupts the trial instead of blocking I/O.
         let capacity = if matches!(
             initial,
-            Panel::Tuning(Tune::Resuming) | Panel::Mix | Panel::Pilot
+            Panel::Tuning(Tune::Resuming) | Panel::Mix | Panel::Pilot(_)
         ) {
             8
         } else {
@@ -142,9 +149,11 @@ impl Tray {
         let (done, closed) = sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
+        let pilot = PilotSessions::new(initial);
+        let sessions = pilot.clone();
         std::thread::Builder::new()
             .spawn(move || {
-                match Window::new(tx, stop.clone(), initial) {
+                match Window::new(tx, stop.clone(), initial, sessions) {
                     Ok(window) => {
                         WINDOW.store(window.hwnd, Ordering::Release);
                         if ready.send(Ok(())).is_ok() {
@@ -183,6 +192,7 @@ impl Tray {
             events,
             editor,
             stopped,
+            pilot,
             closed,
         })
     }
@@ -218,6 +228,7 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        let _ = self.pilot.transition(Event::Interrupted);
         self.stopped.store(true, Ordering::Release);
         interrupt();
         // Bound shutdown even if Explorer has stopped answering.
@@ -228,6 +239,7 @@ impl Drop for Tray {
 struct Ui {
     tx: SyncSender<Event>,
     stop: Arc<AtomicBool>,
+    pilot: PilotSessions,
     restarted: u32,
     panel: Cell<Panel>,
     menu: Cell<bool>,
@@ -247,8 +259,19 @@ impl Drop for Ui {
 
 impl Ui {
     fn notify_stop(&self) {
+        let _ = self.pilot.transition(Event::Interrupted);
         self.stop.store(true, Ordering::Release);
         let _ = self.tx.try_send(Event::Interrupted);
+    }
+
+    fn publish(&self, event: Event) -> Result<(), ()> {
+        let current = self.panel.get();
+        if matches!(current, Panel::Pilot(_)) {
+            // Revoke the worker flag before the owner can see Pause or Exit.
+            self.pilot.transition(event)?;
+        }
+        self.panel.set(current.reserve(event));
+        self.tx.try_send(event).map_err(|_| ())
     }
 
     fn interrupt(&self) {
@@ -278,10 +301,7 @@ impl Ui {
         match result.and_then(|command| self.panel.get().select(panel, command)) {
             Ok(Some(Event::Interrupted)) | Err(()) => self.interrupt(),
             Ok(Some(event)) => {
-                // Reserve the editor before publishing the request. Exit
-                // remains available even before the window finishes opening.
-                self.panel.set(self.panel.get().reserve(event));
-                if self.tx.try_send(event).is_err() {
+                if self.publish(event).is_err() {
                     self.interrupt();
                 }
             }
@@ -292,9 +312,15 @@ impl Ui {
 
 fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
     let (title, label) = match panel {
-        Panel::Pilot => (
-            w!("Glance  ·  K100과 MX 통합 실행"),
-            w!("별도 조작 없이 2분 후 자동 종료"),
+        Panel::Pilot(state) => (
+            w!("Glance  ·  K100과 MX  ·  최대 2분"),
+            match state {
+                Pilot::Starting => w!("준비 중"),
+                Pilot::Active => w!("일시 중지"),
+                Pilot::Pausing => w!("제어 반환 중"),
+                Pilot::Paused => w!("재개"),
+                Pilot::Resuming => w!("재개 중"),
+            },
         ),
         Panel::Mix => (
             w!("Glance  ·  K100 조명과 MX 음량"),
@@ -380,12 +406,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         let Some(panel) = ui.panel.get().acknowledged(change) else {
                             return 0;
                         };
+                        // Commit before calling Explorer, which can dispatch
+                        // another message while the notification is pending.
+                        ui.panel.set(panel);
                         if msg == STATUS
                             && Shell_NotifyIconW(NIM_MODIFY, &notification(hwnd, panel)) == 0
                         {
                             ui.interrupt();
-                        } else {
-                            ui.panel.set(panel);
                         }
                     }
                     // The legacy callback format uses wParam = icon ID and
@@ -415,7 +442,11 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
         Panel::Hardware(_) | Panel::Tuning(Tune::Paused) => "Glance · 일시 중지됨",
         Panel::Settings { .. } => "Glance · 설정 시험",
         Panel::Tuning(_) => "Glance · K100 조명",
-        Panel::Pilot => "Glance · K100과 MX 통합 실행",
+        Panel::Pilot(Pilot::Starting) => "Glance · K100과 MX 준비 중",
+        Panel::Pilot(Pilot::Active) => "Glance · K100과 MX 통합 실행",
+        Panel::Pilot(Pilot::Pausing) => "Glance · K100과 MX 제어 반환 중",
+        Panel::Pilot(Pilot::Paused) => "Glance · K100과 MX 일시 중지됨",
+        Panel::Pilot(Pilot::Resuming) => "Glance · K100과 MX 재개 중",
         Panel::Mix => "Glance · K100 조명과 MX 음량",
         Panel::Closing => "",
     };
@@ -466,7 +497,12 @@ struct Window {
 }
 
 impl Window {
-    fn new(tx: SyncSender<Event>, stop: Arc<AtomicBool>, initial: Panel) -> Result<Self, u32> {
+    fn new(
+        tx: SyncSender<Event>,
+        stop: Arc<AtomicBool>,
+        initial: Panel,
+        pilot: PilotSessions,
+    ) -> Result<Self, u32> {
         // SAFETY: static class and callbacks. The invisible top-level window
         // receives power and session broadcasts. Release each step in Drop.
         unsafe {
@@ -491,6 +527,7 @@ impl Window {
                 ui.set(Ui {
                     tx,
                     stop,
+                    pilot,
                     restarted,
                     menu: Cell::new(false),
                     panel: Cell::new(initial),
@@ -568,6 +605,7 @@ mod tests {
             events,
             editor: send.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
+            pilot: PilotSessions::new(Panel::Hardware(None)),
             closed,
         };
         done.try_send(()).unwrap();
@@ -589,6 +627,7 @@ mod tests {
             events,
             editor: tx.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
+            pilot: PilotSessions::new(Panel::Tuning(Tune::Editing)),
             closed,
         };
         done.try_send(()).unwrap();
@@ -596,6 +635,7 @@ mod tests {
         let ui = Ui {
             tx,
             stop: tray.stopped.clone(),
+            pilot: tray.pilot.clone(),
             restarted: 0,
             panel: Cell::new(Panel::Tuning(Tune::Editing)),
             menu: Cell::new(false),
@@ -607,6 +647,63 @@ mod tests {
         drop(ui);
         assert!(stop.load(Ordering::Acquire));
         assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
+    }
+
+    #[test]
+    fn pilot_menu_revokes_only_the_bound_interval_before_normal_pause_or_exit() {
+        for exit in [Pilot::Active, Pilot::Pausing, Pilot::Paused] {
+            let initial = Panel::Pilot(Pilot::Starting);
+            let (tx, events) = sync_channel(1);
+            let (done, closed) = sync_channel(1);
+            done.try_send(()).unwrap();
+            let tray = Tray {
+                events,
+                editor: tx.clone(),
+                stopped: Arc::new(AtomicBool::new(false)),
+                pilot: PilotSessions::new(initial),
+                closed,
+            };
+            let ui = Ui {
+                tx,
+                stop: tray.stopped.clone(),
+                pilot: tray.pilot.clone(),
+                restarted: 0,
+                panel: Cell::new(initial),
+                menu: Cell::new(false),
+            };
+            let ack = |active| {
+                ui.panel
+                    .set(ui.panel.get().acknowledged(Change::Active(active)).unwrap());
+            };
+            let (_, first) = tray.pilot_channel().unwrap();
+            ack(true);
+            ui.publish(Event::Pause).unwrap();
+            assert!(first.load(Ordering::Acquire));
+            assert!(!tray.interrupted());
+            assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Pause));
+            assert!(tray.pilot_channel().is_err());
+            if exit != Pilot::Pausing {
+                ack(false);
+            }
+            let second = if exit == Pilot::Active {
+                ui.publish(Event::Resume).unwrap();
+                assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Resume));
+                let (_, stop) = tray.pilot_channel().unwrap();
+                assert!(!stop.load(Ordering::Acquire));
+                ack(true);
+                Some(stop)
+            } else {
+                None
+            };
+            assert_eq!(ui.panel.get(), Panel::Pilot(exit));
+            ui.publish(Event::Exit).unwrap();
+            assert!(first.load(Ordering::Acquire));
+            assert!(second.is_none_or(|flag| flag.load(Ordering::Acquire)));
+            assert!(!tray.interrupted());
+            assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Exit));
+            assert!(tray.pilot_channel().is_err());
+            assert_eq!(ui.panel.get(), Panel::Closing);
+        }
     }
 
     #[test]
@@ -627,5 +724,13 @@ mod tests {
         }
         assert_eq!(tip(Panel::Tuning(Tune::Active)), "Glance · K100 조명");
         assert_eq!(tip(Panel::Tuning(Tune::Paused)), "Glance · 일시 중지됨");
+        assert_eq!(
+            tip(Panel::Pilot(Pilot::Active)),
+            "Glance · K100과 MX 통합 실행"
+        );
+        assert_eq!(
+            tip(Panel::Pilot(Pilot::Paused)),
+            "Glance · K100과 MX 일시 중지됨"
+        );
     }
 }

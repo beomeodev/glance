@@ -107,6 +107,17 @@ pub(crate) struct Actions {
     pub(crate) blocked: usize,
 }
 
+impl Actions {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.volume[0] += other.volume[0];
+        self.volume[1] += other.volume[1];
+        self.taskbar += other.taskbar;
+        self.from_desktop += other.from_desktop;
+        self.expired += other.expired;
+        self.blocked += other.blocked;
+    }
+}
+
 pub struct Summary {
     pub(crate) desk: desk_trial::Summary,
     pub(crate) actions: Actions,
@@ -117,14 +128,10 @@ pub struct Summary {
 
 impl Summary {
     pub fn expected_attempts(&self) -> usize {
-        // Exactly one session. Substitute the complete MX lifecycle for the
-        // battery-only scan counted in the shared keyboard dashboard.
-        let n = self.desk.expected_attempts();
-        if n == 0 {
-            0
-        } else {
-            n - (6 + mx_probe::POWER_REQUESTS) + mx_probe::temporary::SUCCESS_ATTEMPTS
-        }
+        // Replace each battery-only scan counted by the dashboard with a
+        // complete MX transaction. Preserve the actual K100 checks and frames.
+        let extra = mx_probe::temporary::SUCCESS_ATTEMPTS - (6 + mx_probe::POWER_REQUESTS);
+        self.desk.expected_attempts() + self.desk.sessions() * extra
     }
 
     pub fn passed(&self) -> bool {
@@ -155,7 +162,16 @@ impl fmt::Display for Summary {
             "Optional actions | volume down={down} up={up} Taskbar.Invoke={taskbar} \
              fromDesktop={from_desktop} expired={expired} blocked={blocked} | wheel=Native (no injection)"
         )?;
-        write!(f, "{}", self.resources)
+        writeln!(f, "{}", self.resources)?;
+        // No summary is constructed if either device failed to return.
+        // A pause can be the final action, with no subsequent session.
+        let sessions = self.desk.sessions();
+        write!(
+            f,
+            "Pilot | sessions={sessions} pausesVerified={} resumes={} MX returns verified={sessions}",
+            self.desk.pauses(),
+            sessions.saturating_sub(1),
+        )
     }
 }
 
@@ -169,6 +185,29 @@ mod tests {
         let mut packet = [0; 20];
         packet[..6].copy_from_slice(&[0x11, 2, 9, 0, 0, cid]);
         packet
+    }
+
+    #[test]
+    fn resumed_actions_accumulate_accepted_and_skipped_requests_separately() {
+        let mut total = Actions::default();
+        total.merge(Actions {
+            volume: [1, 0],
+            taskbar: 1,
+            from_desktop: 0,
+            expired: 2,
+            blocked: 0,
+        });
+        total.merge(Actions::default());
+        total.merge(Actions {
+            volume: [2, 4],
+            taskbar: 3,
+            from_desktop: 2,
+            expired: 1,
+            blocked: 1,
+        });
+        assert_eq!(total.volume, [3, 4]);
+        assert_eq!((total.taskbar, total.from_desktop), (4, 2));
+        assert_eq!((total.expired, total.blocked), (3, 1));
     }
 
     #[test]
@@ -191,6 +230,25 @@ mod tests {
             assert_eq!(observe(cid, 20), None);
             assert_eq!(observe(0, 30), Some(action));
             assert_eq!(observe(0, 31), None);
+        }
+    }
+
+    #[test]
+    fn resume_never_releases_a_button_pressed_in_the_previous_session() {
+        for cid in [0x53, 0x56, 0xc3] {
+            let mut previous = buttons();
+            assert_eq!(previous.observe(&button(cid), 0, Some(1), || 11), Ok(None));
+            // Independent readers may both start with local generation 1.
+            let mut resumed = buttons();
+            assert_eq!(resumed.observe(&button(0), 20, Some(1), || 11), Ok(None));
+            assert_eq!(previous.observe(&button(0), 21, None, || 11), Ok(None));
+            assert_eq!(resumed.observe(&button(cid), 40, Some(1), || 11), Ok(None));
+            assert!(
+                resumed
+                    .observe(&button(0), 60, Some(1), || 11)
+                    .unwrap()
+                    .is_some()
+            );
         }
     }
 

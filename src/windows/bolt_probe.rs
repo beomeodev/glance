@@ -28,7 +28,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 pub use temp::run_mx_temp;
-pub(super) use temp::{PilotListener, PilotReservation};
+pub(super) use temp::{PilotIdentity, PilotListener, PilotReservation, PilotSession};
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
         DEVPKEY_DeviceInterface_HID_ProductId, DEVPKEY_DeviceInterface_HID_VendorId,
@@ -371,6 +371,13 @@ impl BoltSnapshot {
         }
     }
 
+    fn require_same_pair(&self, fresh: &Self) -> Result<(), BoltError> {
+        if fresh.pair()? != self.pair()? {
+            return Err(BoltError::Changed);
+        }
+        Ok(())
+    }
+
     fn read_snapshot(
         &self,
         live: bool,
@@ -385,9 +392,7 @@ impl BoltSnapshot {
     fn open_pair(&self, live: bool) -> Result<ExclusivePair, BoltError> {
         check_controller()?;
         let after = enumerate_bolt()?;
-        if after.pair()? != self.pair()? {
-            return Err(BoltError::Changed);
-        }
+        self.require_same_pair(&after)?;
         let (a, b) = after.pair()?;
         let short = exclusive(a, Role::Short, live)?;
         let long = exclusive(b, Role::Long, live)?;
@@ -397,10 +402,7 @@ impl BoltSnapshot {
     fn verify_pair(&self, opened: &ExclusivePair) -> Result<(), BoltError> {
         let (a, b) = self.pair()?;
         let held = snapshot(&[(a, &opened.short), (b, &opened.long)])?;
-        if held.pair()? != (a, b) {
-            return Err(BoltError::Changed);
-        }
-        Ok(())
+        self.require_same_pair(&held)
     }
 
     fn read_pair(
@@ -722,17 +724,14 @@ impl Receiver {
         Ok(report)
     }
 
-    fn exchange_checked<T>(
-        &self,
-        timeout_ms: u64,
-        exchange: impl FnOnce(Instant) -> Result<T, io::Error>,
-    ) -> Result<T, BoltError> {
+    fn check_live(&self) -> Result<Instant, BoltError> {
         check_controller()?;
-        if (console::interrupted() && self.cleanup.is_none())
-            || self
-                .stopped
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
+        if self.cleanup.is_none()
+            && (console::interrupted()
+                || self
+                    .stopped
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Acquire)))
         {
             return Err(BoltError::Cancelled);
         }
@@ -740,6 +739,15 @@ impl Receiver {
         if start >= self.deadline {
             return Err(BoltError::Deadline);
         }
+        Ok(start)
+    }
+
+    fn exchange_checked<T>(
+        &self,
+        timeout_ms: u64,
+        exchange: impl FnOnce(Instant) -> Result<T, io::Error>,
+    ) -> Result<T, BoltError> {
+        let start = self.check_live()?;
         let deadline = (start + Duration::from_millis(timeout_ms)).min(self.deadline);
         let reply = exchange(deadline).map_err(BoltError::Io)?;
         if Instant::now() >= deadline {

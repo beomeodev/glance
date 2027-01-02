@@ -13,7 +13,7 @@ use crate::{
     },
     windows::{
         BoltError,
-        bolt_probe::{PilotListener, PilotReservation},
+        bolt_probe::{PilotIdentity, PilotListener, PilotReservation, PilotSession},
         desktop::win_down_detected,
         mix::PilotAudio,
         report_write_attempts,
@@ -26,6 +26,7 @@ use std::{
 
 #[derive(Default)]
 struct Results {
+    generation: Cell<usize>,
     counts: Cell<Actions>,
     setup_notices: Cell<usize>,
     resources: Cell<pilot_metrics::Summary>,
@@ -35,6 +36,13 @@ struct Results {
 }
 
 impl Results {
+    fn begin_session(&self, generation: usize) {
+        // Do not attribute a previous return to a failed reacquisition.
+        self.generation.set(generation);
+        self.armed.set(false);
+        self.lifecycle.take();
+    }
+
     // check() can consume the worker error before finish(). Keep the first
     // action failure even if a device return error takes precedence.
     fn action_failed(&self, error: BoltError) -> ProbeError {
@@ -81,7 +89,9 @@ impl desk_trial::Sources for Sources<'_> {
     fn disarm(&self) {
         self.audio.disarm();
         if let Some(meter) = self.resources.take() {
-            self.result.resources.set(meter.finish());
+            let mut resources = self.result.resources.get();
+            resources.merge(meter.finish());
+            self.result.resources.set(resources);
         }
     }
 
@@ -103,7 +113,9 @@ impl desk_trial::Sources for Sources<'_> {
             .finish()
             .map_err(|error| self.result.action_failed(error));
         released.map_err(ProbeError::Bolt)?;
-        self.result.counts.set(counts?);
+        let mut total = self.result.counts.get();
+        total.merge(counts?);
+        self.result.counts.set(total);
         Ok(())
     }
 }
@@ -140,12 +152,19 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
         // Arming requires a K100 frame ACK. desk_trial propagates a failed
         // hardware return before any Bolt error from that session.
         let hardware_verified = results.armed.get() && matches!(error, ProbeError::Bolt(_));
-        let reason = record::failure_details(
+        let mut reason = record::failure_details(
             stop_reason(error),
             results.action_error.into_inner(),
             results.lifecycle.into_inner(),
             hardware_verified,
         );
+        let generation = results.generation.get();
+        if generation > 1 {
+            reason = format!(
+                "session={generation} previous verified pauses={}\n{reason}",
+                generation - 1
+            );
+        }
         (reason, win_down)
     });
     if record.finish(outcome, report_write_attempts()).is_ok() {
@@ -185,6 +204,10 @@ fn stop_reason(error: &ProbeError) -> String {
         ProbeError::Bolt(BoltError::Controller(blockers)) => {
             return format!("Bolt controller check | {blockers}");
         }
+        ProbeError::Bolt(BoltError::Changed) => "Bolt or MX identity check failed",
+        ProbeError::Bolt(BoltError::Cancelled) => "MX session cancelled",
+        ProbeError::Bolt(BoltError::Deadline) => "MX session deadline",
+        ProbeError::Bolt(BoltError::RequestCount) => "MX request count mismatch",
         ProbeError::Bolt(error) => {
             if let Some(open) = error.open_failure() {
                 let mut text = open.diagnostic();
@@ -197,6 +220,7 @@ fn stop_reason(error: &ProbeError) -> String {
             return action_detail(error).unwrap_or_else(|| "MX session".into());
         }
         ProbeError::Cancelled => "Cancelled",
+        ProbeError::DeviceChanged => "K100 identity changed",
         ProbeError::Settings(_) => "Settings",
         ProbeError::Sampling => "Sampling",
         _ => "Device or tray session",
@@ -224,30 +248,57 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
         end,
         editor: None,
     };
+    let mut keyboard = None;
+    let mut identity = PilotIdentity::default();
     let run = desk_trial::run(&menu, initial, |generation| {
-        if generation != 1 || menu.cancelled() {
+        result.begin_session(generation);
+        if menu.cancelled() {
             return Err(ProbeError::Cancelled);
         }
-        let (meter, first) = live.take().ok_or(ProbeError::Sampling)?;
-        let (events, stopped) = menu.tray.editor_channel();
+        let (events, stopped) = menu
+            .tray
+            .pilot_channel()
+            .map_err(|_| ProbeError::Cancelled)?;
+        // Drop the previous sampler during pause. Wait for a full fresh
+        // sampling interval before opening any handles on resume.
+        let (meter, first) = live
+            .take()
+            .or_else(LiveMeter::pilot)
+            .ok_or(ProbeError::Sampling)?;
+        if menu.cancelled() {
+            return Err(ProbeError::Cancelled);
+        }
+        if win_down_detected() {
+            return Err(ProbeError::WinKeyDownAtStart);
+        }
+        let reservation = match reserved.take() {
+            Some(initial) => initial,
+            None => PilotReservation::resume(&identity).map_err(ProbeError::Bolt)?,
+        };
         let (audio, clicks) = PilotAudio::start(end, stopped.clone()).map_err(ProbeError::Bolt)?;
         // Keep both Bolt handles while checking K100 properties. Do not change
         // mode until diversion is verified and the passive reader is ready.
         bolt_probe::check_controller().map_err(ProbeError::Bolt)?;
-        let command = acquire(&menu, &mut None)?;
+        let command = acquire(&menu, &mut keyboard)?;
         if menu.cancelled() {
             return Err(ProbeError::Cancelled);
         }
         let (power, listener) = PilotListener::start(
-            reserved.take().ok_or(ProbeError::Cancelled)?,
+            reservation,
             end,
-            stopped,
+            PilotSession {
+                identity: &mut identity,
+                generation,
+                stopped,
+            },
             events,
             clicks,
             &result.lifecycle,
         )
         .map_err(ProbeError::Bolt)?;
-        result.setup_notices.set(listener.setup_notices);
+        result
+            .setup_notices
+            .set(result.setup_notices.get() + listener.setup_notices);
         let gauges = meter.latest().unwrap_or(first);
         Ok((
             command,

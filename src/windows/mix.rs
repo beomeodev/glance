@@ -129,11 +129,17 @@ impl<T> Queue<T> {
         self.gate.generation()
     }
 
-    fn post(&self, action: T, generation: u8, at: Instant) -> bool {
+    fn post(&self, action: T, generation: u8, at: Instant, optional: bool) -> bool {
         if self.generation() == Some(generation)
             && self.tx.try_send((action, generation, at)).is_ok()
             && self.gate.signal()
         {
+            return true;
+        }
+        // A pilot release can race Pause, Exit or a mode checkpoint.
+        // Retired clicks are consumed without reporting a reader failure.
+        // A full queue in the live generation is still a hard failure.
+        if optional && self.generation() != Some(generation) {
             return true;
         }
         self.cancel();
@@ -248,7 +254,7 @@ pub(super) type Audio = Worker<Action, AudioResult>;
 
 impl Clicks {
     pub(super) fn send(&self, action: Action, generation: u8) -> bool {
-        self.post(action, generation, Instant::now())
+        self.post(action, generation, Instant::now(), false)
     }
 }
 
@@ -346,7 +352,7 @@ impl PilotClicks {
                 None => return false,
             },
         };
-        self.post(request, generation, Instant::now())
+        self.post(request, generation, Instant::now(), true)
     }
 }
 
@@ -479,7 +485,31 @@ mod tests {
         clicks.gate.enable(false);
         clicks.gate.enable(true);
         assert_ne!(clicks.generation(), Some(generation));
-        assert!(!clicks.send(PilotAction::Down, old, None));
+        assert!(clicks.send(PilotAction::Down, old, None));
         assert!(rx.try_recv().is_err());
+        let current = clicks.generation().unwrap();
+        clicks.gate.stopped.store(true, Ordering::Release);
+        assert!(clicks.send(PilotAction::Up, current, None));
+        assert!(rx.try_recv().is_err());
+        clicks.gate.enable(true);
+        assert_eq!(clicks.generation(), None);
+    }
+
+    #[test]
+    fn pilot_live_queue_overflow_still_stops_input() {
+        let gate = Arc::new(
+            Gate::new(
+                Instant::now() + Duration::from_secs(5),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        let (tx, _rx) = sync_channel(1);
+        let clicks = PilotClicks { gate, tx };
+        clicks.gate.enable(true);
+        let generation = clicks.generation().unwrap();
+        assert!(clicks.send(PilotAction::Up, generation, None));
+        assert!(!clicks.send(PilotAction::Up, generation, None));
+        assert_eq!(clicks.generation(), None);
     }
 }

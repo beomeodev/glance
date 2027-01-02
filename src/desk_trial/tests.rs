@@ -505,6 +505,7 @@ fn desk_df4c29c_matches_windows_summary_and_write_budget() {
     // session leaves 14 live samples. No packet order or timing is assumed.
     let report = Summary {
         sessions: 1,
+        pauses: 0,
         frames: 35,
         checks: 1,
         suppressed: 20,
@@ -616,6 +617,65 @@ fn mix_ddac37f_matches_windows_summary_and_write_budget() {
         format!("Glance HID write attempts={}", report.expected_attempts())
     );
     assert_eq!(lines.next_back(), Some("ExitCode=0"));
+}
+
+#[test]
+fn pilot_pause_resume_exit_accounts_for_two_entire_device_lifecycles() {
+    let desk = Desk::new(&[
+        (7_000, Event::Pause),
+        (7_100, Event::Power(1, CHARGING)),
+        (14_000, Event::Resume),
+        (16_000, Event::Power(1, CHARGING)),
+        (22_000, Event::Exit),
+    ]);
+    let pilot = crate::pilot_trial::Summary {
+        desk: desk.finish(),
+        actions: Default::default(),
+        setup_notices: 0,
+        resources: Default::default(),
+        win_down_at_end: false,
+    };
+    assert_eq!(pilot.desk.notices, 0);
+    assert_eq!(pilot.desk.end, End::Exit);
+    assert!(pilot.passed());
+    assert_eq!(
+        *desk.gating.borrow(),
+        [(0, true), (7000, false), (14000, true), (22000, false)]
+    );
+    assert_eq!(pilot.expected_attempts(), 2 * (70 + 12 + 1));
+    let saved = crate::pilot_trial::record::summary_text(&pilot, 166);
+    assert!(saved.contains("MX lifecycle | restored=6/6"));
+    assert!(saved.contains("Hardware returns verified=2 mode checks=0 | end=Exit result=MATCH"));
+    assert!(saved.contains("sessions=2 pausesVerified=1 resumes=1 MX returns verified=2"));
+    assert!(saved.ends_with("ExitCode=0"));
+    assert!(crate::pilot_trial::record::summary_text(&pilot, 106).ends_with("ExitCode=1"));
+}
+
+#[test]
+fn exit_or_deadline_while_paused_never_reopens_devices() {
+    for event in [Event::Exit, Event::Timeout, Event::Interrupted] {
+        let desk = Desk::new(&[(7_000, Event::Pause), (12_000, event)]);
+        let state = desk.finish();
+        assert_eq!((state.sessions(), state.pauses()), (1, 1));
+        assert_eq!(state.passed(), event != Event::Interrupted);
+        assert_eq!(*desk.gating.borrow(), [(0, true), (7000, false)]);
+        assert_eq!(desk.devices.borrow()[0].writes.last().unwrap().0, 7000);
+    }
+}
+
+#[test]
+fn failed_return_prevents_pause_acknowledgement_and_reacquisition() {
+    for keyboard in [true, false] {
+        let mut desk = Desk::new(&[(7000, Event::Pause), (8000, Event::Resume)]);
+        desk.fail_finish = !keyboard;
+        // Fail the final GET_MODE readback after the hardware SET.
+        desk.fail_io = keyboard.then_some(10);
+        assert!(desk.simulate().is_none());
+        assert_eq!(*desk.active.borrow(), [(0, true)]);
+        assert_eq!(desk.opened.get(), 1);
+        assert_eq!(desk.finished.get(), 1);
+        assert!(!desk.input.get());
+    }
 }
 
 #[test]
