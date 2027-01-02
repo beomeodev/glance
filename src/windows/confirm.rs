@@ -932,3 +932,34 @@ pub(super) fn confirm_pilot() -> bool {
         ) == IDYES
     }
 }
+
+pub(super) fn confirm_stability() -> bool {
+    // SAFETY: terminated static strings. Only an explicit Yes authorizes the batch.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!(
+                "K100과 MX 안정성을 한 번에 확인합니다. 약 14분, 최대 18분입니다.\r\n\
+                iCUE, G HUB, Logi Options+를 종료하고 작업을 저장하세요.\r\n\
+                터미널과 장치 연결을 유지하세요. 잠금·절전·USB 분리는 하지 마세요.\r\n\
+                측정 중에만 Windows에 자동 절전 연기를 요청합니다.\r\n\r\n\
+                자동 시작 등록·조회·해제를 현재 사용자 레지스트리의 격리된 트랜잭션에서\r\n\
+                검사하고 되돌립니다. 로그인 등록은 남기지 않습니다.\r\n\
+                동일한 Glance를 한 번 더 실행해 중복 실행 차단을 확인합니다.\r\n\r\n\
+                K100 RGB OPX(1B7C) 조명과 Bolt(C548) MX Master 3S(B034) 버튼을\r\n\
+                임시 제어하고 반환한 뒤 다시 연결하는 과정을 10회 반복합니다.\r\n\
+                처음에는 조명이 여러 번 바뀝니다. 뒤로·앞으로·엄지 받침은 제어 중에\r\n\
+                평소 기능이 멈춥니다. 음량·바탕 화면·휠 변경이나 키 입력 전송은 없습니다.\r\n\r\n\
+                마지막 연결에서 2분 대기 후 CPU·메모리·핸들을 10분간 측정합니다.\r\n\
+                추가 조작은 없습니다. 중단하려면 시계 옆 G 메뉴에서 종료하세요.\r\n\
+                결과는 실행 폴더의 Glance-Stability.txt에 덮어씁니다.\r\n\
+                복귀 경고가 뜨면 종료 후 해당 장치만 복구하세요.\r\n\
+                • 키보드 경고 시 Glance-Recover.cmd 실행\r\n\
+                • 마우스 경고 시 바닥 전원 스위치를 끄고 5초 뒤 다시 켜기\r\n\r\n\
+                이 조건으로 시작할까요?"
+            ),
+            w!("Glance · K100과 MX 자동 안정성 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}

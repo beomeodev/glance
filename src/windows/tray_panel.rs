@@ -1,5 +1,5 @@
 //! Pure menu policy shared by the native tray and device-free tests.
-use crate::tray_trial::Event;
+use crate::{stability::CYCLES, tray_trial::Event};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
@@ -32,6 +32,38 @@ pub(super) enum Pilot {
     Resuming,
 }
 
+// Count a reacquisition only when its first frame has been acknowledged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stability {
+    Starting,
+    Active(usize),
+    Pausing(usize),
+    Paused(usize),
+    Resuming(usize),
+}
+
+impl Stability {
+    pub(super) fn label(self) -> String {
+        let (completed, status) = match self {
+            Self::Starting => (0, "장치 준비 중"),
+            Self::Active(CYCLES) => (CYCLES, "준비 2분 · 측정 10분"),
+            Self::Active(n) => (n, "장치 제어 중"),
+            Self::Pausing(n) => (n, "제어 반환 중"),
+            Self::Paused(n) => (n, "제어 반환 확인"),
+            Self::Resuming(n) => (n, "장치 재확인 중"),
+        };
+        format!("자동 재개 {completed}/{CYCLES}회 완료 · {status}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cycle {
+    Frame,
+    Pause,
+    Released,
+    Resume,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     // Hold back the hardware menu until the owner acknowledges the transition.
@@ -40,6 +72,7 @@ pub(super) enum Panel {
     Tuning(Tune),
     Mix,
     Pilot(Pilot),
+    Stability,
     Closing,
 }
 
@@ -107,7 +140,7 @@ impl Panel {
             (Self::Pilot(Pilot::Active), Event::Settings) => Self::Pilot(Pilot::OpeningEditor),
             (Self::Pilot(Pilot::Active), Event::Pause) => Self::Pilot(Pilot::Pausing),
             (Self::Pilot(Pilot::Paused), Event::Resume) => Self::Pilot(Pilot::Resuming),
-            (Self::Pilot(_), _) => self,
+            (Self::Pilot(_) | Self::Stability, _) => self,
             (Self::Tuning(_), Event::Settings) => Self::Tuning(Tune::Editing),
             (Self::Tuning(_), Event::Pause) => Self::Tuning(Tune::Pausing),
             (Self::Tuning(_), Event::Resume) => Self::Tuning(Tune::Resuming),
@@ -122,11 +155,13 @@ impl Panel {
         match command {
             _ if self == Self::Closing => Ok(None),
             0 => Ok(None),
+            1 | 3 | 4 if self == Self::Stability => Ok(None),
             1 | 3 | 4 if self != opened => Ok(None),
             1 => Ok(self.action()),
             2 if matches!(
                 self,
                 Self::Mix
+                    | Self::Stability
                     | Self::Pilot(
                         Pilot::Starting | Pilot::OpeningEditor | Pilot::Editing | Pilot::Resuming
                     )
@@ -149,7 +184,12 @@ impl Panel {
 // Serialize binding with the icon thread's close so an Exit racing startup
 // either rejects the bind or revokes its flag. No I/O while holding the lock.
 #[derive(Clone)]
-pub(super) struct PilotSessions(Arc<Mutex<Binding>>);
+pub(super) struct PilotSessions(Arc<Mutex<Session>>);
+
+struct Session {
+    binding: Binding,
+    progress: Option<Stability>,
+}
 
 enum Binding {
     Ready,
@@ -160,32 +200,72 @@ enum Binding {
 
 impl PilotSessions {
     pub(super) fn new(initial: Panel) -> Self {
-        Self(Arc::new(Mutex::new(
-            if initial == Panel::Pilot(Pilot::Starting) {
+        Self(Arc::new(Mutex::new(Session {
+            binding: if matches!(initial, Panel::Pilot(Pilot::Starting) | Panel::Stability) {
                 Binding::Ready
             } else {
                 Binding::Closed
             },
-        )))
+            progress: (initial == Panel::Stability).then_some(Stability::Starting),
+        })))
     }
 
-    fn binding(&self) -> MutexGuard<'_, Binding> {
+    fn session(&self) -> MutexGuard<'_, Session> {
         self.0.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     pub(super) fn bind(&self) -> Result<Arc<AtomicBool>, ()> {
-        let mut binding = self.binding();
-        if !matches!(*binding, Binding::Ready) {
+        let mut session = self.session();
+        if !matches!(session.binding, Binding::Ready) {
             return Err(());
         }
         let stop = Arc::new(AtomicBool::new(false));
-        *binding = Binding::Bound(stop.clone());
+        session.binding = Binding::Bound(stop.clone());
         Ok(stop)
     }
 
+    pub(super) fn progress(&self) -> Option<Stability> {
+        self.session().progress
+    }
+
+    // The driver returns its own Pause/Resume. Advance the binding and
+    // passive menu atomically with respect to Exit, without sending events.
+    pub(super) fn advance(&self, step: Cycle) -> Result<(), ()> {
+        use Stability::*;
+        let mut session = self.session();
+        let bound = matches!(session.binding, Binding::Bound(_));
+        let next = match (session.progress.ok_or(())?, step) {
+            (Starting, Cycle::Frame) if bound => Active(0),
+            (Active(n), Cycle::Pause) if n < CYCLES => {
+                session.transition(Event::Pause)?;
+                Pausing(n)
+            }
+            (Pausing(n), Cycle::Released) if matches!(session.binding, Binding::Paused) => {
+                Paused(n)
+            }
+            (Paused(n), Cycle::Resume) => {
+                session.transition(Event::Resume)?;
+                Resuming(n)
+            }
+            (Resuming(n), Cycle::Frame) if bound => Active(n + 1),
+            _ => return Err(()),
+        };
+        session.progress = Some(next);
+        Ok(())
+    }
+
     pub(super) fn transition(&self, event: Event) -> Result<(), ()> {
-        let mut binding = self.binding();
-        let next = match (&*binding, event) {
+        let mut session = self.session();
+        if session.progress.is_some() && !matches!(event, Event::Interrupted | Event::Exit) {
+            return Err(());
+        }
+        session.transition(event)
+    }
+}
+
+impl Session {
+    fn transition(&mut self, event: Event) -> Result<(), ()> {
+        let next = match (&self.binding, event) {
             (_, Event::Interrupted | Event::Exit) => Binding::Closed,
             // Editing belongs to the current active interval. Keep its input
             // flag and reader alive without permitting a second binding.
@@ -194,10 +274,10 @@ impl PilotSessions {
             (Binding::Paused, Event::Resume) => Binding::Ready,
             _ => return Err(()),
         };
-        if let Binding::Bound(stop) = &*binding {
+        if let Binding::Bound(stop) = &self.binding {
             stop.store(true, Ordering::Release);
         }
-        *binding = next;
+        self.binding = next;
         Ok(())
     }
 }
@@ -287,6 +367,121 @@ mod tests {
             assert_eq!(panel.request_settings(&tx), Ok(panel));
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stability_only_allows_immediate_exit_and_ignores_manual_or_stale_commands() {
+        let panel = Panel::Stability;
+        let sessions = PilotSessions::new(panel);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        assert_eq!(panel.action(), None);
+        assert_eq!(panel.request_settings(&tx), Ok(panel));
+        assert!(rx.try_recv().is_err());
+        for opened in [panel, Panel::Pilot(Pilot::Active)] {
+            for command in [0, 1, 3, 4] {
+                assert_eq!(panel.select(opened, command), Ok(None));
+            }
+            assert_eq!(panel.select(opened, 2), Ok(Some(Event::Interrupted)));
+        }
+        for active in [true, false] {
+            assert_eq!(panel.acknowledged(Change::Active(active)), None);
+            assert_eq!(panel.acknowledged(Change::Editing(active)), None);
+        }
+        let flag = sessions.bind().unwrap();
+        sessions.advance(Cycle::Frame).unwrap();
+        for event in [Event::Settings, Event::Pause, Event::Resume] {
+            assert_eq!(panel.reserve(event), panel);
+            assert!(sessions.transition(event).is_err());
+        }
+        assert!(!flag.load(Ordering::Acquire));
+        let pilot = PilotSessions::new(Panel::Pilot(Pilot::Starting));
+        let bound = pilot.bind().unwrap();
+        for step in [Cycle::Frame, Cycle::Pause, Cycle::Released, Cycle::Resume] {
+            assert!(pilot.advance(step).is_err());
+        }
+        assert!(!bound.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stability_requires_each_frame_and_verified_release_before_one_fresh_binding() {
+        use Stability::*;
+        let sessions = PilotSessions::new(Panel::Stability);
+        let check = |phase, allowed| {
+            for step in [Cycle::Frame, Cycle::Pause, Cycle::Released, Cycle::Resume] {
+                if Some(step) != allowed {
+                    assert!(
+                        sessions.advance(step).is_err(),
+                        "{phase:?} accepted {step:?}"
+                    );
+                }
+            }
+            assert_eq!(sessions.progress(), Some(phase));
+        };
+        check(Starting, None);
+        let mut flag = sessions.bind().unwrap();
+        check(Starting, Some(Cycle::Frame));
+        sessions.advance(Cycle::Frame).unwrap();
+        for n in 0..CYCLES {
+            check(Active(n), Some(Cycle::Pause));
+            assert!(!flag.load(Ordering::Acquire));
+            sessions.advance(Cycle::Pause).unwrap();
+            assert!(flag.load(Ordering::Acquire));
+            check(Pausing(n), Some(Cycle::Released));
+            assert!(sessions.bind().is_err());
+            sessions.advance(Cycle::Released).unwrap();
+            check(Paused(n), Some(Cycle::Resume));
+            assert!(sessions.bind().is_err());
+            sessions.advance(Cycle::Resume).unwrap();
+            check(Resuming(n), None);
+            let next = sessions.bind().unwrap();
+            assert!(sessions.bind().is_err());
+            assert!(!Arc::ptr_eq(&flag, &next));
+            assert!(flag.load(Ordering::Acquire));
+            flag = next;
+            check(Resuming(n), Some(Cycle::Frame));
+            sessions.advance(Cycle::Frame).unwrap();
+        }
+        check(Active(CYCLES), None);
+        assert!(!flag.load(Ordering::Acquire));
+        assert_eq!(
+            sessions.progress().unwrap().label(),
+            "자동 재개 10/10회 완료 · 준비 2분 · 측정 10분"
+        );
+        sessions.transition(Event::Interrupted).unwrap();
+        assert!(flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stability_stop_closes_every_gap_between_binding_release_and_resume() {
+        // None is a binding attempt before the first frame of each session.
+        let actions = [
+            None,
+            Some(Cycle::Frame),
+            Some(Cycle::Pause),
+            Some(Cycle::Released),
+            Some(Cycle::Resume),
+            None,
+            Some(Cycle::Frame),
+        ];
+        for end in [Event::Interrupted, Event::Exit] {
+            for stop_after in 0..=actions.len() {
+                let sessions = PilotSessions::new(Panel::Stability);
+                let ui = sessions.clone();
+                let mut flags = Vec::new();
+                for &action in &actions[..stop_after] {
+                    match action {
+                        None => flags.push(sessions.bind().unwrap()),
+                        Some(step) => sessions.advance(step).unwrap(),
+                    }
+                }
+                ui.transition(end).unwrap();
+                assert!(flags.iter().all(|flag| flag.load(Ordering::Acquire)));
+                for step in [Cycle::Frame, Cycle::Pause, Cycle::Released, Cycle::Resume] {
+                    assert!(sessions.advance(step).is_err());
+                }
+                assert!(sessions.bind().is_err());
+            }
+        }
     }
 
     #[test]

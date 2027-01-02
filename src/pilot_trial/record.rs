@@ -14,6 +14,14 @@ pub(crate) struct Record {
 
 impl Record {
     pub(crate) fn begin(exe: &Path) -> io::Result<Self> {
+        Self::create(exe, "Glance-Pilot.txt", "pilot")
+    }
+
+    pub(crate) fn stability(exe: &Path) -> io::Result<Self> {
+        Self::create(exe, "Glance-Stability.txt", "stability")
+    }
+
+    fn create(exe: &Path, filename: &str, trial: &str) -> io::Result<Self> {
         let build = option_env!("GLANCE_BUILD")
             .filter(|id| (7..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
             .unwrap_or("dev");
@@ -22,9 +30,9 @@ impl Record {
             .unwrap_or_default()
             .as_secs();
         let record = Self {
-            path: exe.with_file_name("Glance-Pilot.txt"),
+            path: exe.with_file_name(filename),
             header: format!(
-                "Glance {build} / pilot-test\nP6 pilot | K100 + MX | startedUnix={started}"
+                "Glance {build} / {trial}-test\nP6 {trial} | K100 + MX | startedUnix={started}"
             ),
         };
         // A forced exit or reboot leaves this marker in place of the previous result.
@@ -48,7 +56,7 @@ impl Record {
         self.replace(&text)
     }
 
-    fn replace(&self, body: &str) -> io::Result<()> {
+    pub(crate) fn replace(&self, body: &str) -> io::Result<()> {
         let staged = self
             .path
             .with_extension(format!("{}.tmp", std::process::id()));
@@ -189,6 +197,16 @@ mod tests {
         let exe = dir.join("glance.exe");
         let path = dir.join("Glance-Pilot.txt");
         fs::write(&path, "ExitCode=0").unwrap();
+        let stability = Record::stability(&exe).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ExitCode=0");
+        let other = dir.join("Glance-Stability.txt");
+        let marker = fs::read_to_string(&other).unwrap();
+        assert!(marker.contains(" / stability-test\nP6 stability |"));
+        assert!(marker.contains("INCOMPLETE"));
+        stability.replace("Stopped | Startup\nExitCode=1").unwrap();
+        assert!(!fs::read_to_string(&other).unwrap().contains("INCOMPLETE"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_file(other).unwrap();
         let record = Record::begin(&exe).unwrap();
         let marker = fs::read_to_string(&path).unwrap();
         assert!(marker.contains("INCOMPLETE"));

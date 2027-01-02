@@ -43,6 +43,10 @@ impl LiveMeter {
         Self::for_periods((crate::pilot_trial::SECONDS + 30) / PERIOD.as_secs())
     }
 
+    pub(super) fn stability() -> Option<(Self, Sample)> {
+        Self::for_periods((crate::stability::LIMIT_SECS + 30) / PERIOD.as_secs())
+    }
+
     fn for_periods(periods: u64) -> Option<(Self, Sample)> {
         let (stop, cancel) = channel();
         let (send, updates) = channel();

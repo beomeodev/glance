@@ -25,7 +25,7 @@ use std::{
 };
 
 #[derive(Default)]
-struct Results {
+pub(super) struct Results {
     generation: Cell<usize>,
     counts: Cell<Actions>,
     setup_notices: Cell<usize>,
@@ -59,6 +59,7 @@ struct Sources<'a> {
     meter: LiveMeter,
     resources: RefCell<Option<Meter>>,
     audio: PilotAudio,
+    actions_enabled: bool,
     listener: PilotListener<'a>,
     result: &'a Results,
 }
@@ -79,7 +80,9 @@ impl desk_trial::Sources for Sources<'_> {
     fn arm(&self) {
         self.result.armed.set(true);
         self.resources.borrow_mut().get_or_insert_with(Meter::start);
-        self.audio.arm();
+        if self.actions_enabled {
+            self.audio.arm();
+        }
     }
 
     fn suspend(&self) {
@@ -137,7 +140,7 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
     let result = if win_down_detected() {
         Err(ProbeError::WinKeyDownAtStart)
     } else {
-        run(&results)
+        run(&results, None)
     };
     let win_down = match &result {
         Ok(report) => report.win_down_at_end,
@@ -148,31 +151,37 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
             "Win key down detected at exit. Release the Win key and check normal typing before another test."
         );
     }
-    let outcome = result.as_ref().map_err(|error| {
-        // Arming requires a K100 frame ACK. desk_trial propagates a failed
-        // hardware return before any Bolt error from that session.
-        let hardware_verified = results.armed.get() && matches!(error, ProbeError::Bolt(_));
-        let mut reason = record::failure_details(
-            stop_reason(error),
-            results.action_error.into_inner(),
-            results.lifecycle.into_inner(),
-            hardware_verified,
-        );
-        let generation = results.generation.get();
-        if generation > 1 {
-            reason = format!(
-                "session={generation} previous verified pauses={}\n{reason}",
-                generation - 1
-            );
-        }
-        (reason, win_down)
-    });
+    let outcome = result
+        .as_ref()
+        .map_err(|error| (results.failure(error), win_down));
     if record.finish(outcome, report_write_attempts()).is_ok() {
         println!("Pilot report saved beside Glance-Recover.cmd in Glance-Pilot.txt");
     } else {
         eprintln!("Glance-Pilot.txt is incomplete. Use the console result.");
     }
     result
+}
+
+impl Results {
+    pub(super) fn failure(self, error: &ProbeError) -> String {
+        // Arming requires a K100 frame ACK. desk_trial propagates a failed
+        // hardware return before any Bolt error from that session.
+        let hardware_verified = self.armed.get() && matches!(error, ProbeError::Bolt(_));
+        let mut reason = record::failure_details(
+            stop_reason(error),
+            self.action_error.into_inner(),
+            self.lifecycle.into_inner(),
+            hardware_verified,
+        );
+        let generation = self.generation.get();
+        if generation > 1 {
+            reason = format!(
+                "session={generation} previous verified pauses={}\n{reason}",
+                generation - 1
+            );
+        }
+        reason
+    }
 }
 
 // Only fixed action stages and numeric result codes are safe to persist.
@@ -228,7 +237,10 @@ fn stop_reason(error: &ProbeError) -> String {
     .into()
 }
 
-fn run(result: &Results) -> Result<Summary, ProbeError> {
+pub(super) fn run(
+    result: &Results,
+    plan: Option<&super::stability::Plan>,
+) -> Result<Summary, ProbeError> {
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
     super::super::preflight()?;
     let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
@@ -240,18 +252,28 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
         return Err(ProbeError::WinKeyDownAtStart);
     }
     println!("Bolt access | exclusive short + long | no HID reports sent");
-    let mut live = Some(LiveMeter::pilot().ok_or(ProbeError::Sampling)?);
-    let tray = Tray::open_pilot().map_err(ProbeError::Guide)?;
-    let end = Instant::now() + Duration::from_secs(SECONDS);
-    let editor = settings::Editor::pilot(&tray, end, initial).map_err(ProbeError::Settings)?;
-    let menu = Menu {
-        tray,
-        end,
-        editor: Some(editor),
+    let meter_for_run = if plan.is_some() {
+        LiveMeter::stability
+    } else {
+        LiveMeter::pilot
     };
+    let mut live = Some(meter_for_run().ok_or(ProbeError::Sampling)?);
+    let (tray, limit) = if plan.is_some() {
+        (Tray::open_stability(), crate::stability::LIMIT_SECS)
+    } else {
+        (Tray::open_pilot(), SECONDS)
+    };
+    let tray = tray.map_err(ProbeError::Guide)?;
+    let end = Instant::now() + Duration::from_secs(limit);
+    let editor = if plan.is_some() {
+        None
+    } else {
+        Some(settings::Editor::pilot(&tray, end, initial).map_err(ProbeError::Settings)?)
+    };
+    let menu = Menu { tray, end, editor };
     let mut keyboard = None;
     let mut identity = PilotIdentity::default();
-    let run = desk_trial::run(&menu, initial, |generation| {
+    let prepare = |generation| {
         result.begin_session(generation);
         if menu.cancelled() {
             return Err(ProbeError::Cancelled);
@@ -264,7 +286,7 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
         // sampling interval before opening any handles on resume.
         let (meter, first) = live
             .take()
-            .or_else(LiveMeter::pilot)
+            .or_else(meter_for_run)
             .ok_or(ProbeError::Sampling)?;
         if menu.cancelled() {
             return Err(ProbeError::Cancelled);
@@ -309,14 +331,19 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
                 meter,
                 resources: RefCell::default(),
                 audio,
+                actions_enabled: plan.is_none(),
                 listener,
                 result,
             },
         ))
-    });
+    };
+    let run = match plan {
+        Some(plan) => desk_trial::run(&plan.guide(&menu), initial, prepare),
+        None => desk_trial::run(&menu, initial, prepare),
+    };
     let desk = finish(menu, run)?;
     Ok(Summary {
-        require_brightness: true,
+        require_brightness: plan.is_none(),
         desk,
         actions: result.counts.get(),
         setup_notices: result.setup_notices.get(),

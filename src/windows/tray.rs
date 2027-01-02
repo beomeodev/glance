@@ -1,7 +1,7 @@
 //! One native notification icon. Its owner thread also owns the modal menu,
 //! so a menu left open or an unresponsive Explorer cannot delay HID cleanup.
 use super::instance_gate::Requests;
-use super::tray_panel::{Change, Panel, Pilot, PilotSessions, Tune};
+use super::tray_panel::{Change, Cycle, Panel, Pilot, PilotSessions, Tune};
 pub(super) use crate::tray_trial::Event;
 use std::{
     cell::{Cell, OnceCell},
@@ -111,6 +111,10 @@ impl Tray {
         Self::start(Panel::Pilot(Pilot::Starting))
     }
 
+    pub(super) fn open_stability() -> Result<Self, u32> {
+        Self::start(Panel::Stability)
+    }
+
     pub(super) fn open_mix() -> Result<Self, u32> {
         Self::start(Panel::Mix)
     }
@@ -143,7 +147,7 @@ impl Tray {
         // result. A full queue interrupts the trial instead of blocking I/O.
         let capacity = if matches!(
             initial,
-            Panel::Tuning(Tune::Resuming) | Panel::Mix | Panel::Pilot(_)
+            Panel::Tuning(Tune::Resuming) | Panel::Mix | Panel::Pilot(_) | Panel::Stability
         ) {
             8
         } else {
@@ -208,7 +212,29 @@ impl Tray {
     }
 
     pub(super) fn set_active(&self, active: bool) -> Result<(), u32> {
+        if self.pilot.progress().is_some() {
+            return self.cycle(if active {
+                Cycle::Frame
+            } else {
+                Cycle::Released
+            });
+        }
         post(STATUS, usize::from(active))
+    }
+
+    pub(super) fn cycle_pause(&self) -> Result<(), u32> {
+        self.cycle(Cycle::Pause)
+    }
+
+    pub(super) fn cycle_resume(&self) -> Result<(), u32> {
+        self.cycle(Cycle::Resume)
+    }
+
+    fn cycle(&self, step: Cycle) -> Result<(), u32> {
+        if self.interrupted() {
+            return Err(ERROR_CANCELLED);
+        }
+        self.pilot.advance(step).map_err(|_| ERROR_CANCELLED)
     }
 
     pub(super) fn set_editing(&self, editing: bool) -> Result<(), u32> {
@@ -341,6 +367,10 @@ impl Ui {
 
     fn publish(&self, event: Event) -> Result<(), ()> {
         let current = self.panel.get();
+        if current == Panel::Stability {
+            // The only selectable command interrupts directly in popup().
+            return Err(());
+        }
         let reserved = current.reserve(event);
         if matches!(current, Panel::Pilot(_)) {
             // A duplicate editor request or a pause during editing must not
@@ -376,7 +406,7 @@ impl Ui {
         {
             return;
         }
-        let result = menu(hwnd, panel);
+        let result = menu(hwnd, panel, &self.pilot);
         self.menu.set(false);
         if self.stop.load(Ordering::Acquire) {
             return;
@@ -393,8 +423,21 @@ impl Ui {
     }
 }
 
-fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
+fn menu(hwnd: HWND, panel: Panel, pilot: &PilotSessions) -> Result<i32, ()> {
+    let progress;
     let (title, label) = match panel {
+        Panel::Stability => {
+            // Copy the current progress before entering Explorer's modal
+            // menu. No lock or UI acknowledgement can delay device return.
+            progress = pilot
+                .progress()
+                .ok_or(())?
+                .label()
+                .encode_utf16()
+                .chain([0])
+                .collect::<Vec<_>>();
+            (w!("Glance  ·  K100과 MX 안정성 시험"), progress.as_ptr())
+        }
         Panel::Pilot(state) => (
             w!("Glance  ·  K100과 MX  ·  최대 2분"),
             match state {
@@ -427,8 +470,8 @@ fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
     } else {
         MF_STRING | MF_GRAYED
     };
-    // SAFETY: static strings and owned menu. Only a command returned from
-    // TrackPopupMenu is accepted. No WM_COMMAND path to resume the device.
+    // SAFETY: NUL-terminated strings live through the owned menu. Only a
+    // TrackPopupMenu result is accepted. No WM_COMMAND path can resume.
     unsafe {
         let popup = CreatePopupMenu();
         if popup.is_null() {
@@ -526,6 +569,7 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
         Panel::Hardware(Some(true)) => "Glance · 제어 중",
         Panel::Hardware(_) | Panel::Tuning(Tune::Paused) => "Glance · 일시 중지됨",
         Panel::Settings { .. } => "Glance · 설정 시험",
+        Panel::Stability => "Glance · K100과 MX 안정성 시험",
         Panel::Tuning(_) => "Glance · K100 조명",
         Panel::Pilot(Pilot::Starting) => "Glance · K100과 MX 준비 중",
         Panel::Pilot(Pilot::Active | Pilot::OpeningEditor | Pilot::Editing) => {
@@ -734,6 +778,47 @@ mod tests {
         drop(ui);
         assert!(stop.load(Ordering::Acquire));
         assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
+    }
+
+    #[test]
+    fn stability_actions_never_queue_commands_and_exit_overrides_a_full_queue() {
+        let (tx, events) = sync_channel(1);
+        let tray = Tray {
+            events,
+            editor: tx.clone(),
+            stopped: Arc::new(AtomicBool::new(false)),
+            pilot: PilotSessions::new(Panel::Stability),
+            closed: None,
+        };
+        let ui = Ui {
+            tx,
+            stop: tray.stopped.clone(),
+            pilot: tray.pilot.clone(),
+            restarted: 0,
+            panel: Cell::new(Panel::Stability),
+            menu: Cell::new(false),
+        };
+        let (_, first) = tray.pilot_channel().unwrap();
+        assert!(tray.cycle_pause().is_err());
+        tray.set_active(true).unwrap();
+        assert!(ui.publish(Event::Pause).is_err());
+        assert!(!first.load(Ordering::Acquire));
+        tray.cycle_pause().unwrap();
+        assert!(first.load(Ordering::Acquire));
+        assert!(tray.cycle_resume().is_err());
+        tray.set_active(false).unwrap();
+        tray.cycle_resume().unwrap();
+        let (_, second) = tray.pilot_channel().unwrap();
+        tray.set_active(true).unwrap();
+        assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Timeout));
+        ui.tx.try_send(Event::Discarded).unwrap();
+        ui.notify_stop();
+        assert!(second.load(Ordering::Acquire));
+        assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
+        assert!(tray.cycle_pause().is_err());
+        assert!(tray.set_active(false).is_err());
+        assert!(tray.cycle_resume().is_err());
+        assert!(tray.pilot_channel().is_err());
     }
 
     #[test]

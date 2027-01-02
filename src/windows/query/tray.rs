@@ -1,6 +1,7 @@
 //! P6 tray diagnostics. One owner and a fresh acquisition for each resume.
 //! Device cleanup always runs on the owner, never on the tray UI thread.
 mod pilot;
+mod stability;
 use super::{ProbeError, Snapshot, confirm, console, lighting_error, open_command, probe};
 use crate::{
     desk_trial,
@@ -18,6 +19,7 @@ use crate::{
     },
 };
 pub use pilot::pilot_trial;
+pub use stability::{stability_trial, startup_check_request};
 use std::{
     cell::Cell,
     time::{Duration, Instant},

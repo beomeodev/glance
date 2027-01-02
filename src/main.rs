@@ -132,6 +132,12 @@ fn main() -> ExitCode {
         (Some("desktop-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             desktop_test()
         }
+        (Some("stability-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            stability_test()
+        }
+        (Some("startup-check-request"), None) => startup_check_request(),
         (Some("pilot-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             pilot_test()
         }
@@ -176,7 +182,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | instance-test | settings-cycle-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | instance-test | settings-cycle-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | stability-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -221,6 +227,10 @@ use windows_only as desk_test;
 use windows_only as mix_test;
 #[cfg(not(windows))]
 use windows_only as pilot_test;
+#[cfg(not(windows))]
+use windows_only as stability_test;
+#[cfg(not(windows))]
+use windows_only as startup_check_request;
 #[cfg(not(windows))]
 use windows_only as desktop_test;
 
@@ -377,6 +387,27 @@ fn mix_test() -> ExitCode {
         );
     }
     code
+}
+
+#[cfg(windows)]
+fn startup_check_request() -> ExitCode {
+    if glance::windows::startup_check_request() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(windows)]
+fn stability_test() -> ExitCode {
+    println!(
+        "P6 stability | isolated startup check, K100 + MX | 10 automatic releases and reacquisitions, 2 min warmup + 10 min sampling | no input actions | up to 18 min"
+    );
+    tray_lights_result(
+        glance::windows::stability_trial(),
+        |s| (s.expected_attempts(), s.passed()),
+        "Check normal typing, lighting and mouse controls after exit. No repeat needed.",
+    )
 }
 
 #[cfg(windows)]

@@ -9,6 +9,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 const METRICS: [Option<f64>; 3] = [Some(20.), Some(30.), Some(80.)];
@@ -40,6 +41,7 @@ fn pixel(frame: &[u8; REPORT_LEN], index: usize) -> &[u8] {
 
 struct Desk {
     limit: u64,
+    automatic: Option<(Instant, RefCell<crate::stability::Schedule>)>,
     clock: Rc<Cell<u64>>,
     events: RefCell<VecDeque<(u64, Event)>>,
     active: RefCell<Vec<(u64, bool)>>,
@@ -66,6 +68,7 @@ impl Desk {
     fn new(events: &[(u64, Event)]) -> Self {
         Self {
             limit: LIMIT_MS,
+            automatic: None,
             clock: Rc::default(),
             events: RefCell::new(events.iter().copied().collect()),
             active: RefCell::default(),
@@ -86,6 +89,44 @@ impl Desk {
             delay_io: None,
             interrupt_at: None,
             reverted: false,
+        }
+    }
+
+    fn stability(events: &[(u64, Event)]) -> Self {
+        let mut desk = Self::new(events);
+        desk.limit = crate::stability::LIMIT_SECS * 1_000;
+        desk.automatic = Some((Instant::now(), RefCell::default()));
+        desk
+    }
+
+    fn stability_report(&self) -> crate::stability::Report {
+        let desk = self.finish();
+        let automatic = self.automatic.as_ref().unwrap().1.borrow();
+        assert_eq!(automatic.returned(), desk.pauses());
+        let resumed = desk.sessions() - 1;
+        let measurements = if resumed == crate::stability::CYCLES {
+            let &(at, true) = self.active.borrow().last().unwrap() else {
+                panic!("last acquisition must be active");
+            };
+            crate::pilot_metrics::StabilitySummary::scripted(Duration::from_millis(
+                self.clock.get() - at,
+            ))
+        } else {
+            Default::default()
+        };
+        crate::stability::Report {
+            pilot: crate::pilot_trial::Summary {
+                require_brightness: false,
+                desk,
+                actions: Default::default(),
+                setup_notices: 0,
+                resources: Default::default(),
+                win_down_at_end: false,
+            },
+            startup: Ok(()),
+            measurements,
+            releases: vec![Default::default(); resumed],
+            automatic_end: automatic.finished(),
         }
     }
 
@@ -252,7 +293,11 @@ impl Guide for Desk {
     fn wait(&self, ms: u64) -> Result<Event, u32> {
         assert!(ms > 0 && ms <= self.remaining_ms());
         self.waits.set(self.waits.get() + 1);
-        let until = self.clock.get() + ms;
+        let mut until = self.clock.get() + ms;
+        if let Some((start, schedule)) = &self.automatic {
+            let (due, _) = schedule.borrow().timing().unwrap();
+            until = until.min((due - *start).as_millis() as u64);
+        }
         let mut events = self.events.borrow_mut();
         if let Some(&(at, event)) = events.front()
             && at <= until
@@ -263,6 +308,18 @@ impl Guide for Desk {
             return Ok(event);
         }
         self.clock.set(until);
+        if let Some((start, schedule)) = &self.automatic
+            && let Some(step) = schedule
+                .borrow_mut()
+                .advance(*start + Duration::from_millis(until))
+        {
+            use crate::stability::Step;
+            return Ok(match step {
+                Step::Pause => Event::Pause,
+                Step::Resume => Event::Resume,
+                Step::Finish => Event::Exit,
+            });
+        }
         Ok(Event::Timeout)
     }
     fn set_active(&self, active: bool) -> Result<(), u32> {
@@ -272,6 +329,12 @@ impl Guide for Desk {
             self.released();
         }
         self.active.borrow_mut().push((self.clock.get(), active));
+        if let Some((start, schedule)) = &self.automatic {
+            schedule
+                .borrow_mut()
+                .acknowledge(active, *start + Duration::from_millis(self.clock.get()))
+                .unwrap();
+        }
         Ok(())
     }
 }
@@ -1167,6 +1230,92 @@ fn pilot_bb3f114_matches_verified_brightness_change_and_tray_exit() {
         "{sessions}\nExpected HID write attempts=85\nGlance HID write attempts=85\nExitCode=0"
     )));
     assert!(crate::pilot_trial::record::summary_text(&pilot, attempts - 1).ends_with("ExitCode=1"));
+}
+
+#[test]
+fn stability_ten_verified_returns_precede_one_unbroken_settled_measurement() {
+    // Each reader sends one late notice while paused and one after the
+    // successor's first frame. Neither may change the next active session.
+    let stale: Vec<_> = (1..=10)
+        .flat_map(|generation| {
+            let resume = 5_000 * generation as u64;
+            let event = Event::Power(generation, CHARGING);
+            [(resume - 1_000, event), (resume + 1_000, event)]
+        })
+        .collect();
+    let desk = Desk::stability(&stale);
+    let mut report = desk.stability_report();
+    let state = &report.pilot.desk;
+    assert!(report.passed());
+    assert_eq!(state.end, End::Exit);
+    assert_eq!((state.pauses(), state.sessions()), (10, 11));
+    assert_eq!(desk.finished.get(), 11);
+    assert!(!desk.input.get());
+    assert!(desk.events.borrow().is_empty());
+    assert_eq!(state.notices, 0);
+    assert_eq!(state.last, Some(BATTERY));
+    assert_eq!((state.checks, state.frames), (30, 11));
+    // Each 3.5 s hold gets two readings. The final 724 s hold gets
+    // one initial reading and 241 subsequent three-second samples.
+    assert_eq!(state.samples, 10 * 2 + 1 + 241);
+    assert_eq!(state.valid, [262; 3]);
+    assert_eq!(report.measurements.observed(), 600);
+    assert_eq!(desk.clock.get(), 50_000 + 724_000);
+    for (index, device) in desk.devices.borrow().iter().enumerate() {
+        let start = index as u64 * 5_000;
+        let hold = if index == 10 { 724_000 } else { 3_500 };
+        assert_eq!(device.writes[0].0, start);
+        assert_eq!(device.writes.last(), Some(&(start + hold, 2, 0)));
+        assert_eq!(device.frames.len(), 1);
+    }
+    // One full MX lifecycle and K100 return per session, plus readbacks.
+    assert_eq!(report.expected_attempts(), 11 * (70 + 12 + 1) + 30);
+    let text = report.text(943);
+    assert!(text.contains("Hardware returns verified=11 mode checks=30 | end=Exit result=MATCH"));
+    assert!(text.contains("pausesVerified=10 resumes=10 MX returns verified=11"));
+    assert!(text.ends_with("Glance HID write attempts=943\nExitCode=0"));
+    assert!(report.text(942).ends_with("ExitCode=1"));
+    report.releases.pop();
+    assert!(!report.passed());
+}
+
+#[test]
+fn stability_rejects_deadline_early_exit_and_interruption_without_reopening() {
+    // A hard deadline just before the final measurement cannot be treated
+    // as automatic completion even when the underlying pilot was healthy.
+    let mut expired = Desk::stability(&[]);
+    expired.limit = 50_000 + 719_999;
+    let mut report = expired.stability_report();
+    assert_eq!(report.pilot.desk.end, End::Complete);
+    assert!(report.pilot.passed());
+    assert_eq!(report.measurements.observed(), 599);
+    assert!(!report.automatic_end);
+    assert!(!report.passed());
+    report.automatic_end = true;
+    assert!(!report.passed());
+
+    // Even a complete measurement alone cannot certify an early user exit.
+    let early = Desk::stability(&[(50_000 + 722_000, Event::Exit)]);
+    let report = early.stability_report();
+    assert!(report.measurements.complete());
+    assert!(report.pilot.passed());
+    assert!(!report.automatic_end);
+    assert!(
+        report
+            .text(report.expected_attempts())
+            .ends_with("ExitCode=3")
+    );
+
+    for (at, sessions) in [(49_000, 10), (500_000, 11)] {
+        let desk = Desk::stability(&[(at, Event::Interrupted)]);
+        let report = desk.stability_report();
+        assert_eq!(report.pilot.desk.end, End::Interrupted);
+        assert!(!report.passed());
+        assert!(!report.automatic_end);
+        assert_eq!(desk.clock.get(), at);
+        assert_eq!(desk.finished.get(), sessions);
+        assert!(!desk.input.get());
+    }
 }
 
 #[test]

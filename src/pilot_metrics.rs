@@ -3,6 +3,11 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+mod stability;
+#[cfg(windows)]
+pub(crate) use stability::StabilityMeter;
+pub(crate) use stability::StabilitySummary;
+
 #[derive(Clone, Copy)]
 struct Snapshot {
     at: Instant,

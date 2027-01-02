@@ -76,6 +76,10 @@ pub mod settings_trial;
 #[cfg_attr(windows, allow(unsafe_code))]
 mod shortcuts;
 #[cfg(any(windows, test))]
+pub mod stability;
+#[cfg(any(windows, test))]
+mod startup_check;
+#[cfg(any(windows, test))]
 pub mod status_trial;
 #[cfg(any(windows, test))]
 pub mod tray_trial;
