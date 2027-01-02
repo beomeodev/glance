@@ -1,8 +1,8 @@
 {
-  "build": "3ba10f2",
-  "archive": "Glance-P6Thumb-win-x64-3ba10f2.zip",
-  "sha256": "ed3076ba7165caabd315a9984598c73aee9aa8a4e7a12bd0b7a30eb6e672ffe8",
-  "exe": "e0f363912357f6c9b583989b491a627c495105d79d20d81fccbc0cd779301ed0",
+  "build": "ab670a0",
+  "archive": "Glance-P6Access-win-x64-ab670a0.zip",
+  "sha256": "0ade153603debbe1f240ec9b248fcad0998c3ac24b34731e7a1d69f31f729947",
+  "exe": "da19c56f20f869fcfc37a4aa0fefe69750c9bdef38dacf146ff4554dce52f2f3",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
   "test": "pilot-test"
 }
