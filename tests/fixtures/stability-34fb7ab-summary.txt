@@ -1,0 +1,16 @@
+Startup | isolated write/read/remove/rollback=MATCH | duplicate blocked=true | login untested
+Desk | MX=95% Discharging | battery notices=0 charge changes=0 | charging notice seen=false
+Samples=261 valid CPU/RAM/GPU=261/261/261 stale=false | saves=0 frame ACKs=63 suppressed=347
+Hardware returns verified=11 mode checks=30 | end=Exit result=MATCH
+MX setup | skipped notices=0
+Win key down detected | start=false end=false
+Optional actions | volume down=0 up=0 Taskbar.Invoke=0 fromDesktop=0 expired=0 blocked=0 | wheel=Native (no injection)
+Pilot | sessions=11 pausesVerified=10 resumes=10 MX returns verified=11
+Reacquired | verified=10/10 | verified releases=11 | USB unplug and OS sleep untested
+Stability | warmup=120s window=600s period=1s valid=600/600 result=COMPLETE
+Glance mean/p95/max | CPU%=0.02344/0.09826/0.19655 privateMiB=10.748/10.820/10.820
+Observed means | CPU<=0.1% true private<=30MiB true
+Glance handles | start/end/peak=342/342/344 growth=+0
+Batch | automaticEnd=true result=MATCH
+Glance HID write attempts=995
+ExitCode=0

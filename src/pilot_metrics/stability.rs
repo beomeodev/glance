@@ -260,6 +260,19 @@ mod tests {
     }
 
     impl StabilitySummary {
+        // Rounded final-window aggregates only. The earlier pilot self
+        // snapshots cover different intervals and are not part of this set.
+        pub(crate) fn recorded_34fb7ab() -> Self {
+            Self {
+                valid: 600,
+                stats: Some(Stats {
+                    cpu: [0.02344, 0.09826, 0.19655],
+                    memory: [10.748, 10.820, 10.820],
+                    handles: [342, 342, 344],
+                }),
+            }
+        }
+
         // For the scripted device loop only. Drive the same warmup and
         // aggregation as the worker without a real process or wall-clock wait.
         pub(crate) fn scripted(elapsed: Duration) -> Self {

@@ -1233,6 +1233,59 @@ fn pilot_bb3f114_matches_verified_brightness_change_and_tray_exit() {
 }
 
 #[test]
+fn stability_34fb7ab_matches_windows_summary_and_variable_frame_count() {
+    // Keep the scripted lifecycles. Only the final aggregates are available
+    // for the real workload, not the timing of individual gauge changes.
+    let mut report = Desk::stability(&[]).stability_report();
+    let state = &mut report.pilot.desk;
+    state.samples = 261;
+    state.valid = [261; 3];
+    state.live = state.samples - state.sessions();
+    state.frames = 63;
+    state.suppressed = 347;
+    report.measurements = crate::pilot_metrics::StabilitySummary::recorded_34fb7ab();
+    assert_eq!(report.expected_attempts(), 11 * (70 + 12) + 63 + 30);
+    let text = report.text(995);
+    // Compare the console summary without per-session resources, individual
+    // return samples or the extra expected-count line from the file report.
+    let summary = text.lines().filter(|line| {
+        !line.starts_with("Glance self |")
+            && !line.starts_with("Sampled first/last/max |")
+            && !line.starts_with("After return ")
+            && !line.starts_with("Expected HID write attempts=")
+    });
+    let recorded = include_str!("../../tests/fixtures/stability-34fb7ab-summary.txt");
+    assert_eq!(
+        summary.collect::<Vec<_>>(),
+        recorded.lines().collect::<Vec<_>>()
+    );
+    assert!(report.text(994).ends_with("ExitCode=1"));
+}
+
+#[test]
+fn stability_complete_window_does_not_cover_skipped_startup_or_input_actions() {
+    use crate::startup_check::{Error, Reason};
+
+    let mut report = Desk::stability(&[]).stability_report();
+    let attempts = report.expected_attempts();
+    report.startup = Err(Error::Skipped(Reason::ExistingValue));
+    let skipped = report.text(attempts);
+    assert!(skipped.contains("Startup | Skipped(ExistingValue)"));
+    assert!(skipped.contains("automaticEnd=true result=CHECK"));
+    assert!(skipped.ends_with("ExitCode=3"));
+
+    report.startup = Ok(());
+    assert!(report.passed());
+    report.pilot.actions.taskbar = 1;
+    assert!(!report.passed());
+    report.pilot.actions.taskbar = 0;
+    for counts in [[1, 0], [0, 1]] {
+        report.pilot.actions.volume = counts;
+        assert!(!report.passed());
+    }
+}
+
+#[test]
 fn stability_ten_verified_returns_precede_one_unbroken_settled_measurement() {
     // Each reader sends one late notice while paused and one after the
     // successor's first frame. Neither may change the next active session.
