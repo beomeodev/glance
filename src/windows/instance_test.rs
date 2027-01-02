@@ -55,7 +55,7 @@ impl Helper {
             .arg(match kind {
                 Kind::Trial => "instance-request",
                 Kind::Cycle => "settings-cycle-request",
-                Kind::Settings => return Err(ERROR_GEN_FAILURE),
+                Kind::Settings | Kind::Resident => return Err(ERROR_GEN_FAILURE),
             })
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())

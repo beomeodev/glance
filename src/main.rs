@@ -132,6 +132,23 @@ fn main() -> ExitCode {
         (Some("desktop-test"), Some(flag)) if flag == "--confirm-1b7c" && args.next().is_none() => {
             desktop_test()
         }
+        (Some("resident-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            install_resident()
+        }
+        #[cfg(windows)]
+        (None, None) if std::env::args_os().len() == 1 && glance::windows::resident_installed() => {
+            glance::windows::resident_entry(false, false)
+        }
+        #[cfg(windows)]
+        (Some("resident-login"), None) => glance::windows::resident_entry(true, false),
+        #[cfg(windows)]
+        (Some("resident-login-run"), None) => glance::windows::resident_entry(true, true),
+        #[cfg(windows)]
+        (Some("resident-run"), None) => glance::windows::resident_entry(false, true),
+        #[cfg(windows)]
+        (Some("resident-disable-login"), None) => glance::windows::resident_disable_login(),
         (Some("stability-test"), Some(flag))
             if flag == "--confirm-1b7c" && args.next().is_none() =>
         {
@@ -182,7 +199,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | instance-test | settings-cycle-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | stability-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | instance-test | settings-cycle-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | resident-test | stability-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -203,6 +220,8 @@ use windows_only as event_test;
 fn keys_test(_: KeyTrial) -> ExitCode {
     windows_only()
 }
+#[cfg(windows)]
+use glance::windows::install_resident;
 #[cfg(not(windows))]
 use windows_only as pane_test;
 #[cfg(not(windows))]
@@ -229,6 +248,8 @@ use windows_only as mix_test;
 use windows_only as pilot_test;
 #[cfg(not(windows))]
 use windows_only as stability_test;
+#[cfg(not(windows))]
+use windows_only as install_resident;
 #[cfg(not(windows))]
 use windows_only as startup_check_request;
 #[cfg(not(windows))]

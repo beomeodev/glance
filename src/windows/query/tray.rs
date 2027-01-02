@@ -19,6 +19,7 @@ use crate::{
     },
 };
 pub use pilot::pilot_trial;
+pub(in crate::windows) use pilot::run_resident;
 pub use stability::{stability_trial, startup_check_request};
 use std::{
     cell::Cell,

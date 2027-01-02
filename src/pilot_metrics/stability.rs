@@ -50,11 +50,15 @@ impl StabilityMeter {
         self.stop_and_join()
     }
 
+    pub(crate) fn request_stop(&self) {
+        let _ = self.stop.send(());
+    }
+
     fn stop_and_join(&mut self) -> StabilitySummary {
         let Some(worker) = self.worker.take() else {
             return StabilitySummary::default();
         };
-        let _ = self.stop.send(());
+        self.request_stop();
         worker.join().unwrap_or_default()
     }
 }

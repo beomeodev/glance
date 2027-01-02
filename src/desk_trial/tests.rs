@@ -54,8 +54,10 @@ struct Desk {
     gating: RefCell<Vec<(u64, bool)>>,
     waits: Cell<usize>,
     initial: Power,
+    ambient: Option<fn(u64) -> Desktop>,
     lights: Lights,
     fresh: Option<[Option<f64>; 3]>,
+    device_change: Cell<Option<u64>>,
     failed_check_at: Option<u64>,
     fail_finish: bool,
     fail_io: Option<usize>,
@@ -81,8 +83,10 @@ impl Desk {
             gating: RefCell::default(),
             waits: Cell::default(),
             initial: BATTERY,
+            ambient: None,
             lights: lights(80),
             fresh: Some(METRICS),
+            device_change: Cell::default(),
             failed_check_at: None,
             fail_finish: false,
             fail_io: None,
@@ -226,6 +230,22 @@ impl Sources for Feed<'_> {
     fn initial(&self) -> (Power, [Option<f64>; 3]) {
         (self.desk.initial, METRICS)
     }
+    fn topology_changed(&self) -> bool {
+        if self
+            .desk
+            .device_change
+            .get()
+            .is_some_and(|at| self.desk.clock.get() >= at)
+        {
+            self.desk.device_change.take();
+            return true;
+        }
+        false
+    }
+    fn desktop(&self) -> Option<Desktop> {
+        self.desk.ambient.map(|read| read(self.desk.clock.get()))
+    }
+
     fn metrics(&self) -> Option<[Option<f64>; 3]> {
         let now = self.desk.clock.get();
         if now < self.next.get() {
@@ -1383,5 +1403,119 @@ fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
         assert_eq!(report.end, End::Interrupted);
         assert!(!report.passed());
         assert!(!desk.input.get());
+    }
+}
+
+#[test]
+fn resident_idle_transition_wake_lock_and_language_share_one_lighting_frame() {
+    let mut desk = Desk::new(&[(8_000, Event::Exit)]);
+    desk.lights.idle_enabled = true;
+    desk.lights.dim_after_seconds = 2;
+    desk.lights.off_after_seconds = 4;
+    desk.lights.dim_factor_pct = 25;
+    desk.ambient = Some(|at| Desktop {
+        idle_ms: if at < 6_000 { at } else { 0 },
+        language: if at < 6_000 {
+            Language::Korean
+        } else {
+            Language::English
+        },
+        locks: crate::lights::Locks {
+            caps: Some(at >= 6_000),
+            num: None,
+            scroll: None,
+        },
+    });
+    let summary = desk.finish();
+    assert!(summary.passed());
+    let sessions = desk.devices.borrow();
+    let frames = &sessions[0].frames;
+    assert_eq!(frames.len(), 4);
+    assert_eq!(pixel(&frames[0], 4), [32, 80, 160]);
+    assert_eq!(pixel(&frames[1], 4), [8, 20, 40]);
+    assert!((0..193).all(|index| pixel(&frames[2], index) == [0; 3]));
+    assert_eq!(pixel(&frames[3], 30), [0; 3]);
+    assert_ne!(pixel(&frames[3], 4), [0; 3]);
+    assert_eq!(pixel(&frames[3], 57), [160, 0, 20]);
+    assert_eq!(pixel(&frames[3], 97), [32, 80, 160]);
+    assert!(!desk.input.get());
+}
+
+#[test]
+fn resident_eight_hours_of_virtual_time_do_not_resend_identical_frames() {
+    const END: u64 = 8 * 3600 * 1000;
+    let mut desk = Desk::new(&[(END, Event::Exit)]);
+    desk.limit = END + 1_000;
+    desk.lights.idle_enabled = false;
+    desk.ambient = Some(|at| Desktop {
+        idle_ms: at,
+        language: Language::Unknown,
+        locks: Default::default(),
+    });
+    let summary = desk.finish();
+    assert!(summary.passed());
+    assert_eq!(summary.end, End::Exit);
+    assert_eq!(summary.checks, 1199);
+    assert_eq!(summary.frames, 1);
+    assert_eq!(desk.finished.get(), 1);
+    assert!(!desk.input.get());
+}
+
+#[test]
+fn resident_saved_lights_survive_a_verified_pause_and_fresh_activation() {
+    let mut desk = Desk::new(&[
+        (4_000, Event::Settings),
+        (5_000, Event::Saved(lights(40))),
+        (6_000, Event::Pause),
+        (12_000, Event::Resume),
+        (17_000, Event::Exit),
+    ]);
+    desk.ambient = Some(|_| Desktop {
+        idle_ms: 0,
+        language: Language::Korean,
+        locks: Default::default(),
+    });
+    let summary = desk.finish();
+    assert!(summary.passed());
+    assert_eq!((summary.saves, summary.pauses, summary.sessions), (1, 1, 2));
+    let devices = desk.devices.borrow();
+    assert_eq!(devices[0].frames.last(), devices[1].frames.first());
+    assert_eq!(pixel(&devices[1].frames[0], 4), [16, 40, 80]);
+    assert!(
+        desk.gating
+            .borrow()
+            .iter()
+            .all(|&(at, armed)| !(6_000..12_000).contains(&at) || !armed)
+    );
+}
+
+#[test]
+fn resident_device_change_checks_original_handle_with_actions_suspended() {
+    for fail in [true, false] {
+        let mut desk = Desk::new(&[(8_000, Event::Exit)]);
+        desk.ambient = Some(|at| Desktop {
+            idle_ms: at,
+            language: Language::Unknown,
+            locks: Default::default(),
+        });
+        desk.device_change.set(Some(1_010));
+        desk.fail_io = fail.then_some(7);
+        let report = desk.simulate();
+        desk.released();
+        assert_eq!(desk.opened.get(), 1);
+        assert!(!desk.input.get());
+        let io = &desk.devices.borrow()[0];
+        assert_eq!(io.writes[6], (1_250, 2, 0));
+        assert_eq!(io.frames.len(), 1);
+        if fail {
+            assert!(report.is_none());
+            assert_eq!(*desk.gating.borrow(), [(0, true), (1250, false)]);
+        } else {
+            assert!(report.unwrap().passed());
+            assert_eq!(
+                *desk.gating.borrow(),
+                [(0, true), (1250, false), (1250, true), (8000, false)]
+            );
+        }
     }
 }

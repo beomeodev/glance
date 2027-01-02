@@ -1,12 +1,13 @@
-//! One time-limited tray run. A verified brightness change needs a frame ACK.
+//! Shared device owner for the resident, brightness and stability runs.
 //! Mouse actions, pause and resume remain optional.
 use super::{
     LiveMeter, Menu, Power, ProbeError, Sample, Tray, acquire, bolt_probe, confirm, console,
     desk_trial, finish, settings, single_instance,
 };
+use crate::windows::instance_gate::Owner;
 use crate::{
     light_trial::HoldGuide,
-    pilot_metrics::{self, Meter},
+    pilot_metrics::{self, Meter, StabilityMeter, StabilitySummary},
     pilot_trial::{
         Actions, SECONDS, Summary,
         record::{self, Record},
@@ -30,6 +31,7 @@ pub(super) struct Results {
     counts: Cell<Actions>,
     setup_notices: Cell<usize>,
     resources: Cell<pilot_metrics::Summary>,
+    settled: Cell<StabilitySummary>,
     armed: Cell<bool>,
     action_error: OnceCell<String>,
     lifecycle: RefCell<Option<String>>,
@@ -58,8 +60,11 @@ struct Sources<'a> {
     gauges: Sample,
     meter: LiveMeter,
     resources: RefCell<Option<Meter>>,
+    steady: RefCell<Option<StabilityMeter>>,
     audio: PilotAudio,
     actions_enabled: bool,
+    resident: bool,
+    changes: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     listener: PilotListener<'a>,
     result: &'a Results,
 }
@@ -70,6 +75,16 @@ impl desk_trial::Sources for Sources<'_> {
         (self.power, self.gauges)
     }
 
+    fn topology_changed(&self) -> bool {
+        self.changes
+            .as_ref()
+            .is_some_and(|flag| flag.swap(false, std::sync::atomic::Ordering::AcqRel))
+    }
+
+    fn desktop(&self) -> Option<desk_trial::Desktop> {
+        self.resident.then(crate::windows::resident::desktop)
+    }
+
     fn metrics(&self) -> Option<Sample> {
         if let Some(meter) = self.resources.borrow_mut().as_mut() {
             meter.sample();
@@ -78,7 +93,14 @@ impl desk_trial::Sources for Sources<'_> {
     }
 
     fn arm(&self) {
-        self.result.armed.set(true);
+        if !self.result.armed.replace(true) && self.resident {
+            crate::windows::resident::first_frame();
+            if !self.result.settled.get().complete() {
+                // At most one finished observation. Failure to gather optional
+                // statistics cannot interfere with normal mouse operation.
+                self.steady.replace(StabilityMeter::start().ok());
+            }
+        }
         self.resources.borrow_mut().get_or_insert_with(Meter::start);
         if self.actions_enabled {
             self.audio.arm();
@@ -91,6 +113,12 @@ impl desk_trial::Sources for Sources<'_> {
 
     fn disarm(&self) {
         self.audio.disarm();
+        if let Some(meter) = self.steady.borrow().as_ref() {
+            meter.request_stop();
+        }
+        if self.resident {
+            crate::windows::resident::stop_calibration();
+        }
         if let Some(meter) = self.resources.take() {
             let mut resources = self.result.resources.get();
             resources.merge(meter.finish());
@@ -115,6 +143,12 @@ impl desk_trial::Sources for Sources<'_> {
             .audio
             .finish()
             .map_err(|error| self.result.action_failed(error));
+        if let Some(meter) = self.steady.take() {
+            let sample = meter.finish();
+            if sample.observed() >= self.result.settled.get().observed() {
+                self.result.settled.set(sample);
+            }
+        }
         released.map_err(ProbeError::Bolt)?;
         let mut total = self.result.counts.get();
         total.merge(counts?);
@@ -242,33 +276,80 @@ pub(super) fn run(
     plan: Option<&super::stability::Plan>,
 ) -> Result<Summary, ProbeError> {
     let _guard = console::Guard::install().map_err(ProbeError::ConsoleGuard)?;
+    session(result, plan, None)
+}
+
+pub(in crate::windows) fn run_resident(
+    owner: &Owner,
+) -> Result<(Summary, StabilitySummary), (ProbeError, String)> {
+    let results = Results::default();
+    session(&results, None, Some(owner))
+        .map(|summary| (summary, results.settled.get()))
+        .map_err(|e| {
+            let reason = results.failure(&e);
+            (e, reason)
+        })
+}
+
+fn session(
+    result: &Results,
+    plan: Option<&super::stability::Plan>,
+    owner: Option<&Owner>,
+) -> Result<Summary, ProbeError> {
     super::super::preflight()?;
-    let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
-    let mut reserved = Some(PilotReservation::reserve().map_err(ProbeError::Bolt)?);
+    let resident = owner.is_some();
+    let mut reserved = Some(
+        if resident {
+            PilotReservation::resident()
+        } else {
+            PilotReservation::reserve()
+        }
+        .map_err(ProbeError::Bolt)?,
+    );
     if console::interrupted() {
         return Err(ProbeError::Cancelled);
     }
     if win_down_detected() {
         return Err(ProbeError::WinKeyDownAtStart);
     }
-    println!("Bolt access | exclusive short + long | no HID reports sent");
-    let meter_for_run = if plan.is_some() {
+    if !resident {
+        println!("Bolt access | exclusive short + long | no HID reports sent");
+    }
+    let meter_for_run = if resident {
+        LiveMeter::resident
+    } else if plan.is_some() {
         LiveMeter::stability
     } else {
         LiveMeter::pilot
     };
     let mut live = Some(meter_for_run().ok_or(ProbeError::Sampling)?);
-    let (tray, limit) = if plan.is_some() {
-        (Tray::open_stability(), crate::stability::LIMIT_SECS)
+    let (tray, duration) = if let Some(owner) = owner {
+        (
+            Tray::open_resident(owner.listen().map_err(ProbeError::Guide)?),
+            crate::resident::LIFETIME,
+        )
+    } else if plan.is_some() {
+        (
+            Tray::open_stability(),
+            Duration::from_secs(crate::stability::LIMIT_SECS),
+        )
     } else {
-        (Tray::open_pilot(), SECONDS)
+        (Tray::open_pilot(), Duration::from_secs(SECONDS))
     };
     let tray = tray.map_err(ProbeError::Guide)?;
-    let end = Instant::now() + Duration::from_secs(limit);
-    let editor = if plan.is_some() {
-        None
+    let end = Instant::now() + duration;
+    let (editor, initial) = if resident {
+        let (editor, lights) =
+            settings::Editor::resident(&tray, end).map_err(ProbeError::Settings)?;
+        (Some(editor), lights)
     } else {
-        Some(settings::Editor::pilot(&tray, end, initial).map_err(ProbeError::Settings)?)
+        let initial = settings::saved_lights().map_err(ProbeError::Settings)?;
+        let editor = if plan.is_some() {
+            None
+        } else {
+            Some(settings::Editor::pilot(&tray, end, initial).map_err(ProbeError::Settings)?)
+        };
+        (editor, initial)
     };
     let menu = Menu { tray, end, editor };
     let mut keyboard = None;
@@ -311,6 +392,7 @@ pub(super) fn run(
             end,
             PilotSession {
                 identity: &mut identity,
+                resident,
                 generation,
                 stopped,
             },
@@ -330,8 +412,11 @@ pub(super) fn run(
                 gauges,
                 meter,
                 resources: RefCell::default(),
+                steady: RefCell::default(),
                 audio,
                 actions_enabled: plan.is_none(),
+                changes: resident.then(|| menu.tray.device_changes()),
+                resident,
                 listener,
                 result,
             },
@@ -342,8 +427,11 @@ pub(super) fn run(
         None => desk_trial::run(&menu, initial, prepare),
     };
     let desk = finish(menu, run)?;
+    if resident && desk.hardware_early() {
+        return Err(ProbeError::DeviceChanged);
+    }
     Ok(Summary {
-        require_brightness: plan.is_none(),
+        require_brightness: plan.is_none() && !resident,
         desk,
         actions: result.counts.get(),
         setup_notices: result.setup_notices.get(),

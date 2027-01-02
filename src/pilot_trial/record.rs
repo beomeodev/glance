@@ -17,6 +17,11 @@ impl Record {
         Self::create(exe, "Glance-Pilot.txt", "pilot")
     }
 
+    #[cfg(windows)]
+    pub(crate) fn resident(exe: &Path) -> io::Result<Self> {
+        Self::create(exe, "Glance-Resident.txt", "resident")
+    }
+
     pub(crate) fn stability(exe: &Path) -> io::Result<Self> {
         Self::create(exe, "Glance-Stability.txt", "stability")
     }
@@ -127,6 +132,16 @@ pub(crate) fn failure_details(
     reason
 }
 
+pub(crate) fn exit_code(report: &Summary, attempts: usize) -> u8 {
+    if attempts != report.expected_attempts() {
+        1
+    } else if report.passed() {
+        0
+    } else {
+        3
+    }
+}
+
 pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
     let expected = report.expected_attempts();
     // Cancellation can precede acquisition. A completed session only yields
@@ -137,13 +152,7 @@ pub(crate) fn summary_text(report: &Summary, attempts: usize) -> String {
     } else {
         format!("restored={restored}/{restored}")
     };
-    let code = if attempts != expected {
-        1
-    } else if report.passed() {
-        0
-    } else {
-        3
-    };
+    let code = exit_code(report, attempts);
     format!(
         "MX lifecycle | {mx}\n{report}\nExpected HID write attempts={expected}\nGlance HID write attempts={attempts}\nExitCode={code}"
     )

@@ -30,6 +30,8 @@ pub mod light_trial;
 pub mod lights;
 #[cfg(any(windows, test))]
 pub mod live_trial;
+#[cfg(any(windows, test))]
+mod login;
 pub mod metrics;
 #[cfg(any(windows, test))]
 pub mod mix_trial;
@@ -66,6 +68,8 @@ pub mod pilot_trial;
 pub mod probe;
 pub mod properties;
 pub mod reachability;
+#[cfg(any(windows, test))]
+mod resident;
 pub mod rgb;
 pub mod session;
 #[cfg(any(windows, test))]

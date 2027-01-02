@@ -1,7 +1,7 @@
-//! Settings editor trial. The preview uses the ordinary logical lighting
+//! Settings editor sessions. The preview uses the ordinary logical lighting
 //! renderer. This module cannot create a device session or dispatch an action.
 use crate::{
-    config::{Config, ConfigError, NormalAction, Rgb},
+    config::{Config, ConfigError, Lights, NormalAction, Rgb, parse_toml, save_verified},
     lights::{Dashboard, Focus, Key, Language},
 };
 use std::{fmt, fs, io, path::PathBuf};
@@ -197,18 +197,52 @@ impl fmt::Display for Summary {
 
 pub(crate) struct Session {
     file: PathBuf,
-    // None means the preview file did not exist. Never overwrite an
+    format: Format,
+    // None means the file did not exist. Never overwrite an
     // unreadable file or silently recreate one that vanished while editing.
     disk: Option<Config>,
     editing: bool,
     summary: Summary,
 }
 
-fn read(file: &std::path::Path) -> Result<Option<Config>, Error> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Preview,
+    Resident,
+}
+
+/// The resident file carries lighting only. Device access and login are
+/// separate consent decisions and cannot be configured through this file.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Lighting {
+    lights: Lights,
+}
+
+fn read(file: &std::path::Path, format: Format) -> Result<Option<Config>, Error> {
     match fs::symlink_metadata(file) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Ok(meta) if meta.is_file() && meta.len() <= 65_536 => {
-            Config::load(file).map(Some).map_err(Error::File)
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(Error::Location);
+                }
+            }
+            if format == Format::Preview {
+                return Config::load(file).map(Some).map_err(Error::File);
+            }
+            let text = fs::read_to_string(file).map_err(|_| Error::File(ConfigError::Read))?;
+            let Lighting { lights } = parse_toml(&text).map_err(Error::File)?;
+            let config = Config {
+                lights,
+                start_at_login: false,
+                ..Config::default()
+            };
+            config.validate().map_err(Error::File)?;
+            Ok(Some(config))
         }
         _ => Err(Error::File(ConfigError::Read)),
     }
@@ -217,24 +251,34 @@ fn read(file: &std::path::Path) -> Result<Option<Config>, Error> {
 /// A separate process may only use a validated, previously saved preview.
 /// Never substitute the editor's first-run defaults for a missing file.
 pub(crate) fn saved_lights(file: &std::path::Path) -> Result<crate::config::Lights, Error> {
-    Ok(read(file)?.ok_or(Error::Missing)?.lights)
+    Ok(read(file, Format::Preview)?.ok_or(Error::Missing)?.lights)
 }
 
 impl Session {
     pub(crate) fn start(file: PathBuf) -> Result<Self, Error> {
+        Self::new(file, Format::Preview)
+    }
+
+    pub(crate) fn resident(file: PathBuf) -> Result<Self, Error> {
+        Self::new(file, Format::Resident)
+    }
+
+    fn new(file: PathBuf, format: Format) -> Result<Self, Error> {
         Ok(Self {
-            disk: read(&file)?,
+            disk: read(&file, format)?,
+            format,
             file,
             editing: false,
             summary: Summary::default(),
         })
     }
 
-    pub(crate) fn initial_lights(&self) -> Result<crate::config::Lights, Error> {
-        self.disk
-            .as_ref()
-            .map(|config| config.lights)
-            .ok_or(Error::Missing)
+    pub(crate) fn initial_lights(&self) -> Result<Lights, Error> {
+        match (&self.disk, self.format) {
+            (Some(config), _) => Ok(config.lights),
+            (None, Format::Resident) => Ok(self.current().lights),
+            (None, Format::Preview) => Err(Error::Missing),
+        }
     }
 
     fn current(&self) -> Config {
@@ -245,7 +289,7 @@ impl Session {
     }
 
     fn verify(&self) -> Result<(), Error> {
-        if read(&self.file)? != self.disk {
+        if read(&self.file, self.format)? != self.disk {
             return Err(Error::Changed);
         }
         Ok(())
@@ -267,14 +311,26 @@ impl Session {
 
     pub(crate) fn save(&mut self, next: Config) -> Result<(), &'static str> {
         let base = self.current();
-        if !self.editing || Draft::from_config(&next).apply(&base)? != next {
+        if !self.editing
+            || self.format == Format::Resident && next.actions != base.actions
+            || Draft::from_config(&next).apply(&base)? != next
+        {
             return Err("편집할 수 있는 항목만 저장하세요.");
         }
         self.verify()
-            .map_err(|_| "파일이 변경됐습니다. 시험을 다시 여세요.")?;
-        next.save(&self.file)
-            .map_err(|_| "시험 설정 파일을 저장하지 못했습니다.")?;
-        if read(&self.file).ok().flatten().as_ref() != Some(&next) {
+            .map_err(|_| "파일이 변경됐습니다. Glance를 다시 시작하세요.")?;
+        match self.format {
+            Format::Preview => next.save(&self.file),
+            Format::Resident => save_verified(
+                &self.file,
+                &Lighting {
+                    lights: next.lights,
+                },
+                |temp| read(temp, Format::Resident).ok().flatten().as_ref() == Some(&next),
+            ),
+        }
+        .map_err(|_| "설정 파일을 저장하지 못했습니다.")?;
+        if read(&self.file, self.format).ok().flatten().as_ref() != Some(&next) {
             return Err("저장된 설정을 다시 확인하지 못했습니다.");
         }
         self.summary.saves += 1;

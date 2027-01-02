@@ -1,9 +1,9 @@
 //! The editor never opens HID handles, activates apps, runs
-//! commands, registers autostart, or loads the production configuration.
+//! commands or registers autostart. Trials use a separate preview file.
 use super::{
     confirm, console,
     instance_gate::{self, Entry, Kind},
-    settings_window::{self, Outcome},
+    settings_window::{self, LightingMode, Outcome},
     tray::{Event, Tray},
 };
 use crate::{
@@ -20,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const LIMIT: Duration = Duration::from_secs(300);
 
-fn preview_path(create: bool) -> Result<PathBuf, Error> {
+fn settings_dir(children: &[&str], create: bool) -> Result<PathBuf, Error> {
     let mut root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(Error::Location)?);
     let Some(Component::Prefix(prefix)) = root.components().next() else {
         return Err(Error::Location);
@@ -31,7 +31,7 @@ fn preview_path(create: bool) -> Result<PathBuf, Error> {
     {
         return Err(Error::Location);
     }
-    for child in ["Glance", "Tests"] {
+    for child in children {
         root.push(child);
         if create
             && let Err(e) = fs::create_dir(&root)
@@ -44,7 +44,11 @@ fn preview_path(create: bool) -> Result<PathBuf, Error> {
             return Err(Error::Location);
         }
     }
-    Ok(root.join("settings-preview.toml"))
+    Ok(root)
+}
+
+fn preview_path(create: bool) -> Result<PathBuf, Error> {
+    Ok(settings_dir(&["Glance", "Tests"], create)?.join("settings-preview.toml"))
 }
 
 pub(super) fn saved_lights() -> Result<crate::config::Lights, Error> {
@@ -123,20 +127,49 @@ pub(super) struct Editor {
 
 impl Editor {
     pub(super) fn start(tray: &Tray, deadline: Instant) -> Result<(Self, Lights), Error> {
-        let mut session = Session::start(preview_path(false)?)?;
+        Self::persisted(tray, deadline, LightingMode::Trial)
+    }
+
+    pub(super) fn resident(tray: &Tray, deadline: Instant) -> Result<(Self, Lights), Error> {
+        Self::persisted(tray, deadline, LightingMode::Resident)
+    }
+
+    fn persisted(
+        tray: &Tray,
+        deadline: Instant,
+        mode: LightingMode,
+    ) -> Result<(Self, Lights), Error> {
+        let mut session = match mode {
+            LightingMode::Trial => Session::start(preview_path(false)?)?,
+            LightingMode::Resident => {
+                let dir = super::login::app_dir().map_err(Error::Windows)?;
+                Session::resident(dir.parent().ok_or(Error::Location)?.join("settings.toml"))?
+            }
+        };
         let lights = session.initial_lights()?;
+        let present = matches!(mode, LightingMode::Resident).then(|| tray.resident_present());
         let editor = Self::spawn(tray, deadline, move |stop| {
             let base = session.open()?;
             let mut saved = None;
-            let outcome = settings_window::tune(&base, stop, |next| {
-                if stop() {
-                    return Err("시험이 종료되어 저장하지 않았습니다.");
-                }
-                let lights = next.lights;
-                session.save(next)?;
-                saved = Some(lights);
-                Ok(())
-            })
+            let outcome = settings_window::lighting(
+                mode,
+                &base,
+                stop,
+                |next| {
+                    if stop() {
+                        return Err("Glance가 종료되어 저장하지 않았습니다.");
+                    }
+                    let lights = next.lights;
+                    session.save(next)?;
+                    saved = Some(lights);
+                    Ok(())
+                },
+                || {
+                    Ok(present
+                        .as_ref()
+                        .is_some_and(|flag| flag.swap(false, std::sync::atomic::Ordering::AcqRel)))
+                },
+            )
             .map_err(Error::Windows)?;
             Ok(match outcome {
                 Outcome::Saved => Event::Saved(saved.ok_or(Error::State)?),

@@ -26,6 +26,7 @@ pub(super) enum Kind {
     Trial,
     Cycle,
     Settings,
+    Resident,
 }
 
 impl Kind {
@@ -34,6 +35,8 @@ impl Kind {
         match (cfg!(test), self) {
             (false, Self::Trial) => w!("Local\\Glance.Trial.OpenSettings"),
             (false, Self::Cycle) => w!("Local\\Glance.Cycle.OpenSettings"),
+            (false, Self::Resident) => w!("Local\\Glance.Resident.OpenSettings"),
+            (true, Self::Resident) => w!("Local\\Glance.UnitTest.Resident.OpenSettings"),
             (false, Self::Settings) => w!("Local\\Glance.Settings.OpenSettings"),
             (true, Self::Trial) => w!("Local\\Glance.UnitTest.Trial.OpenSettings"),
             (true, Self::Cycle) => w!("Local\\Glance.UnitTest.Cycle.OpenSettings"),
@@ -179,6 +182,7 @@ mod tests {
         assert!(matches!(owner.listen(), Err(ERROR_ALREADY_EXISTS)));
         assert!(matches!(Kind::Settings.forward(), Err(ERROR_NOT_READY)));
         assert!(matches!(Kind::Cycle.forward(), Err(ERROR_NOT_READY)));
+        assert!(matches!(Kind::Resident.forward(), Err(ERROR_NOT_READY)));
         assert!(!requests.take().unwrap());
         for _ in 0..2 {
             assert!(matches!(Kind::Trial.forward(), Ok(Entry::Forwarded)));

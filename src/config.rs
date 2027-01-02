@@ -183,13 +183,17 @@ impl Default for Config {
     }
 }
 
+pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ConfigError> {
+    toml::from_str(text).map_err(|err| {
+        let offset = err.span().map_or(0, |span| span.start);
+        let line = 1 + text.bytes().take(offset).filter(|&b| b == b'\n').count();
+        ConfigError::Format { line }
+    })
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let cfg: Self = toml::from_str(text).map_err(|err| {
-            let offset = err.span().map_or(0, |span| span.start);
-            let line = 1 + text.bytes().take(offset).filter(|&b| b == b'\n').count();
-            ConfigError::Format { line }
-        })?;
+        let cfg: Self = parse_toml(text)?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -284,36 +288,46 @@ impl Config {
 
     /// Caller chooses the local directory. Only replace after validating the staged file.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
         self.validate()?;
-        let text = toml::to_string_pretty(self).map_err(|_| ConfigError::Write)?;
-        let dir = path.parent().ok_or(ConfigError::Write)?;
-        let temp = dir.join(format!(
-            ".glance-{}-{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp).map_err(|_| ConfigError::Write)?;
-        let result = (|| {
-            file.write_all(text.as_bytes())
-                .map_err(|_| ConfigError::Write)?;
-            file.sync_all().map_err(|_| ConfigError::Write)?;
-            drop(file);
-            if Self::load(&temp).as_ref() != Ok(self) {
-                return Err(ConfigError::Write);
-            }
-            fs::rename(&temp, path).map_err(|_| ConfigError::Write)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        save_verified(path, self, |temp| Self::load(temp).as_ref() == Ok(self))
     }
+}
+
+/// Full configs and standalone resident lighting settings both validate
+/// their own schema on disk before replacing the destination.
+pub(crate) fn save_verified(
+    path: &Path,
+    value: &impl Serialize,
+    verify: impl FnOnce(&Path) -> bool,
+) -> Result<(), ConfigError> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let text = toml::to_string_pretty(value).map_err(|_| ConfigError::Write)?;
+    let dir = path.parent().ok_or(ConfigError::Write)?;
+    let temp = dir.join(format!(
+        ".glance-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|_| ConfigError::Write)?;
+    let result = (|| {
+        file.write_all(text.as_bytes())
+            .map_err(|_| ConfigError::Write)?;
+        file.sync_all().map_err(|_| ConfigError::Write)?;
+        drop(file);
+        if !verify(&temp) {
+            return Err(ConfigError::Write);
+        }
+        fs::rename(&temp, path).map_err(|_| ConfigError::Write)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }

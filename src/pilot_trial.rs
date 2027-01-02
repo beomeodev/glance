@@ -23,7 +23,7 @@ pub(crate) enum Action {
 struct Press {
     at: u64,
     action: Action,
-    generation: Option<u8>,
+    generation: Option<u64>,
     foreground: usize,
 }
 
@@ -43,7 +43,7 @@ impl Buttons {
         &mut self,
         bytes: &[u8; 20],
         now: u64,
-        generation: Option<u8>,
+        generation: Option<u64>,
         foreground: impl FnOnce() -> usize,
     ) -> Result<Option<Action>, &'static str> {
         match self.routes.route(bytes) {

@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{SyncSender, TrySendError},
 };
+use std::time::{Duration, Instant};
 
 pub(super) enum Change {
     Active(bool),
@@ -30,6 +31,78 @@ pub(super) enum Pilot {
     Pausing,
     Paused,
     Resuming,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Signal {
+    Lock,
+    Unlock,
+    Suspend,
+    InteractiveWake,
+    Released,
+    Timer,
+}
+
+// Only a pause initiated by a system notification has permission to resume
+// automatically. Waiting for a device and pausing by hand never grant it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Wake {
+    locked: bool,
+    suspended: bool,
+    automatic: bool,
+    deadline: Option<Instant>,
+}
+
+impl Wake {
+    pub(super) fn manual(self) -> bool {
+        !self.locked && !self.suspended && !self.automatic
+    }
+
+    pub(super) fn deadline(self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub(super) fn signal(&mut self, panel: Panel, signal: Signal, now: Instant) -> Option<Event> {
+        match signal {
+            Signal::Lock => self.locked = true,
+            Signal::Unlock => {
+                // Unlocking this session also signals a user return even if
+                // a separate lock or interactive power event was missed.
+                self.suspended = false;
+                self.locked = false;
+            }
+            Signal::Suspend => self.suspended = true,
+            Signal::InteractiveWake => self.suspended = false,
+            Signal::Released | Signal::Timer => {}
+        }
+        if panel == Panel::Closing {
+            self.deadline = None;
+            return None;
+        }
+        if self.locked || self.suspended {
+            self.deadline = None;
+            return match panel {
+                Panel::Pilot(Pilot::Active) => {
+                    self.automatic = true;
+                    Some(Event::Pause)
+                }
+                Panel::Pilot(Pilot::Pausing | Pilot::Paused) => None,
+                // Setup and editor transitions cannot accept a normal Pause.
+                _ => Some(Event::Interrupted),
+            };
+        }
+        if self.automatic && panel == Panel::Pilot(Pilot::Paused) {
+            let due = self.deadline.get_or_insert(now + Duration::from_secs(3));
+            // A stale timer queued before another lock cannot shorten the
+            // delay after the most recent unlock.
+            if matches!(signal, Signal::Timer) && now >= *due {
+                self.deadline = None;
+                self.automatic = false;
+                return Some(Event::Resume);
+            }
+        }
+        None
+    }
 }
 
 // Count a reacquisition only when its first frame has been acknowledged.
@@ -201,10 +274,10 @@ enum Binding {
 impl PilotSessions {
     pub(super) fn new(initial: Panel) -> Self {
         Self(Arc::new(Mutex::new(Session {
-            binding: if matches!(initial, Panel::Pilot(Pilot::Starting) | Panel::Stability) {
-                Binding::Ready
-            } else {
-                Binding::Closed
+            binding: match initial {
+                Panel::Pilot(Pilot::Starting) | Panel::Stability => Binding::Ready,
+                Panel::Pilot(Pilot::Paused) => Binding::Paused,
+                _ => Binding::Closed,
             },
             progress: (initial == Panel::Stability).then_some(Stability::Starting),
         })))
@@ -285,6 +358,139 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_wake_waits_for_owner_both_notifications_and_full_delay() {
+        use Panel::Pilot as P;
+        use Pilot::*;
+        use Signal::*;
+        // A wake or unlock can arrive before the owner acknowledges return.
+        for (first, second, release_at) in
+            [(Lock, Suspend, 0), (Lock, Suspend, 1), (Suspend, Lock, 2)]
+        {
+            let mut wake = Wake::default();
+            let mut now = Instant::now();
+            let owner = PilotSessions::new(P(Starting));
+            let input = owner.bind().unwrap();
+            assert!(wake.manual());
+            let event = wake.signal(P(Active), first, now).unwrap();
+            assert_eq!(event, Event::Pause);
+            owner.transition(event).unwrap();
+            assert!(input.load(Ordering::Acquire));
+            let mut panel = P(Pausing);
+            assert_eq!(wake.signal(panel, second, now), None);
+            let mut signals = vec![InteractiveWake, Unlock];
+            signals.insert(release_at, Released);
+            for signal in signals {
+                now += Duration::from_secs(5);
+                assert_eq!(wake.deadline(), None);
+                assert!(!wake.manual());
+                assert!(owner.bind().is_err());
+                assert_eq!(wake.signal(panel, Timer, now), None);
+                if matches!(signal, Released) {
+                    panel = panel.acknowledged(Change::Active(false)).unwrap();
+                }
+                assert_eq!(wake.signal(panel, signal, now), None);
+            }
+            let due = now + Duration::from_secs(3);
+            assert_eq!(wake.deadline(), Some(due));
+            assert_eq!(
+                wake.signal(panel, Timer, due - Duration::from_millis(1)),
+                None
+            );
+            assert!(!wake.manual());
+            let resume = wake.signal(panel, Timer, due).unwrap();
+            assert_eq!(resume, Event::Resume);
+            owner.transition(resume).unwrap();
+            assert!(input.load(Ordering::Acquire));
+            assert!(!owner.bind().unwrap().load(Ordering::Acquire));
+            assert_eq!(wake.signal(panel, Timer, due), None);
+            assert!(wake.manual());
+        }
+    }
+
+    #[test]
+    fn resident_user_unlock_after_sleep_can_replace_missing_interactive_wake() {
+        use Signal::*;
+        let now = Instant::now();
+        let paused = Panel::Pilot(Pilot::Paused);
+        for evidence in [Lock, Timer] {
+            let mut wake = Wake::default();
+            assert_eq!(
+                wake.signal(Panel::Pilot(Pilot::Active), Suspend, now),
+                Some(Event::Pause)
+            );
+            assert_eq!(wake.signal(paused, Released, now), None);
+            assert_eq!(wake.signal(paused, evidence, now), None);
+            assert_eq!(wake.deadline(), None);
+            assert_eq!(wake.signal(paused, Unlock, now), None);
+            assert_eq!(
+                wake.signal(paused, Timer, now + Duration::from_secs(3)),
+                Some(Event::Resume)
+            );
+        }
+    }
+
+    #[test]
+    fn resident_lock_cancels_pending_resume_and_late_timer_cannot_rearm_after_exit() {
+        use Signal::*;
+        let mut wake = Wake::default();
+        let now = Instant::now();
+        let paused = Panel::Pilot(Pilot::Paused);
+        assert_eq!(
+            wake.signal(Panel::Pilot(Pilot::Active), Lock, now),
+            Some(Event::Pause)
+        );
+        assert_eq!(wake.signal(paused, Released, now), None);
+        assert_eq!(wake.signal(paused, Unlock, now), None);
+        let stale = wake.deadline().unwrap();
+        assert_eq!(wake.signal(paused, Suspend, now), None);
+        assert_eq!(wake.deadline(), None);
+        assert_eq!(wake.signal(paused, InteractiveWake, stale), None);
+        assert_eq!(wake.signal(paused, Timer, stale), None);
+        assert_eq!(
+            wake.signal(Panel::Closing, Timer, stale + Duration::from_secs(4)),
+            None
+        );
+        assert_eq!(wake.deadline(), None);
+    }
+
+    #[test]
+    fn resident_never_auto_resumes_a_manual_pause_or_waiting_icon() {
+        use Signal::*;
+        let now = Instant::now();
+        let paused = Panel::Pilot(Pilot::Paused);
+        let sessions = PilotSessions::new(paused);
+        for phase in [Pilot::Pausing, Pilot::Paused] {
+            let mut wake = Wake::default();
+            for signal in [Lock, Suspend, InteractiveWake, Unlock, Released, Timer] {
+                assert_eq!(wake.signal(Panel::Pilot(phase), signal, now), None);
+                assert_eq!(wake.deadline(), None);
+                assert!(sessions.bind().is_err());
+            }
+            assert!(wake.manual());
+        }
+        let resume = paused.select(paused, 1).unwrap().unwrap();
+        assert_eq!(resume, Event::Resume);
+        sessions.transition(resume).unwrap();
+        assert!(sessions.transition(resume).is_err());
+    }
+
+    #[test]
+    fn resident_suspending_during_setup_or_editing_interrupts_instead_of_resuming() {
+        use Pilot::*;
+        for phase in [Starting, Resuming, OpeningEditor, Editing] {
+            for signal in [Signal::Suspend, Signal::Lock] {
+                let mut wake = Wake::default();
+                assert_eq!(
+                    wake.signal(Panel::Pilot(phase), signal, Instant::now()),
+                    Some(Event::Interrupted),
+                );
+                assert_eq!(wake.deadline(), None);
+                assert!(!wake.manual());
+            }
+        }
+    }
 
     #[test]
     fn instance_154bf03_routes_two_completed_launches_to_one_editor() {

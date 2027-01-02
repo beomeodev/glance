@@ -26,6 +26,7 @@ use std::{
 pub(in crate::windows) struct PilotSession<'a> {
     pub(in crate::windows) identity: &'a mut PilotIdentity,
     pub(in crate::windows) generation: usize,
+    pub(in crate::windows) resident: bool,
     pub(in crate::windows) stopped: Arc<AtomicBool>,
 }
 
@@ -49,6 +50,7 @@ impl<'a> PilotListener<'a> {
     ) -> Result<(Power, Self), BoltError> {
         let PilotSession {
             identity,
+            resident,
             generation,
             stopped,
         } = session;
@@ -90,6 +92,7 @@ impl<'a> PilotListener<'a> {
                 };
                 let observation = Observation {
                     end,
+                    resident,
                     generation,
                     stopped: reader_stop,
                     tx,
@@ -161,6 +164,7 @@ impl<'a> PilotListener<'a> {
 }
 
 struct Observation {
+    resident: bool,
     end: Instant,
     generation: usize,
     stopped: Arc<AtomicBool>,
@@ -181,6 +185,7 @@ impl Observation {
             .map_err(|_| BoltError::Worker)?;
         let Self {
             end,
+            resident,
             generation,
             stopped,
             tx,
@@ -200,6 +205,7 @@ impl Observation {
             input,
             end + Duration::from_secs(1),
             true,
+            resident,
             move |packet| {
                 let _keep_alive = &lifetime;
                 if stopped.load(Ordering::Acquire) || console::interrupted() {

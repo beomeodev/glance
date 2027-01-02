@@ -20,7 +20,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
     time::{Duration, Instant},
@@ -33,14 +33,14 @@ use windows_sys::Win32::{
 
 // Even states wait for the K100 acknowledgement, odd states permit input.
 // Each mode checkpoint retires the old generation. CLOSED is irreversible.
-const CLOSED: u8 = u8::MAX;
+use crate::resident::{CLOSED, transition};
 const MAX_AGE: Duration = Duration::from_millis(750);
-type Click<T> = (T, u8, Instant);
+type Click<T> = (T, u64, Instant);
 
 struct Gate {
     end: Instant,
     stopped: Arc<AtomicBool>,
-    state: AtomicU8,
+    state: AtomicU64,
     wake: OwnedHandle,
 }
 
@@ -54,7 +54,7 @@ impl Gate {
         Ok(Self {
             end,
             stopped,
-            state: AtomicU8::new(0),
+            state: AtomicU64::new(0),
             wake: unsafe { OwnedHandle::from_raw_handle(raw) },
         })
     }
@@ -66,7 +66,7 @@ impl Gate {
             && Instant::now() < self.end
     }
 
-    fn generation(&self) -> Option<u8> {
+    fn generation(&self) -> Option<u64> {
         if !self.live() {
             return None;
         }
@@ -78,7 +78,7 @@ impl Gate {
         let _ = self
             .state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                (old != CLOSED && (old % 2 == 1) != active).then(|| old + 1)
+                transition(old, active)
             });
     }
 
@@ -90,7 +90,10 @@ impl Gate {
     // Service the STA and the popup without a periodic timer. The only
     // timeouts are the current indicator deadline and the session limit.
     fn wait(&self, until: Instant) -> Result<(), BoltError> {
-        let ms = until.saturating_duration_since(Instant::now()).as_millis() as u32;
+        let ms = until
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(u128::from(u32::MAX - 1)) as u32;
         // SAFETY: one owned auto-reset event. Pump only this thread's queue.
         unsafe {
             if MsgWaitForMultipleObjectsEx(
@@ -125,11 +128,11 @@ pub(super) struct Queue<T> {
 }
 
 impl<T> Queue<T> {
-    pub(super) fn generation(&self) -> Option<u8> {
+    pub(super) fn generation(&self) -> Option<u64> {
         self.gate.generation()
     }
 
-    fn post(&self, action: T, generation: u8, at: Instant, optional: bool) -> bool {
+    fn post(&self, action: T, generation: u64, at: Instant, optional: bool) -> bool {
         if self.generation() == Some(generation)
             && self.tx.try_send((action, generation, at)).is_ok()
             && self.gate.signal()
@@ -253,7 +256,7 @@ pub(super) type Clicks = Queue<Action>;
 pub(super) type Audio = Worker<Action, AudioResult>;
 
 impl Clicks {
-    pub(super) fn send(&self, action: Action, generation: u8) -> bool {
+    pub(super) fn send(&self, action: Action, generation: u64) -> bool {
         self.post(action, generation, Instant::now(), false)
     }
 }
@@ -341,7 +344,7 @@ impl PilotClicks {
     pub(super) fn send(
         &self,
         action: PilotAction,
-        generation: u8,
+        generation: u64,
         foreground: Option<desktop::Foreground>,
     ) -> bool {
         let request = match action {

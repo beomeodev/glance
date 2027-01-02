@@ -42,6 +42,7 @@ pub(super) fn observe(
         input,
         deadline,
         true,
+        false,
         move |packet| {
             let _keep_alive = &lifetime;
             match routes.route(packet) {

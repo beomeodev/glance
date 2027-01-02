@@ -1,10 +1,10 @@
 # Glance
 
-**키보드를 내려다보면 입력 언어, PC 부하, 마우스 잔량과 원격 접속 상태를 알 수 있다.**
+**K100 키보드 조명으로 입력 언어, PC 부하와 마우스 잔량을 확인한다.**
 
 Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Logi Bolt USB 수신기로 연결한 Logitech MX Master 3S를 함께 관리하는 경량 도구. 세벌식으로 입력할 때는 숫자열까지 파란색, 영어로 입력할 때는 알파벳과 스페이스바만 주황색으로 표시한다.
 
-> P0·P1의 Rust 코어와 모의 시험을 마쳤다. Windows에서 K100 1B7C와 Bolt 연결 MX Master 3S로 조명, 입력과 일부 Windows 동작을 확인했다. [단계별 검증 현황](docs/PLAN.md)에 기기별 결과와 남은 작업을 정리했다. 한 프로세스로 상주하는 앱과 장치 복구, 메모리·CPU 목표는 검증 전이다. 제조사 앱은 아직 제거하지 않는다.
+**[상주판 설치와 복구](docs/P6-RESIDENT.md)** · 트레이 G에서 조명 설정 저장, 일시 중지·재개, 선택형 로그인 자동 시작과 종료를 제공한다. 이전 [10분 실기 시험](docs/P6-STABILITY.md#34fb7ab-실기-결과)에서 두 장치 복귀와 자원 목표를 확인했다. 새 상주판의 로그인, 절전·재연결과 장기 사용은 실기 확인 전이다. G키·다이얼 동작과 원격 셸 연동은 별도 개발 항목이다.
 
 [설정 데모 원본](demo/glance.html) · [제품 명세](PRD.md) · [기능별 인수 조건](FEATUREMAP.md) · [구조와 데이터 흐름](ARCHITECTURE.md) · [개발·성능 검증 계획](docs/PLAN.md)
 
@@ -12,7 +12,7 @@ Windows에서 Corsair K100 RGB OPX(USB `1B1C:1B7C`)와 Logi Bolt USB 수신기�
 
 [Glance-Test.cmd 받기](https://github.com/beomeodev/glance/releases/download/win-test-a34ec26/Glance-Test.cmd) · [시험 방법과 복구](docs/WINDOWS-TEST.md)
 
-처음 한 번만 CMD를 받아 둔다. 이후에는 iCUE를 정상 종료하고 같은 파일을 더블클릭한다. 실행기가 지정된 시험 빌드를 받아 검증하고 키보드 사전 검사를 실행한다. [Bolt 수신기 조회](docs/P4-BOLT.md) 때도 이 검사를 거치며 Logi Options+도 종료해 둔다. 서명되지 않은 Windows 11 x64 개발용 시험이다.
+처음 한 번만 CMD를 받아 둔다. 설치 전 iCUE, G HUB와 Logi Options+를 정상 종료하고 같은 파일을 더블클릭한다. 실행기가 지정된 시험 빌드를 받아 검증하고 키보드 사전 검사를 실행한다. [Bolt 수신기 조회](docs/P4-BOLT.md) 때도 이 검사를 거치며 Logi Options+도 종료해 둔다. 서명되지 않은 Windows 11 x64 개발용 시험이다.
 
 ## 개발과 검증
 

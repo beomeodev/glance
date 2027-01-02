@@ -27,6 +27,115 @@ impl Drop for Folder {
 }
 
 #[test]
+fn resident_first_start_and_cancel_are_read_only_then_saves_only_lighting() {
+    let f = Folder::new();
+    let path = f.0.join("settings.toml");
+    let mut preview = Config::default();
+    preview.lights.brightness_pct = 17;
+    preview.save(&f.path()).unwrap();
+    let mut app = Session::resident(path.clone()).unwrap();
+    assert_eq!(app.initial_lights(), Ok(Config::default().lights));
+    let defaults = app.open().unwrap();
+    assert!(!defaults.start_at_login);
+    let mut draft = Draft::from_config(&defaults);
+    draft.brightness = "42".into();
+    draft.white = "7".into();
+    draft.idle = false;
+    draft.dim_seconds = "5".into();
+    draft.dim_factor = "20".into();
+    draft.off_seconds = "30".into();
+    app.cancel(true).unwrap();
+    assert!(!path.exists());
+    assert_eq!(app.open().unwrap(), defaults);
+    let saved = draft.apply(&defaults).unwrap();
+    app.save(saved.clone()).unwrap();
+    let disk = fs::read_to_string(&path).unwrap();
+    let parsed: toml::Table = toml::from_str(&disk).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(parsed.contains_key("lights"));
+    assert_eq!(app.open().unwrap(), saved);
+    app.cancel(true).unwrap();
+    let mut reopened = Session::resident(path.clone()).unwrap();
+    assert_eq!(reopened.initial_lights(), Ok(saved.lights));
+    let mut second = reopened.open().unwrap();
+    second.lights.brightness_pct = 80;
+    reopened.save(second.clone()).unwrap();
+    assert_eq!(
+        Session::resident(path).unwrap().initial_lights(),
+        Ok(second.lights)
+    );
+    assert_eq!(Config::load(&f.path()), Ok(preview));
+}
+
+#[test]
+fn rejected_staged_lighting_never_replaces_the_live_file_or_leaves_a_temp() {
+    let f = Folder::new();
+    let path = f.0.join("settings.toml");
+    let mut app = Session::resident(path.clone()).unwrap();
+    let mut current = app.open().unwrap();
+    current.lights.brightness_pct = 44;
+    app.save(current.clone()).unwrap();
+    let original = fs::read(&path).unwrap();
+    let replacement = Lighting {
+        lights: Config::default().lights,
+    };
+    let result = save_verified(&path, &replacement, |stage| {
+        assert_ne!(stage, path);
+        assert_eq!(
+            read(stage, Format::Resident).unwrap().unwrap().lights,
+            replacement.lights
+        );
+        false
+    });
+    assert_eq!(result, Err(ConfigError::Write));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(app.open().unwrap(), current);
+    assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+}
+
+#[test]
+fn resident_cannot_save_hidden_options_or_replace_invalid_or_changed_files() {
+    let f = Folder::new();
+    let path = f.0.join("settings.toml");
+    let mut app = Session::resident(path.clone()).unwrap();
+    let base = app.open().unwrap();
+    let mut edited = base.clone();
+    edited.actions.normal[0] = NormalAction::None;
+    assert!(app.save(edited).is_err());
+    let mut edited = base.clone();
+    edited.start_at_login = true;
+    assert!(app.save(edited).is_err());
+    let mut edited = base.clone();
+    edited.lights.charge_half_period_ms += 1;
+    assert!(app.save(edited).is_err());
+    assert!(!path.exists());
+    let mut bad_lights = base.lights;
+    bad_lights.brightness_pct = 101;
+    let good = toml::to_string(&Lighting {
+        lights: base.lights,
+    })
+    .unwrap();
+    for text in [
+        toml::to_string(&base).unwrap(),
+        format!("start_at_login = true\n{good}"),
+        format!("{good}\n[devices]\nenable_mouse_control = false\n"),
+        toml::to_string(&Lighting { lights: bad_lights }).unwrap(),
+        "[lights]\nbrightness_pct = 30".into(),
+    ] {
+        fs::write(&path, &text).unwrap();
+        assert!(matches!(
+            Session::resident(path.clone()),
+            Err(Error::File(_))
+        ));
+        assert!(app.save(base.clone()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    fs::write(&path, &good).unwrap();
+    assert!(app.save(base).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), good);
+}
+
+#[test]
 fn apply_reads_only_saved_lights_and_never_creates_or_repairs_a_preview() {
     let folder = Folder::new();
     let path = folder.path();

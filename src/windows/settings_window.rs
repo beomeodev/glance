@@ -50,11 +50,18 @@ pub(super) enum Outcome {
     Interrupted,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum LightingMode {
+    Trial,
+    Resident,
+}
+
 #[derive(Default, Clone, Copy)]
 enum Mode {
     #[default]
     Preview,
     Tune,
+    Resident,
     Pilot,
     Instance {
         received: bool,
@@ -68,8 +75,13 @@ impl Mode {
     fn size(self) -> (i32, i32) {
         match self {
             Self::Pilot => (480, 244),
+            Self::Resident => (480, 444),
             _ => (WIDTH, HEIGHT),
         }
+    }
+
+    fn has_presets(self) -> bool {
+        matches!(self, Self::Pilot | Self::Resident)
     }
 
     fn automatic(self) -> bool {
@@ -78,7 +90,7 @@ impl Mode {
 
     fn palette(self, draft: &Draft, config: &Config) -> Option<[[u8; 3]; 3]> {
         match self {
-            Self::Pilot => None,
+            Self::Pilot | Self::Resident => None,
             _ => draft.preview(config),
         }
     }
@@ -157,7 +169,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         signal(Action::Save)
                     }
                     (_, BN_CLICKED)
-                        if matches!(VIEW.get().mode, Mode::Pilot)
+                        if VIEW.get().mode.has_presets()
                             && PRESETS.contains(&(id as i32))
                             && lp != 0
                             && lp as HWND == GetDlgItem(hwnd, id as i32) =>
@@ -325,6 +337,7 @@ impl Window {
                 match mode {
                     Mode::Preview => w!("Glance  ·  설정 미리보기"),
                     Mode::Tune => w!("Glance  ·  K100 밝기 조절"),
+                    Mode::Resident => w!("Glance  ·  키보드 조명"),
                     Mode::Pilot => w!("Glance  ·  K100 임시 밝기 조절"),
                     Mode::Instance { .. } => w!("Glance  ·  중복 실행 확인"),
                     Mode::Cycle { .. } => w!("Glance  ·  설정 창 반복 확인"),
@@ -432,9 +445,15 @@ impl Window {
                 )?;
                 return Ok(());
             }
+            let resident = matches!(mode, Mode::Resident);
+            let white = if resident {
+                "측면·다이얼 백색 밝기"
+            } else {
+                "미할당 백색 강도"
+            };
             for (i, (name, value, unit)) in [
                 ("전체 밝기", draft.brightness.as_str(), "%"),
-                ("미할당 백색 강도", &draft.white, "%"),
+                (white, &draft.white, "%"),
                 ("유휴 시 조명 절전", "", ""),
                 ("감광 시작 시간", &draft.dim_seconds, "초"),
                 ("감광 시 상대 밝기", &draft.dim_factor, "%"),
@@ -444,7 +463,11 @@ impl Window {
             .enumerate()
             {
                 let id = FIRST + i as i32;
-                let y = 132 + 38 * i as i32;
+                let y = if resident {
+                    [101, 139, 200, 238, 276, 314][i]
+                } else {
+                    132 + 38 * i as i32
+                };
                 if id == IDLE {
                     let check = child(
                         w!("BUTTON"),
@@ -465,7 +488,36 @@ impl Window {
                     )?;
                     SendMessageW(field, LIMIT_TEXT, 24, 0);
                     child(w!("STATIC"), unit, 0, 0, [292, y + 3, 28, 24])?;
+                    if resident && id == FIRST {
+                        for (j, pct) in PRESETS.into_iter().enumerate() {
+                            child(
+                                w!("BUTTON"),
+                                &format!("{pct}%"),
+                                WS_TABSTOP,
+                                pct,
+                                [318 + j as i32 * 72, y - 2, 64, 30],
+                            )?;
+                        }
+                    }
                 }
+            }
+            if resident {
+                child(w!("STATIC"), "전체 밝기 기준", 0, 0, [322, 142, 132, 24])?;
+                child(
+                    w!("BUTTON"),
+                    "저장",
+                    WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+                    IDOK,
+                    [360, 395, 94, 34],
+                )?;
+                child(
+                    w!("BUTTON"),
+                    "취소",
+                    WS_TABSTOP,
+                    IDCANCEL,
+                    [254, 395, 94, 34],
+                )?;
+                return Ok(());
             }
             for (i, &selected) in draft.normal.iter().enumerate() {
                 let y = 132 + 38 * i as i32;
@@ -564,11 +616,13 @@ impl Window {
             if matches!(VIEW.get().mode, Mode::Pilot) {
                 return Ok(pilot_draft(original, number(FIRST)?));
             }
-            let mut normal = [0; 6];
-            for (i, selection) in normal.iter_mut().enumerate() {
-                *selection = SendMessageW(control(G1 + i as i32)?, CB_GETCURSEL, 0, 0) as usize;
-                if *selection >= ACTIONS.len() {
-                    return Err(ERROR_GEN_FAILURE);
+            let mut normal = original.normal;
+            if !matches!(VIEW.get().mode, Mode::Resident) {
+                for (i, selection) in normal.iter_mut().enumerate() {
+                    *selection = SendMessageW(control(G1 + i as i32)?, CB_GETCURSEL, 0, 0) as usize;
+                    if *selection >= ACTIONS.len() {
+                        return Err(ERROR_GEN_FAILURE);
+                    }
                 }
             }
             Ok(Draft {
@@ -648,7 +702,7 @@ impl Window {
                 if msg.message == WM_KEYDOWN
                     && msg.hwnd == self.hwnd
                     && msg.wParam == VK_ESCAPE as usize
-                    && (VIEW.get().mode.automatic() || matches!(VIEW.get().mode, Mode::Pilot))
+                    && (VIEW.get().mode.automatic() || VIEW.get().mode.has_presets())
                 {
                     signal(Action::Cancel);
                     break;
@@ -869,12 +923,18 @@ pub(super) fn edit(
     show(Mode::Preview, config, stop, save, request)
 }
 
-pub(super) fn tune(
+pub(super) fn lighting(
+    mode: LightingMode,
     config: &Config,
     stop: impl Fn() -> bool,
     save: impl FnMut(Config) -> Result<(), &'static str>,
+    request: impl FnMut() -> Result<bool, u32>,
 ) -> Result<Outcome, u32> {
-    show(Mode::Tune, config, stop, save, || Ok(false))
+    let mode = match mode {
+        LightingMode::Trial => Mode::Tune,
+        LightingMode::Resident => Mode::Resident,
+    };
+    show(mode, config, stop, save, request)
 }
 
 /// The owner applies the validated brightness to the running session only.
@@ -900,11 +960,7 @@ fn show(
     let _awareness = Awareness::system()?;
     let original = Draft::from_config(config);
     let window = Window::create(mode, config, &original)?;
-    let poll_ms = if matches!(mode, Mode::Pilot) {
-        100
-    } else {
-        500
-    };
+    let poll_ms = if mode.has_presets() { 100 } else { 500 };
     while !stop() {
         let action = window.wait(poll_ms)?;
         if action == Action::Stop || stop() {
@@ -958,6 +1014,11 @@ fn draw(dc: HDC, view: View) -> bool {
             "전체 밝기 변경 후 저장   →   키보드 조명 확인   →   트레이의 파란 G에서 종료",
             "시험 파일에만 저장합니다. G키 동작은 실행하지 않습니다.",
         ),
+        Mode::Resident => (
+            "저장하면 바로 적용되고 다음 실행에도 유지됩니다.",
+            "마지막 입력부터 감광과 소등까지 걸리는 시간을 설정하세요.",
+            "전체 밝기가 0%면 꺼집니다.",
+        ),
         Mode::Pilot => (
             "이번 실행에만 적용합니다. 설정 파일에 저장하지 않습니다.",
             "0~100 사이의 숫자를 입력하거나 30%, 80% 버튼을 누르세요.",
@@ -983,7 +1044,7 @@ fn draw(dc: HDC, view: View) -> bool {
     };
     let dpi = view.dpi;
     let (width, height) = view.mode.size();
-    let pilot = matches!(view.mode, Mode::Pilot);
+    let compact = view.mode.has_presets();
     let bounds = |[x, y, w, h]: [i32; 4]| RECT {
         left: scale(dpi, x),
         top: scale(dpi, y),
@@ -1032,36 +1093,38 @@ fn draw(dc: HDC, view: View) -> bool {
             && label(
                 title,
                 [26, 10, 300, 30],
-                if pilot {
-                    "K100 밝기 조절"
-                } else {
-                    "Glance"
+                match view.mode {
+                    Mode::Pilot => "K100 밝기 조절",
+                    Mode::Resident => "K100 키보드 조명",
+                    _ => "Glance",
                 },
                 color([242, 248, 255]),
                 DT_LEFT,
             )
             && label(
                 body,
-                [26, 41, if pilot { width - 52 } else { 382 }, 25],
+                [26, 41, if compact { width - 52 } else { 382 }, 25],
                 subtitle,
                 color([188, 211, 238]),
                 DT_LEFT,
             );
-        let ok = if pilot {
-            ok && label(
-                body,
-                [26, 135, width - 52, 32],
-                view.error.unwrap_or(steps),
-                if view.error.is_some() {
-                    color([163, 25, 30])
-                } else {
-                    ink
-                },
-                DT_LEFT,
-            ) && fill([0, 180, width, 64], [240, 245, 252])
+        let ok = if compact {
+            ok && (!matches!(view.mode, Mode::Resident) || fill([26, 182, width - 52, 1], line))
                 && label(
                     body,
-                    [26, 185, 218, 54],
+                    [26, height - 104, width - 52, 38],
+                    view.error.unwrap_or(steps),
+                    if view.error.is_some() {
+                        color([163, 25, 30])
+                    } else {
+                        ink
+                    },
+                    DT_LEFT,
+                )
+                && fill([0, height - 64, width, 64], [240, 245, 252])
+                && label(
+                    body,
+                    [26, height - 59, 218, 54],
                     note,
                     color([47, 71, 110]),
                     DT_LEFT,
@@ -1150,6 +1213,18 @@ mod tests {
             pilot(&base, || true, |_| panic!("applied brightness")),
             Ok(Outcome::Interrupted)
         ));
+        for mode in [LightingMode::Trial, LightingMode::Resident] {
+            assert!(matches!(
+                lighting(
+                    mode,
+                    &base,
+                    || true,
+                    |_| panic!("saved settings"),
+                    unexpected
+                ),
+                Ok(Outcome::Interrupted)
+            ));
+        }
     }
 
     #[test]

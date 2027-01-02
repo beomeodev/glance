@@ -19,7 +19,20 @@ pub(crate) const LIMIT_MS: u64 = 45_000;
 const SAMPLE_MS: u64 = 3_000;
 type Sample = [Option<f64>; 3];
 
+#[derive(Clone, Copy)]
+pub(crate) struct Desktop {
+    pub(crate) idle_ms: u64,
+    pub(crate) locks: crate::lights::Locks,
+    pub(crate) language: Language,
+}
+
 pub(crate) trait Sources {
+    fn topology_changed(&self) -> bool {
+        false
+    }
+    fn desktop(&self) -> Option<Desktop> {
+        None
+    }
     type Error;
     fn initial(&self) -> (Power, Sample);
     fn metrics(&self) -> Option<Sample>;
@@ -72,6 +85,10 @@ pub struct Summary {
 }
 
 impl Summary {
+    pub(crate) fn hardware_early(&self) -> bool {
+        self.end == End::HardwareEarly
+    }
+
     pub(crate) fn brightness(&self) -> Brightness {
         self.brightness
     }
@@ -86,7 +103,7 @@ impl Summary {
 
     pub fn expected_attempts(&self) -> usize {
         self.sessions * status_trial::expected_attempts(0, false) + self.frames + self.checks
-            - if self.end == End::HardwareEarly { 3 } else { 0 }
+            - if self.hardware_early() { 3 } else { 0 }
     }
 
     pub fn passed(&self) -> bool {
@@ -167,6 +184,7 @@ struct Session {
     editor: Editor,
     sample_due: u64,
     last_sample: u64,
+    desktop_due: Option<u64>,
 }
 
 impl Session {
@@ -174,6 +192,7 @@ impl Session {
         self.previous = None;
         self.mix_done = false;
         self.dashboard = Dashboard::default();
+        self.desktop_due = Some(at);
         let focus = self.dashboard.focus_changed();
         self.dashboard.ime(
             focus,
@@ -193,11 +212,33 @@ impl Session {
         self.sample_due = at.saturating_add(SAMPLE_MS);
     }
 
-    // User idle transitions are not part of this fixed language preview.
-    // Only a real charging observation should arm the blink deadline.
+    // The resident observes the current desktop on each fresh connection.
+    // The diagnostics retain their fixed-language, no-idle preview.
+    fn desktop(&mut self, now: u64, sources: &impl Sources) {
+        if !self.desktop_due.is_some_and(|due| now >= due) {
+            return;
+        }
+        let Some(desktop) = sources.desktop() else {
+            self.desktop_due = None;
+            return;
+        };
+        self.desktop_due = Some(now.saturating_add(250));
+        self.dashboard.locks = desktop.locks;
+        let focus = self.dashboard.focus_changed();
+        self.dashboard.ime(
+            focus,
+            now,
+            Focus {
+                language: desktop.language,
+                overwrite: None,
+            },
+        );
+        self.dashboard.activity(now.saturating_sub(desktop.idle_ms));
+    }
+
     fn lighting(&self) -> Lights {
         Lights {
-            idle_enabled: false,
+            idle_enabled: self.desktop_due.is_some() && self.lights.idle_enabled,
             ..self.lights
         }
     }
@@ -211,7 +252,12 @@ impl Session {
             brightness_pct,
             ..self.lighting()
         };
-        rgb::desk_frame(&self.dashboard.frame(&lights, now))
+        let frame = self.dashboard.frame(&lights, now);
+        if self.desktop_due.is_some() {
+            rgb::preview_frame(&frame)
+        } else {
+            rgb::desk_frame(&frame)
+        }
     }
 
     fn event(
@@ -318,10 +364,14 @@ fn observe<T: Transport, S: Sources>(
             light_trial::check(io).map_err(display)?;
             safety_due = now.saturating_add(CONFLICT_MS);
         }
-        if now >= mode_due {
+        // A device tree change is a hint only. Do not parse window message
+        // pointers or open a replacement device. Suspend the action gate and
+        // recheck the original exclusive K100 handle through normal cleanup.
+        if now >= mode_due || sources.topology_changed() {
             return Ok(Checkpoint(Event::Timeout));
         }
         state.update(now, sources);
+        state.desktop(now, sources);
         let packet = match state.editor {
             Editor::Brightness(pct) => state.packet_at(now, pct),
             _ => state.packet(now),
@@ -366,6 +416,9 @@ fn observe<T: Transport, S: Sources>(
             armed = true;
         }
         let mut wake = mode_due.min(state.sample_due).min(safety_due);
+        if let Some(due) = state.desktop_due {
+            wake = wake.min(due);
+        }
         if let Some(blink) = state.dashboard.wake_ms(&state.lighting(), now) {
             wake = wake.min(blink);
         }
@@ -417,6 +470,7 @@ pub(crate) fn run<T: Transport, S: Sources>(
         editor: Editor::Closed,
         sample_due: 0,
         last_sample: 0,
+        desktop_due: None,
     };
     let ui = |code| Error::Editor(UiError::Windows(code));
     state.summary.end = 'session: loop {

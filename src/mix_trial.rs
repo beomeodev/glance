@@ -23,7 +23,7 @@ pub(crate) struct Buttons {
     reports: Reports,
     capture: Capture,
     pressed_ms: u64,
-    generation: Option<u8>,
+    generation: Option<u64>,
     stopped: Option<&'static str>,
 }
 
@@ -57,7 +57,7 @@ impl Buttons {
         &mut self,
         bytes: &[u8],
         now_ms: u64,
-        generation: Option<u8>,
+        generation: Option<u64>,
     ) -> Result<Option<Action>, &'static str> {
         if let Some(reason) = self.stopped {
             return Err(reason);

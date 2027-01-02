@@ -1,5 +1,5 @@
-//! Windows 11 K100, Bolt receiver and BLE mouse diagnostics. Only explicit diagnostic commands can open a
-//! report handle. P2 A, P4 A and preflight read metadata only.
+//! Windows 11 K100 and Bolt adapters. The installed tray and confirmed
+//! diagnostic paths own report I/O. Enumeration and preflight read metadata only.
 
 mod app_open;
 mod batch_guide;
@@ -28,7 +28,10 @@ mod io;
 mod key_apps;
 mod key_guide;
 mod key_input;
+mod login;
 mod mix;
+mod resident;
+pub use resident::{install_resident, resident_disable_login, resident_entry, resident_installed};
 mod mouse_actions;
 mod mouse_guide;
 mod mouse_repeat;

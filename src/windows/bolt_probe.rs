@@ -871,6 +871,7 @@ impl BoltSnapshot {
                 receiver.long,
                 deadline,
                 true,
+                false,
                 move |bytes| {
                     battery(bytes)?;
                     let generation = clicks.generation();

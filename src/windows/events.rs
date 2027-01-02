@@ -156,13 +156,14 @@ pub(super) fn passive(
     deadline: Instant,
     accept: impl FnMut(&[u8; 20]) -> Result<(), Error> + Send + 'static,
 ) -> Result<Passive, Error> {
-    passive_with_stop(handle, deadline, false, accept, |_| {})
+    passive_with_stop(handle, deadline, false, false, accept, |_| {})
 }
 
 pub(super) fn passive_with_stop(
     handle: OwnedHandle,
     deadline: Instant,
     flush: bool,
+    resident: bool,
     mut accept: impl FnMut(&[u8; 20]) -> Result<(), Error> + Send + 'static,
     stopped: impl FnOnce(bool) + Send + 'static,
 ) -> Result<Passive, Error> {
@@ -185,7 +186,8 @@ pub(super) fn passive_with_stop(
                 }
                 let ready = event()?;
                 let mut started = Some(&send);
-                for _ in 0..REPORT_LIMIT {
+                let mut budget = crate::resident::ReportBudget::new(resident, REPORT_LIMIT);
+                loop {
                     let Some(packet) = read_notifying(&handle, &worker, &ready, started.take())?
                     else {
                         return worker.check_started();
@@ -194,9 +196,14 @@ pub(super) fn passive_with_stop(
                     if worker.stopped()? {
                         return Ok(());
                     }
+                    if !budget.accept(Instant::now()) {
+                        return Err(Error::ReportLimit);
+                    }
                     accept(&packet)?;
+                    if budget.exhausted() {
+                        return Err(Error::ReportLimit);
+                    }
                 }
-                Err(Error::ReportLimit)
             })();
             stopped(result.is_err());
             drop(handle);
@@ -484,14 +491,19 @@ fn read_notifying<const N: usize>(
             let _ = sender.try_send(Ok(()));
         }
         if pending {
-            let ms = window
-                .deadline
-                .saturating_duration_since(Instant::now())
-                .as_nanos()
-                .div_ceil(1_000_000)
-                .min(u128::from(u32::MAX - 1)) as u32;
-            // Stop wins if both events became signaled.
-            let status = WaitForMultipleObjects(2, handles.as_ptr(), 0, ms);
+            let status = loop {
+                let ms = window
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(u128::from(u32::MAX - 1)) as u32;
+                // Stop wins if both events became signaled.
+                let status = WaitForMultipleObjects(2, handles.as_ptr(), 0, ms);
+                if status != WAIT_TIMEOUT || Instant::now() >= window.deadline {
+                    break status;
+                }
+            };
             if status != WAIT_OBJECT_0 + 1 {
                 let result = match status {
                     WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(None),

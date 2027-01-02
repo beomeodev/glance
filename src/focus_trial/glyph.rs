@@ -34,12 +34,12 @@ impl Glyph {
             })
     }
 
-    fn same(self, other: Self) -> bool {
+    pub(crate) fn same(self, other: Self) -> bool {
         let (delta, union) = self.distance(other);
         delta <= (union / 10).max(2)
     }
 
-    fn distinct(self, other: Self) -> bool {
+    pub(crate) fn distinct(self, other: Self) -> bool {
         let (delta, union) = self.distance(other);
         delta >= (union / 3).max(10)
     }

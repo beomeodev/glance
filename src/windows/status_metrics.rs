@@ -47,9 +47,13 @@ impl LiveMeter {
         Self::for_periods((crate::stability::LIMIT_SECS + 30) / PERIOD.as_secs())
     }
 
+    pub(super) fn resident() -> Option<(Self, Sample)> {
+        Self::for_periods(crate::resident::LIFETIME.as_secs() / PERIOD.as_secs())
+    }
+
     fn for_periods(periods: u64) -> Option<(Self, Sample)> {
         let (stop, cancel) = channel();
-        let (send, updates) = channel();
+        let (send, updates) = std::sync::mpsc::sync_channel(2);
         let started = Instant::now();
         let deadline = started + Duration::from_secs(periods * PERIOD.as_secs());
         std::thread::Builder::new()
@@ -67,7 +71,12 @@ impl LiveMeter {
                         break;
                     }
                     let values = sampler.sample();
-                    if Instant::now() >= deadline || send.send((at, values)).is_err() {
+                    if Instant::now() >= deadline
+                        || matches!(
+                            send.try_send((at, values)),
+                            Err(std::sync::mpsc::TrySendError::Disconnected(_))
+                        )
+                    {
                         break;
                     }
                 }
@@ -277,7 +286,7 @@ mod tests {
     #[test]
     fn live_delivery_coalesces_discards_stale_and_disconnects_on_drop() {
         let (stop, cancel) = channel();
-        let (send, updates) = channel();
+        let (send, updates) = std::sync::mpsc::sync_channel(2);
         let meter = LiveMeter {
             _stop: stop,
             updates,

@@ -166,7 +166,7 @@ impl Trial for Sandbox {
     }
 }
 
-fn local_file(path: &Path) -> Result<(), Reason> {
+pub(super) fn local_file(path: &Path) -> Result<(), Reason> {
     // Check from the drive root down, before opening the registry. Avoid
     // traversing a mapped drive, junction, mount point or other reparse point.
     let parts: Vec<_> = path.ancestors().collect();

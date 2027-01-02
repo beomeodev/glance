@@ -36,9 +36,9 @@ use windows_sys::Win32::{
     },
 };
 
-struct Dpi(DPI_AWARENESS_CONTEXT);
+pub(super) struct Dpi(DPI_AWARENESS_CONTEXT);
 impl Dpi {
-    fn enter() -> Result<Self, ProbeError> {
+    pub(super) fn enter() -> Result<Self, ProbeError> {
         // SAFETY: adjust only the caller thread and restore on every exit.
         let old =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };

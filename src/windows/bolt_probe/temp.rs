@@ -182,6 +182,20 @@ impl PilotReservation {
         })
     }
 
+    // Login and resident reconnection use a passive waiting tray instead
+    // of a retry prompt while Explorer or a manufacturer app owns Bolt.
+    pub(in crate::windows) fn resident() -> Result<Self, BoltError> {
+        let view = enumerate_bolt()?;
+        let opened = view.open_pair(true)?;
+        view.verify_pair(&opened)?;
+        Ok(Self {
+            view,
+            opened,
+            generation: 1,
+            expected_slot: None,
+        })
+    }
+
     pub(in crate::windows) fn resume(identity: &PilotIdentity) -> Result<Self, BoltError> {
         // Only a fully verified return can supply this one-use snapshot.
         // open_pair compares both fresh paths and containers before opening.

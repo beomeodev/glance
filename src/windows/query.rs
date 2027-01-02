@@ -1,6 +1,7 @@
 //! Shared exclusive access checks. Only confirmed device
 //! trials can attempt a software mode transition.
 mod tray;
+pub(super) use tray::run_resident;
 pub use tray::{
     desk_trial, mix_trial, pilot_trial, stability_trial, startup_check_request, tray_trial,
     tune_trial,

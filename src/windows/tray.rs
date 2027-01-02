@@ -1,7 +1,7 @@
 //! One native notification icon. Its owner thread also owns the modal menu,
 //! so a menu left open or an unresponsive Explorer cannot delay HID cleanup.
 use super::instance_gate::Requests;
-use super::tray_panel::{Change, Cycle, Panel, Pilot, PilotSessions, Tune};
+use super::tray_panel::{Change, Cycle, Panel, Pilot, PilotSessions, Signal, Tune, Wake};
 pub(super) use crate::tray_trial::Event;
 use std::{
     cell::{Cell, OnceCell},
@@ -9,11 +9,11 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicPtr, Ordering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -31,7 +31,8 @@ use windows_sys::{
         },
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND,
+                NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
@@ -62,6 +63,9 @@ const ICON: u32 = WM_APP + 1;
 const STATUS: u32 = WM_APP + 2;
 const STOP: u32 = WM_APP + 3;
 const EDITING: u32 = WM_APP + 4;
+const RESUME_TIMER: usize = 1;
+// This wParam is not exposed by windows-sys 0.61.2.
+const WTS_SESSION_DESKTOP_READY: usize = 0xF;
 static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
 fn post(message: u32, value: usize) -> Result<(), u32> {
@@ -91,7 +95,54 @@ pub(super) struct Tray {
     editor: SyncSender<Event>,
     stopped: Arc<AtomicBool>,
     pilot: PilotSessions,
+    resident: Option<Arc<Resident>>,
     closed: Option<Receiver<()>>,
+}
+
+// A suspend or shutdown broadcast has a short response window. Give the
+// device owner a bounded opportunity to return both devices. Never hold
+// this lock while posting messages, calling Explorer or touching hardware.
+#[derive(Default)]
+struct Resident {
+    waiting: bool,
+    present: Arc<AtomicBool>,
+    device_changes: Arc<AtomicBool>,
+    released: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Resident {
+    fn device_change(&self, event: usize) -> bool {
+        // Coalesce topology hints. Only the owner can re-enumerate and
+        // decide whether a device changed. No message pointer is needed.
+        if matches!(
+            u32::try_from(event),
+            Ok(DBT_DEVNODES_CHANGED | DBT_DEVICEREMOVEPENDING | DBT_DEVICEREMOVECOMPLETE)
+        ) {
+            self.device_changes.store(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    fn mark_released(&self, value: bool) {
+        *self.released.lock().unwrap_or_else(|e| e.into_inner()) = value;
+        if value {
+            self.changed.notify_all();
+        }
+    }
+
+    fn wait_for_owner(&self) {
+        let released = self.released.lock().unwrap_or_else(|e| e.into_inner());
+        drop(
+            self.changed
+                .wait_timeout_while(released, Duration::from_millis(1_400), |done| !*done),
+        );
+    }
+
+    fn returned(&self) -> bool {
+        *self.released.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl Tray {
@@ -100,7 +151,41 @@ impl Tray {
     }
 
     pub(super) fn open_settings(requests: Requests) -> Result<Self, u32> {
-        Self::start_with_requests(Panel::Settings { editing: true }, Some(requests))
+        Self::start_with_requests(Panel::Settings { editing: true }, Some(requests), None)
+    }
+
+    pub(super) fn open_resident(requests: Requests) -> Result<Self, u32> {
+        Self::start_with_requests(
+            Panel::Pilot(Pilot::Starting),
+            Some(requests),
+            Some(Arc::new(Resident::default())),
+        )
+    }
+
+    pub(super) fn open_waiting() -> Result<Self, u32> {
+        Self::start_with_requests(
+            Panel::Pilot(Pilot::Paused),
+            None,
+            Some(Arc::new(Resident {
+                waiting: true,
+                released: Mutex::new(true),
+                ..Default::default()
+            })),
+        )
+    }
+
+    pub(super) fn resident_present(&self) -> Arc<AtomicBool> {
+        self.resident
+            .as_ref()
+            .map(|r| r.present.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn device_changes(&self) -> Arc<AtomicBool> {
+        self.resident
+            .as_ref()
+            .map(|r| r.device_changes.clone())
+            .unwrap_or_default()
     }
 
     pub(super) fn open_tuning() -> Result<Self, u32> {
@@ -134,14 +219,21 @@ impl Tray {
     // The pilot has a separate stop flag for each active interval. Pausing
     // disables its workers but leaves the tray able to receive Resume or Exit.
     pub(super) fn pilot_channel(&self) -> Result<(SyncSender<Event>, Arc<AtomicBool>), ()> {
+        if self.resident.as_ref().is_some_and(|r| r.waiting) {
+            return Err(());
+        }
         Ok((self.editor.clone(), self.pilot.bind()?))
     }
 
     fn start(initial: Panel) -> Result<Self, u32> {
-        Self::start_with_requests(initial, None)
+        Self::start_with_requests(initial, None, None)
     }
 
-    fn start_with_requests(initial: Panel, requests: Option<Requests>) -> Result<Self, u32> {
+    fn start_with_requests(
+        initial: Panel,
+        requests: Option<Requests>,
+        resident: Option<Arc<Resident>>,
+    ) -> Result<Self, u32> {
         let (ready, opened) = sync_channel(0);
         // Leave room for sparse battery notices alongside an editor/menu
         // result. A full queue interrupts the trial instead of blocking I/O.
@@ -160,9 +252,10 @@ impl Tray {
         let stop = stopped.clone();
         let pilot = PilotSessions::new(initial);
         let sessions = pilot.clone();
+        let shared = resident.clone();
         std::thread::Builder::new()
             .spawn(move || {
-                match Window::new(tx, stop.clone(), initial, sessions) {
+                match Window::new(tx, stop.clone(), initial, sessions, shared) {
                     Ok(window) => {
                         WINDOW.store(window.hwnd, Ordering::Release);
                         if ready.send(Ok(())).is_ok() {
@@ -207,6 +300,7 @@ impl Tray {
             editor,
             stopped,
             pilot,
+            resident,
             closed: Some(closed),
         })
     }
@@ -218,6 +312,9 @@ impl Tray {
             } else {
                 Cycle::Released
             });
+        }
+        if let Some(resident) = &self.resident {
+            resident.mark_released(!active);
         }
         post(STATUS, usize::from(active))
     }
@@ -281,6 +378,11 @@ impl Tray {
         };
         let _ = self.pilot.transition(Event::Interrupted);
         self.stopped.store(true, Ordering::Release);
+        if let Some(resident) = &self.resident {
+            // Wake a broadcast waiter even on failure. Stopped sessions
+            // cannot use this notification to rebind.
+            resident.mark_released(true);
+        }
         interrupt();
         closed.recv_timeout(timeout).map_err(|e| match e {
             RecvTimeoutError::Timeout => ERROR_TIMEOUT,
@@ -325,11 +427,10 @@ fn receive_settings(listener: &Requests, stop: &AtomicBool) {
             }
             if wake == WAIT_OBJECT_0 && !stop.load(Ordering::Acquire) {
                 UI.with(|ui| {
-                    if let Some(ui) = ui.get() {
-                        match ui.panel.get().request_settings(&ui.tx) {
-                            Ok(panel) => ui.panel.set(panel),
-                            Err(()) => ui.interrupt(),
-                        }
+                    if let Some(ui) = ui.get()
+                        && ui.request_settings().is_err()
+                    {
+                        ui.interrupt();
                     }
                 });
             }
@@ -342,6 +443,9 @@ struct Ui {
     stop: Arc<AtomicBool>,
     pilot: PilotSessions,
     restarted: u32,
+    resident: Option<Arc<Resident>>,
+    wake: Cell<Wake>,
+    icon: Cell<HICON>,
     panel: Cell<Panel>,
     menu: Cell<bool>,
 }
@@ -359,6 +463,25 @@ impl Drop for Ui {
 }
 
 impl Ui {
+    fn request_settings(&self) -> Result<(), ()> {
+        let current = self.panel.get();
+        if let Some(resident) = &self.resident {
+            if self.menu.get() || !self.wake.get().manual() {
+                return Ok(());
+            }
+            match current {
+                Panel::Pilot(Pilot::Active) => self.publish(Event::Settings)?,
+                Panel::Pilot(Pilot::OpeningEditor | Pilot::Editing) => {
+                    resident.present.store(true, Ordering::Release);
+                }
+                _ => {}
+            }
+        } else {
+            self.panel.set(current.request_settings(&self.tx)?);
+        }
+        Ok(())
+    }
+
     fn notify_stop(&self) {
         let _ = self.pilot.transition(Event::Interrupted);
         self.stop.store(true, Ordering::Release);
@@ -382,6 +505,14 @@ impl Ui {
             }
             // Revoke the worker flag before the owner can see Pause or Exit.
             self.pilot.transition(event)?;
+            if let Some(resident) = &self.resident {
+                if event == Event::Resume && !resident.waiting {
+                    resident.mark_released(false);
+                }
+                if event == Event::Settings {
+                    resident.present.store(false, Ordering::Release);
+                }
+            }
         }
         self.panel.set(reserved);
         self.tx.try_send(event).map_err(|_| ())
@@ -398,6 +529,41 @@ impl Ui {
         }
     }
 
+    fn signal(&self, hwnd: HWND, signal: Signal) {
+        if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        if self.resident.is_some() {
+            super::resident::track(signal);
+        }
+        let mut wake = self.wake.get();
+        let previous = wake.deadline();
+        let event = wake.signal(self.panel.get(), signal, Instant::now());
+        if event == Some(Event::Resume) {
+            super::resident::auto_requested();
+        }
+        self.wake.set(wake);
+        if previous != wake.deadline() || matches!(signal, Signal::Timer) {
+            // SAFETY: this window and its sole timer belong to this thread.
+            // Timer messages can arrive late. Wake checks the actual deadline.
+            unsafe {
+                KillTimer(hwnd, RESUME_TIMER);
+                if let Some(due) = wake.deadline() {
+                    let delay = due.saturating_duration_since(Instant::now()).as_millis() as u32;
+                    if SetTimer(hwnd, RESUME_TIMER, delay.max(1), None) == 0 {
+                        self.interrupt();
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(event) = event
+            && (event == Event::Interrupted || self.publish(event).is_err())
+        {
+            self.interrupt();
+        }
+    }
+
     fn popup(&self, hwnd: HWND) {
         let panel = self.panel.get();
         if matches!(panel, Panel::Hardware(None) | Panel::Closing)
@@ -406,14 +572,43 @@ impl Ui {
         {
             return;
         }
-        let result = menu(hwnd, panel, &self.pilot);
+        let manual = self.wake.get().manual();
+        let result = menu(hwnd, panel, &self.pilot, self.resident.as_deref(), manual);
+        if result == Ok(2) && self.resident.is_some() {
+            super::resident::request_exit();
+        }
+        if let Ok(command @ 5..=7) = result {
+            // Never accept a login change via an external window message.
+            // Keep the menu guard while the modal prompt dispatches messages.
+            if self.resident.is_some()
+                && self.panel.get() == panel
+                && self.wake.get().manual()
+                && !self.stop.load(Ordering::Acquire)
+            {
+                match command {
+                    5 => super::login::toggle_prompt(),
+                    6 => super::resident::open_folder(),
+                    7 if panel == Panel::Pilot(Pilot::Active) => super::resident::calibrate(),
+                    _ => {}
+                }
+            }
+            self.menu.set(false);
+            return;
+        }
         self.menu.set(false);
         if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.wake.get().manual() && result != Ok(2) {
             return;
         }
         match result.and_then(|command| self.panel.get().select(panel, command)) {
             Ok(Some(Event::Interrupted)) | Err(()) => self.interrupt(),
             Ok(Some(event)) => {
+                if event == Event::Exit && self.resident.is_some() {
+                    // SAFETY: discard any pending automatic resume on exit.
+                    unsafe { KillTimer(hwnd, RESUME_TIMER) };
+                }
                 if self.publish(event).is_err() {
                     self.interrupt();
                 }
@@ -423,7 +618,13 @@ impl Ui {
     }
 }
 
-fn menu(hwnd: HWND, panel: Panel, pilot: &PilotSessions) -> Result<i32, ()> {
+fn menu(
+    hwnd: HWND,
+    panel: Panel,
+    pilot: &PilotSessions,
+    resident: Option<&Resident>,
+    manual: bool,
+) -> Result<i32, ()> {
     let progress;
     let (title, label) = match panel {
         Panel::Stability => {
@@ -439,11 +640,17 @@ fn menu(hwnd: HWND, panel: Panel, pilot: &PilotSessions) -> Result<i32, ()> {
             (w!("Glance  ·  K100과 MX 안정성 시험"), progress.as_ptr())
         }
         Panel::Pilot(state) => (
-            w!("Glance  ·  K100과 MX  ·  최대 2분"),
+            match resident {
+                Some(r) if r.waiting => w!("Glance  ·  연결 대기 중"),
+                Some(_) => w!("Glance  ·  K100과 MX"),
+                None => w!("Glance  ·  K100과 MX  ·  최대 2분"),
+            },
             match state {
                 Pilot::Starting => w!("준비 중"),
                 Pilot::Active | Pilot::OpeningEditor | Pilot::Editing => w!("일시 중지"),
                 Pilot::Pausing => w!("제어 반환 중"),
+                Pilot::Paused if !manual => w!("재개 대기 중"),
+                Pilot::Paused if resident.is_some_and(|r| r.waiting) => w!("다시 연결"),
                 Pilot::Paused => w!("재개"),
                 Pilot::Resuming => w!("재개 중"),
             },
@@ -465,11 +672,19 @@ fn menu(hwnd: HWND, panel: Panel, pilot: &PilotSessions) -> Result<i32, ()> {
         }
         _ => return Ok(0),
     };
-    let flags = if panel.action().is_some() {
+    let flags = if manual && panel.action().is_some() {
         MF_STRING
     } else {
         MF_STRING | MF_GRAYED
     };
+    let settings = if resident.is_some() {
+        w!("설정")
+    } else {
+        w!("밝기 조절")
+    };
+    let options = resident.is_some()
+        && manual
+        && matches!(panel, Panel::Pilot(Pilot::Active | Pilot::Paused));
     // SAFETY: NUL-terminated strings live through the owned menu. Only a
     // TrackPopupMenu result is accepted. No WM_COMMAND path can resume.
     unsafe {
@@ -482,8 +697,14 @@ fn menu(hwnd: HWND, panel: Panel, pilot: &PilotSessions) -> Result<i32, ()> {
             && AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, title) != 0
             && AppendMenuW(popup, MF_SEPARATOR, 0, null()) != 0
             && (panel != Panel::Pilot(Pilot::Active)
-                || AppendMenuW(popup, MF_STRING, 4, w!("밝기 조절")) != 0)
+                || AppendMenuW(popup, MF_STRING, 4, settings) != 0)
             && AppendMenuW(popup, flags, 1, label) != 0
+            && (!options
+                || panel != Panel::Pilot(Pilot::Active)
+                || AppendMenuW(popup, MF_STRING, 7, w!("한영 표시 맞추기…")) != 0)
+            && (!options
+                || (AppendMenuW(popup, MF_STRING, 5, w!("로그인 시 자동 시작…")) != 0
+                    && AppendMenuW(popup, MF_STRING, 6, w!("Glance 폴더 열기")) != 0))
             && (panel != Panel::Tuning(Tune::Active)
                 || AppendMenuW(popup, MF_STRING, 3, w!("일시 중지")) != 0)
             && AppendMenuW(popup, MF_STRING, 2, w!("종료")) != 0
@@ -515,6 +736,47 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         unsafe {
             if let Some(ui) = ui.get() {
                 match msg {
+                    WM_DEVICECHANGE
+                        if ui.resident.as_ref().is_some_and(|r| r.device_change(wp)) =>
+                    {
+                        return 1;
+                    }
+                    WM_QUERYENDSESSION if let Some(resident) = &ui.resident => {
+                        super::resident::request_exit();
+                        ui.interrupt();
+                        resident.wait_for_owner();
+                        return 1;
+                    }
+                    WM_WTSSESSION_CHANGE if ui.resident.is_some() => {
+                        match wp {
+                            n if n == WTS_SESSION_LOCK as usize => ui.signal(hwnd, Signal::Lock),
+                            n if n == WTS_SESSION_UNLOCK as usize => {
+                                ui.signal(hwnd, Signal::Unlock)
+                            }
+                            WTS_SESSION_DESKTOP_READY => {}
+                            _ => ui.interrupt(),
+                        }
+                        return 1;
+                    }
+                    WM_POWERBROADCAST if let Some(resident) = &ui.resident => {
+                        match wp {
+                            n if n == PBT_APMSUSPEND as usize => {
+                                ui.signal(hwnd, Signal::Suspend);
+                                resident.wait_for_owner();
+                            }
+                            // A timer/maintenance wake (RESUMEAUTOMATIC)
+                            // alone is not a return to the interactive desk.
+                            n if n == PBT_APMRESUMESUSPEND as usize => {
+                                ui.signal(hwnd, Signal::InteractiveWake)
+                            }
+                            n if n == PBT_APMRESUMECRITICAL as usize => ui.interrupt(),
+                            _ => return DefWindowProcW(hwnd, msg, wp, lp),
+                        }
+                        return 1;
+                    }
+                    WM_TIMER if wp == RESUME_TIMER && ui.resident.is_some() => {
+                        ui.signal(hwnd, Signal::Timer);
+                    }
                     STOP | WM_CLOSE | WM_DESTROY | WM_WTSSESSION_CHANGE | WM_QUERYENDSESSION => {
                         ui.interrupt();
                         return 1;
@@ -524,8 +786,29 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         ui.interrupt();
                         return 1;
                     }
-                    _ if msg == ui.restarted => ui.interrupt(),
+                    _ if msg == ui.restarted => {
+                        // Explorer may have discarded the icon. This reference
+                        // is borrowed from Window, never released here.
+                        let icon = ui.icon.replace(null_mut());
+                        if icon.is_null()
+                            || !ui
+                                .resident
+                                .as_ref()
+                                .is_some_and(|r| add_icon(hwnd, ui.panel.get(), icon, r.waiting))
+                        {
+                            ui.interrupt();
+                        }
+                        ui.icon.set(icon);
+                    }
                     STATUS | EDITING => {
+                        // A window message by itself cannot certify that
+                        // both owners finished and automatic resume is safe.
+                        if msg == STATUS
+                            && wp == 0
+                            && ui.resident.as_ref().is_some_and(|r| !r.returned())
+                        {
+                            return 0;
+                        }
                         let change = if msg == STATUS {
                             Change::Active(wp != 0)
                         } else {
@@ -537,8 +820,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         // Commit before calling Explorer, which can dispatch
                         // another message while the notification is pending.
                         ui.panel.set(panel);
+                        if ui.resident.is_some() && panel == Panel::Pilot(Pilot::Paused) {
+                            ui.signal(hwnd, Signal::Released);
+                        }
                         if msg == STATUS
-                            && Shell_NotifyIconW(NIM_MODIFY, &notification(hwnd, panel)) == 0
+                            && Shell_NotifyIconW(NIM_MODIFY, &notification(hwnd, panel, false)) == 0
                         {
                             ui.interrupt();
                         }
@@ -557,7 +843,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     })
 }
 
-fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
+fn notification(hwnd: HWND, panel: Panel, waiting: bool) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -566,6 +852,7 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
         ..Default::default()
     };
     let text = match panel {
+        _ if waiting => "Glance · 연결 대기 중 · G 메뉴에서 다시 연결",
         Panel::Hardware(Some(true)) => "Glance · 제어 중",
         Panel::Hardware(_) | Panel::Tuning(Tune::Paused) => "Glance · 일시 중지됨",
         Panel::Settings { .. } => "Glance · 설정 시험",
@@ -588,8 +875,35 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
     data
 }
 
-// 32px white G on blue, rasterized once. The masks have whole DWORD rows.
-fn mark(instance: *mut c_void) -> HICON {
+fn add_icon(hwnd: HWND, panel: Panel, icon: HICON, waiting: bool) -> bool {
+    let mut data = notification(hwnd, panel, waiting);
+    data.uFlags |= NIF_MESSAGE | NIF_ICON;
+    data.hIcon = icon;
+    data.uCallbackMessage = ICON;
+    // SAFETY: the tray thread owns the window and icon throughout the call.
+    unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 }
+}
+
+fn waiting_notice(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut data = notification(hwnd, Panel::Pilot(Pilot::Paused), true);
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    for (field, text) in [
+        (&mut data.szInfoTitle[..], "연결 대기 중"),
+        (
+            &mut data.szInfo[..],
+            "K100·Bolt 연결과 다른 제어 앱을 확인한 뒤 G → 다시 연결을 선택하세요.",
+        ),
+    ] {
+        for (unit, ch) in field.iter_mut().zip(text.encode_utf16()) {
+            *unit = ch;
+        }
+    }
+    data
+}
+
+// 32px white G, blue normally or amber if waiting for reconnection.
+fn mark(instance: *mut c_void, waiting: bool) -> HICON {
     let mut pixels = [0_u32; 32 * 32];
     let mut mask = [0_u32; 32];
     for (i, pixel) in pixels.iter_mut().enumerate() {
@@ -602,7 +916,7 @@ fn mark(instance: *mut c_void) -> HICON {
         {
             *pixel = 0xffff_ffff;
         } else {
-            *pixel = 0xff22_60ca;
+            *pixel = if waiting { 0xffb4_5309 } else { 0xff22_60ca };
         }
     }
     // SAFETY: 32 rows of 1bpp AND and 32bpp BGRA XOR. CreateIcon copies both.
@@ -633,6 +947,7 @@ impl Window {
         stop: Arc<AtomicBool>,
         initial: Panel,
         pilot: PilotSessions,
+        resident: Option<Arc<Resident>>,
     ) -> Result<Self, u32> {
         // SAFETY: static class and callbacks. The invisible top-level window
         // receives power and session broadcasts. Release each step in Drop.
@@ -654,12 +969,16 @@ impl Window {
                 registered: false,
                 added: false,
             };
+            let waiting = resident.as_ref().is_some_and(|r| r.waiting);
             UI.with(|ui| {
                 ui.set(Ui {
                     tx,
                     stop,
                     pilot,
                     restarted,
+                    resident,
+                    wake: Cell::default(),
+                    icon: Cell::new(null_mut()),
                     menu: Cell::new(false),
                     panel: Cell::new(initial),
                 })
@@ -685,18 +1004,24 @@ impl Window {
                 return Err(GetLastError());
             }
             window.registered = true;
-            window.icon = mark(class.hInstance);
+            window.icon = mark(class.hInstance, waiting);
             if window.icon.is_null() {
                 return Err(GetLastError());
             }
-            let mut data = notification(window.hwnd, initial);
-            data.uFlags |= NIF_MESSAGE | NIF_ICON;
-            data.hIcon = window.icon;
-            data.uCallbackMessage = ICON;
-            if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+            if !add_icon(window.hwnd, initial, window.icon, waiting) {
                 return Err(ERROR_GEN_FAILURE);
             }
+            UI.with(|ui| {
+                if let Some(ui) = ui.get() {
+                    ui.icon.set(window.icon);
+                }
+            });
             window.added = true;
+            if waiting {
+                // Best effort. An unavailable balloon never blocks reconnect
+                // or causes another notification when Explorer restarts.
+                Shell_NotifyIconW(NIM_MODIFY, &waiting_notice(window.hwnd));
+            }
             Ok(window)
         }
     }
@@ -706,8 +1031,13 @@ impl Drop for Window {
     fn drop(&mut self) {
         // SAFETY: all resources were acquired and used only on this thread.
         unsafe {
+            UI.with(|ui| {
+                if let Some(ui) = ui.get() {
+                    ui.icon.set(null_mut());
+                }
+            });
             if self.added {
-                Shell_NotifyIconW(NIM_DELETE, &notification(self.hwnd, Panel::Closing));
+                Shell_NotifyIconW(NIM_DELETE, &notification(self.hwnd, Panel::Closing, false));
             }
             if !self.icon.is_null() {
                 DestroyIcon(self.icon);
@@ -728,6 +1058,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn device_hints_coalesce_without_granting_reconnect_or_examining_data() {
+        let resident = Resident::default();
+        assert!(!resident.device_change(DBT_DEVICEARRIVAL as usize));
+        assert!(!resident.device_change(DBT_DEVICEQUERYREMOVE as usize));
+        assert!(!resident.device_changes.load(Ordering::Acquire));
+        for event in [
+            DBT_DEVNODES_CHANGED,
+            DBT_DEVICEREMOVEPENDING,
+            DBT_DEVICEREMOVECOMPLETE,
+        ] {
+            assert!(resident.device_change(event as usize));
+            assert!(resident.device_change(event as usize));
+            assert!(resident.device_changes.swap(false, Ordering::AcqRel));
+            assert!(!resident.device_changes.load(Ordering::Acquire));
+        }
+        assert!(!resident.returned());
+    }
+
+    #[test]
+    fn waiting_icon_sends_one_manual_reconnect_without_binding_devices() {
+        let initial = Panel::Pilot(Pilot::Paused);
+        let (tx, events) = sync_channel(1);
+        let tray = Tray {
+            events,
+            editor: tx.clone(),
+            stopped: Arc::default(),
+            pilot: PilotSessions::new(initial),
+            resident: Some(Arc::new(Resident {
+                waiting: true,
+                released: Mutex::new(true),
+                ..Default::default()
+            })),
+            closed: None,
+        };
+        let ui = Ui {
+            tx,
+            stop: tray.stopped.clone(),
+            pilot: tray.pilot.clone(),
+            resident: tray.resident.clone(),
+            wake: Cell::default(),
+            icon: Cell::new(null_mut()),
+            restarted: 0,
+            panel: Cell::new(initial),
+            menu: Cell::new(false),
+        };
+        assert!(tray.pilot_channel().is_err());
+        let selected = initial.select(initial, 1).unwrap().unwrap();
+        ui.publish(selected).unwrap();
+        assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Resume));
+        assert!(tray.pilot_channel().is_err());
+        assert_eq!(ui.panel.get().select(initial, 1), Ok(None));
+        assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Timeout));
+        let data = waiting_notice(std::ptr::dangling_mut());
+        assert_eq!(data.uFlags, NIF_INFO);
+        assert!(String::from_utf16_lossy(&data.szInfoTitle).starts_with("연결 대기 중\0"));
+        assert!(String::from_utf16_lossy(&data.szInfo).contains("G → 다시 연결"));
+    }
+
+    #[test]
+    fn resident_launch_coalesces_settings_without_reopening_drafts_or_resuming() {
+        let (tx, events) = sync_channel(1);
+        let resident = Arc::new(Resident::default());
+        let panel = Panel::Pilot;
+        let ui = Ui {
+            tx,
+            stop: Arc::default(),
+            pilot: PilotSessions::new(panel(Pilot::Starting)),
+            resident: Some(resident.clone()),
+            wake: Cell::default(),
+            icon: Cell::new(null_mut()),
+            restarted: 0,
+            panel: Cell::new(panel(Pilot::Starting)),
+            menu: Cell::new(false),
+        };
+        let first = ui.pilot.bind().unwrap();
+        ui.request_settings().unwrap();
+        assert!(events.try_recv().is_err());
+        ui.panel.set(panel(Pilot::Active));
+        ui.request_settings().unwrap();
+        assert_eq!(ui.panel.get(), panel(Pilot::OpeningEditor));
+        for state in [Pilot::OpeningEditor, Pilot::Editing] {
+            ui.panel.set(panel(state));
+            ui.request_settings().unwrap();
+            assert!(resident.present.swap(false, Ordering::AcqRel));
+        }
+        assert_eq!(events.try_recv(), Ok(Event::Settings));
+        assert!(events.try_recv().is_err());
+        assert!(!first.load(Ordering::Acquire));
+
+        ui.panel.set(panel(Pilot::Active));
+        ui.publish(Event::Pause).unwrap();
+        assert_eq!(events.try_recv(), Ok(Event::Pause));
+        assert!(first.load(Ordering::Acquire));
+        for state in [Pilot::Pausing, Pilot::Paused] {
+            ui.panel.set(panel(state));
+            ui.request_settings().unwrap();
+            assert!(events.try_recv().is_err());
+            assert!(!resident.present.load(Ordering::Acquire));
+        }
+    }
+
+    #[test]
     fn zero_wait_does_not_lose_a_click_and_stop_wins_over_resume() {
         // No UI thread, window, icon, named object or device.
         let (send, events) = sync_channel(1);
@@ -737,6 +1169,7 @@ mod tests {
             editor: send.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             pilot: PilotSessions::new(Panel::Hardware(None)),
+            resident: None,
             closed: Some(closed),
         };
         done.try_send(()).unwrap();
@@ -759,6 +1192,7 @@ mod tests {
             editor: tx.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             pilot: PilotSessions::new(Panel::Tuning(Tune::Editing)),
+            resident: None,
             closed: Some(closed),
         };
         done.try_send(()).unwrap();
@@ -767,6 +1201,9 @@ mod tests {
             tx,
             stop: tray.stopped.clone(),
             pilot: tray.pilot.clone(),
+            resident: None,
+            wake: Cell::default(),
+            icon: Cell::new(null_mut()),
             restarted: 0,
             panel: Cell::new(Panel::Tuning(Tune::Editing)),
             menu: Cell::new(false),
@@ -788,12 +1225,16 @@ mod tests {
             editor: tx.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             pilot: PilotSessions::new(Panel::Stability),
+            resident: None,
             closed: None,
         };
         let ui = Ui {
             tx,
             stop: tray.stopped.clone(),
             pilot: tray.pilot.clone(),
+            resident: None,
+            wake: Cell::default(),
+            icon: Cell::new(null_mut()),
             restarted: 0,
             panel: Cell::new(Panel::Stability),
             menu: Cell::new(false),
@@ -833,12 +1274,16 @@ mod tests {
                 editor: tx.clone(),
                 stopped: Arc::new(AtomicBool::new(false)),
                 pilot: PilotSessions::new(initial),
+                resident: None,
                 closed: Some(closed),
             };
             let ui = Ui {
                 tx,
                 stop: tray.stopped.clone(),
                 pilot: tray.pilot.clone(),
+                resident: None,
+                wake: Cell::default(),
+                icon: Cell::new(null_mut()),
                 restarted: 0,
                 panel: Cell::new(initial),
                 menu: Cell::new(false),
@@ -888,12 +1333,16 @@ mod tests {
                 editor: tx.clone(),
                 stopped: Arc::new(AtomicBool::new(false)),
                 pilot: PilotSessions::new(initial),
+                resident: None,
                 closed: None,
             };
             let ui = Ui {
                 tx,
                 stop: tray.stopped.clone(),
                 pilot: tray.pilot.clone(),
+                resident: None,
+                wake: Cell::default(),
+                icon: Cell::new(null_mut()),
                 restarted: 0,
                 panel: Cell::new(initial),
                 menu: Cell::new(false),
@@ -930,7 +1379,7 @@ mod tests {
     fn one_icon_keeps_its_identity_across_status_changes() {
         let owner = std::ptr::dangling_mut();
         let tip = |status| {
-            let data = notification(owner, status);
+            let data = notification(owner, status, false);
             assert_eq!(data.hWnd, owner);
             assert_eq!(data.uID, 1);
             assert_eq!(data.uFlags, NIF_TIP);
