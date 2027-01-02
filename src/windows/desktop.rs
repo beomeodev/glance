@@ -16,9 +16,9 @@ use windows_sys::{
                 GetAsyncKeyState, VK_CONTROL, VK_D, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                FindWindowExW, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
+                FindWindowExW, FindWindowW, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
                 GUI_SYSTEMMENUMODE, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
-                GetGUIThreadInfo, GetShellWindow, GetWindowThreadProcessId,
+                GetGUIThreadInfo, GetShellWindow, GetWindowThreadProcessId, IsWindowVisible,
             },
         },
     },
@@ -34,6 +34,8 @@ pub enum Error {
     Explorer(&'static str, HRESULT),
     ShellChanged,
     Toggle(HRESULT),
+    Taskbar(&'static str),
+    Invoke(HRESULT),
 }
 
 pub(super) fn owner(hwnd: HWND) -> Option<u32> {
@@ -69,6 +71,28 @@ pub(super) fn desktop_foreground() -> Option<HWND> {
             false
         };
         (desktop && GetForegroundWindow() == foreground).then_some(foreground)
+    }
+}
+
+// Borrowed identities only. No COM pointers or owned UI objects cross threads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Taskbar {
+    pub(super) shell: usize,
+    pub(super) window: usize,
+    pub(super) pid: u32,
+}
+
+impl Taskbar {
+    pub(super) fn capture() -> Option<Self> {
+        // SAFETY: query only the primary taskbar of the current shell.
+        let (shell, window) =
+            unsafe { (GetShellWindow(), FindWindowW(w!("Shell_TrayWnd"), null())) };
+        let pid = owner(shell)?;
+        (owner(window)? == pid && unsafe { IsWindowVisible(window) } != 0).then_some(Self {
+            shell: shell as usize,
+            window: window as usize,
+            pid,
+        })
     }
 }
 
@@ -122,21 +146,6 @@ impl Desktop {
         {
             return Err(Error::Foreground);
         }
-        self.toggle(expected, || true)
-    }
-
-    pub(super) fn toggle_pilot(
-        &self,
-        target: Foreground,
-        live: impl FnOnce() -> bool,
-    ) -> Result<(), Error> {
-        if Foreground::capture() != Some(target) {
-            return Err(Error::Foreground);
-        }
-        self.toggle(target.window as HWND, live)
-    }
-
-    fn toggle(&self, expected: HWND, live: impl FnOnce() -> bool) -> Result<(), Error> {
         if !self.same_shell() {
             return Err(Error::ShellChanged);
         }
@@ -144,7 +153,7 @@ impl Desktop {
             return Err(Error::KeysHeld);
         }
         // SAFETY: compare the borrowed HWND right before the single request.
-        if unsafe { GetForegroundWindow() } != expected || !live() {
+        if unsafe { GetForegroundWindow() } != expected {
             return Err(Error::Foreground);
         }
         // The shell may have acted even if a call fails. Never retry.

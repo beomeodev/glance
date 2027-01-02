@@ -1,8 +1,8 @@
 //! Windows 11 exposes Show Desktop as an Explorer XAML button. Its class
 //! is a convention, so an absent or changed button ends the request.
 use super::{
-    Client, Com, Element, Failure, GUID, HRESULT, HWND, IUnknown_Vtbl, Ptr, S_OK, Text, VARIANT,
-    automation,
+    Apartment, Client, Com, Element, Failure, GUID, HRESULT, HWND, IUnknown_Vtbl, Ptr, S_OK, Text,
+    VARIANT, automation,
 };
 use windows_sys::{
     Win32::{
@@ -102,50 +102,93 @@ fn invoke_pattern(button: &Com<Element>) -> Result<Com<Invoke>, &'static str> {
     }
 }
 
-/// Run on a windowless worker with a verified Explorer taskbar. Recheck
-/// cancellation, shell identity and foreground in live after all UIA queries.
-/// Ok means Invoke was issued once, regardless of its HRESULT or effect.
+/// Keep only a UIA client and the original taskbar identity on the windowless
+/// worker. The raw interface is thread-bound. Drop it before leaving the MTA.
+pub(in crate::windows) struct DesktopButton {
+    client: Com<Client>,
+    taskbar: HWND,
+    pid: u32,
+    _apartment: Apartment,
+}
+
+impl DesktopButton {
+    fn connect(taskbar: HWND, pid: u32) -> Result<Self, &'static str> {
+        if taskbar.is_null() || pid == 0 {
+            return Err("Taskbar");
+        }
+        let (apartment, client) = automation().map_err(|failure| match failure {
+            Failure::Apartment => "Apartment",
+            _ => "Automation",
+        })?;
+        Ok(Self {
+            client,
+            taskbar,
+            pid,
+            _apartment: apartment,
+        })
+    }
+
+    /// Verify availability before pilot device control. Discard the pattern
+    /// without invoking it, even when a matching button is found.
+    pub(in crate::windows) fn open(taskbar: HWND, pid: u32) -> Result<Self, &'static str> {
+        let button = Self::connect(taskbar, pid)?;
+        button.resolve()?;
+        Ok(button)
+    }
+
+    fn resolve(&self) -> Result<Com<Invoke>, &'static str> {
+        let client = &self.client;
+        let taskbar = self.taskbar;
+        let pid = self.pid;
+        // SAFETY: ElementFromHandle returns an owned IUIAutomationElement.
+        let root = unsafe {
+            Com::<Element>::get(|out| (client.table().handle)(client.0.cast(), taskbar, out))
+        }
+        .ok_or("TaskbarElement")?;
+        root.verify_pid(pid).map_err(|_| "TaskbarProcess")?;
+        let button = find_button(client, &root)?;
+        button.verify_pid(pid).map_err(|_| "ButtonProcess")?;
+        let mut kind = 0;
+        let mut enabled = 0;
+        // SAFETY: current property getters write CONTROLTYPEID and BOOL.
+        unsafe {
+            if (button.table().control_type)(button.0.cast(), &mut kind) != S_OK
+                || kind != UIA_ButtonControlTypeId
+            {
+                return Err("ButtonType");
+            }
+            if (button.table().enabled)(button.0.cast(), &mut enabled) != S_OK || enabled == 0 {
+                return Err("Disabled");
+            }
+        }
+        button.visible_bounds().map_err(|failure| match failure {
+            Failure::Offscreen => "Offscreen",
+            _ => "Bounds",
+        })?;
+        invoke_pattern(&button)
+    }
+
+    /// Resolve anew for every request. Recheck cancellation, shell identity
+    /// and foreground in live after all UIA queries. Ok carries the HRESULT
+    /// of the single invocation, regardless of its effect.
+    pub(in crate::windows) fn invoke(
+        &self,
+        live: impl FnOnce() -> bool,
+    ) -> Result<i32, &'static str> {
+        let pattern = self.resolve()?;
+        if !live() {
+            return Err("Cancelled");
+        }
+        // SAFETY: the owned IUIAutomationInvokePattern is still in its MTA.
+        Ok(unsafe { (pattern.table().invoke)(pattern.0.cast()) })
+    }
+}
+
+/// The standalone trial performs exactly one lookup on each new worker.
 pub(in crate::windows) fn invoke_desktop(
     taskbar: HWND,
     pid: u32,
     live: impl FnOnce() -> bool,
 ) -> Result<i32, &'static str> {
-    if taskbar.is_null() || pid == 0 {
-        return Err("Taskbar");
-    }
-    let (_apartment, client) = automation().map_err(|failure| match failure {
-        Failure::Apartment => "Apartment",
-        _ => "Automation",
-    })?;
-    // SAFETY: ElementFromHandle returns an owned IUIAutomationElement.
-    let root = unsafe {
-        Com::<Element>::get(|out| (client.table().handle)(client.0.cast(), taskbar, out))
-    }
-    .ok_or("TaskbarElement")?;
-    root.verify_pid(pid).map_err(|_| "TaskbarProcess")?;
-    let button = find_button(&client, &root)?;
-    button.verify_pid(pid).map_err(|_| "ButtonProcess")?;
-    let mut kind = 0;
-    let mut enabled = 0;
-    // SAFETY: current property getters write CONTROLTYPEID and BOOL.
-    unsafe {
-        if (button.table().control_type)(button.0.cast(), &mut kind) != S_OK
-            || kind != UIA_ButtonControlTypeId
-        {
-            return Err("ButtonType");
-        }
-        if (button.table().enabled)(button.0.cast(), &mut enabled) != S_OK || enabled == 0 {
-            return Err("Disabled");
-        }
-    }
-    button.visible_bounds().map_err(|failure| match failure {
-        Failure::Offscreen => "Offscreen",
-        _ => "Bounds",
-    })?;
-    let pattern = invoke_pattern(&button)?;
-    if !live() {
-        return Err("Cancelled");
-    }
-    // SAFETY: the owned IUIAutomationInvokePattern is still in its MTA.
-    Ok(unsafe { (pattern.table().invoke)(pattern.0.cast()) })
+    DesktopButton::connect(taskbar, pid)?.invoke(live)
 }

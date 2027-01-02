@@ -632,7 +632,7 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     assert!(desk.waits.get() <= 70);
     let mut pilot = crate::pilot_trial::Summary {
         desk: summary,
-        actions: [0; 3],
+        actions: Default::default(),
         setup_notices: 2,
         resources: Default::default(),
         win_down_at_end: false,
@@ -642,7 +642,7 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     assert!(
         pilot
             .to_string()
-            .contains("volume down=0 up=0 Shell.ToggleDesktop=0")
+            .contains("volume down=0 up=0 Taskbar.Invoke=0 fromDesktop=0 expired=0 blocked=0")
     );
     let record = crate::pilot_trial::record::summary_text(&pilot, 87);
     assert!(record.starts_with("MX lifecycle | restored=3/3\n"));
@@ -655,6 +655,32 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     assert!(!pilot.passed());
     assert!(warning.contains("Win key down detected | start=false end=true | CHECK"));
     assert!(warning.ends_with("ExitCode=3"));
+}
+
+#[test]
+fn pilot_counts_accepted_and_skipped_actions_without_changing_the_hid_budget() {
+    let mut desk = Desk::new(&[]);
+    desk.limit = crate::pilot_trial::SECONDS * 1000;
+    let pilot = crate::pilot_trial::Summary {
+        desk: desk.finish(),
+        actions: crate::pilot_trial::Actions {
+            volume: [4, 5],
+            taskbar: 3,
+            from_desktop: 1,
+            expired: 2,
+            blocked: 6,
+        },
+        setup_notices: 0,
+        resources: Default::default(),
+        win_down_at_end: false,
+    };
+    assert!(pilot.passed());
+    assert_eq!(pilot.expected_attempts(), 87);
+    let record = crate::pilot_trial::record::summary_text(&pilot, 87);
+    let expected = "Optional actions | volume down=4 up=5 Taskbar.Invoke=3 \
+                    fromDesktop=1 expired=2 blocked=6 | wheel=Native (no injection)";
+    assert!(record.lines().any(|line| line == expected));
+    assert!(record.ends_with("ExitCode=0"));
 }
 
 #[test]
@@ -674,7 +700,7 @@ fn pilot_4037194_matches_device_results_and_total_requests_without_actions() {
             end: End::Complete,
             ..Default::default()
         },
-        actions: [0; 3],
+        actions: Default::default(),
         setup_notices: 0,
         resources: Default::default(),
         win_down_at_end: false,
@@ -683,8 +709,14 @@ fn pilot_4037194_matches_device_results_and_total_requests_without_actions() {
     let mut lines = recorded.lines().skip(2);
     let summary = pilot.to_string();
     let (devices, _) = summary.split_once("\nGlance self |").unwrap();
+    // Compare the idle run using its original desktop action label.
+    let historical = devices.replacen(
+        "Taskbar.Invoke=0 fromDesktop=0 expired=0 blocked=0",
+        "Shell.ToggleDesktop=0",
+        1,
+    );
     assert_eq!(
-        devices,
+        historical,
         lines.by_ref().take(6).collect::<Vec<_>>().join("\n")
     );
     assert!(pilot.passed());

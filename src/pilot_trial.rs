@@ -94,9 +94,21 @@ impl Buttons {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Actions {
+    pub(crate) volume: [usize; 2],
+    // Accepted requests only. Screen transitions remain unverified.
+    pub(crate) taskbar: usize,
+    // Subset of taskbar invocations issued from the Explorer desktop.
+    pub(crate) from_desktop: usize,
+    // Requests skipped before Invoke, by age or another guard.
+    pub(crate) expired: usize,
+    pub(crate) blocked: usize,
+}
+
 pub struct Summary {
     pub(crate) desk: desk_trial::Summary,
-    pub(crate) actions: [usize; 3],
+    pub(crate) actions: Actions,
     pub(crate) setup_notices: usize,
     pub(crate) resources: pilot_metrics::Summary,
     pub(crate) win_down_at_end: bool,
@@ -130,10 +142,17 @@ impl fmt::Display for Summary {
             self.win_down_at_end,
             if self.win_down_at_end { " | CHECK" } else { "" }
         )?;
-        let [down, up, desktop] = self.actions;
+        let Actions {
+            volume: [down, up],
+            taskbar,
+            from_desktop,
+            expired,
+            blocked,
+        } = self.actions;
         writeln!(
             f,
-            "Optional actions | volume down={down} up={up} Shell.ToggleDesktop={desktop} | wheel=Native (no injection)"
+            "Optional actions | volume down={down} up={up} Taskbar.Invoke={taskbar} \
+             fromDesktop={from_desktop} expired={expired} blocked={blocked} | wheel=Native (no injection)"
         )?;
         write!(f, "{}", self.resources)
     }

@@ -5,7 +5,8 @@ use std::fmt;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum Scene {
     Guide,
-    // Opaque comparison token only, never included in the result.
+    // Opaque comparison tokens only, never included in the result.
+    GuideBehind { window: usize, pid: u32 },
     Desktop(usize),
     Minimized,
     Other,
@@ -28,16 +29,18 @@ pub(crate) struct Report {
     minimized: bool,
     desktop: bool,
     restore: Option<Attempt>,
-    returned: bool,
+    restored: bool,
+    foreground: bool,
     interrupted: bool,
 }
 
 impl Report {
     pub(crate) fn passed(&self) -> bool {
         self.show == Some(Ok(0))
+            && self.minimized
             && self.desktop
             && self.restore == Some(Ok(0))
-            && self.returned
+            && self.restored
             && !self.interrupted
     }
 }
@@ -51,12 +54,13 @@ impl fmt::Display for Report {
         };
         write!(
             f,
-            "Taskbar ShowDesktop | show={} guideMinimized={} desktopObserved={} | restore={} guideReturned={} | interrupted={} result={}",
+            "Taskbar ShowDesktop | show={} guideMinimized={} desktopObserved={} | restore={} guideRestored={} guideForeground={} | interrupted={} result={}",
             code(self.show),
             self.minimized,
             self.desktop,
             code(self.restore),
-            self.returned,
+            self.restored,
+            self.foreground,
             self.interrupted,
             if self.passed() { "MATCH" } else { "CHECK" }
         )
@@ -124,14 +128,25 @@ fn round_trip(host: &mut impl Host, report: &mut Report) -> Option<()> {
     let until = host.now_ms() + 2_500;
     let mut back = None;
     while host.now_ms() < until {
-        if host.observe()? == Scene::Guide {
-            let now = host.now_ms();
-            if now < until && now >= *back.get_or_insert(now) + 250 {
-                report.returned = true;
-                break;
-            }
-        } else {
-            back = None;
+        let scene = host.observe()?;
+        let now = host.now_ms();
+        if now >= until {
+            break;
+        }
+        // Explorer may reactivate a different window in the restored set.
+        // Observe one stable foreground without trying to change it again.
+        match scene {
+            Scene::Guide | Scene::GuideBehind { .. } => match back {
+                Some((previous, since)) if previous == scene => {
+                    if now >= since + 250 {
+                        report.restored = true;
+                        report.foreground = scene == Scene::Guide;
+                        break;
+                    }
+                }
+                _ => back = Some((scene, now)),
+            },
+            _ => back = None,
         }
         host.wait();
     }
@@ -191,9 +206,57 @@ mod tests {
         let mut host = Script::default();
         let report = run(&mut host);
         assert!(report.passed() && report.minimized);
+        assert!(
+            report
+                .to_string()
+                .contains("guideRestored=true guideForeground=true")
+        );
         assert_eq!(host.calls, [Scene::Guide, Scene::Desktop(12345)]);
         assert!(host.now >= 2450);
         assert!(!report.to_string().contains("12345"));
+    }
+
+    #[test]
+    fn desktop_9ecb824_windows_can_return_with_a_peer_in_front() {
+        let peer = Scene::GuideBehind {
+            window: 87654,
+            pid: 65432,
+        };
+        let mut host = Script {
+            change: Some((2_200, Some(peer))),
+            ..Default::default()
+        };
+        let report = run(&mut host);
+        assert!(report.passed() && report.minimized && report.desktop);
+        assert_eq!(host.calls, [Scene::Guide, Scene::Desktop(12345)]);
+        assert_eq!(host.now, 2_450);
+        let line = report.to_string();
+        assert!(line.contains("guideRestored=true guideForeground=false"));
+        assert!(!line.contains("87654") && !line.contains("65432"));
+    }
+
+    #[test]
+    fn restored_guide_requires_one_stable_foreground_after_minimization() {
+        let mut host = Script {
+            scenes: |ms| {
+                Some(match ms {
+                    ..=1000 => Scene::Guide,
+                    1001..=2100 => Scene::Desktop(7),
+                    _ => match (ms / 200) % 6 {
+                        0 => Scene::GuideBehind { window: 8, pid: 1 },
+                        1 => Scene::GuideBehind { window: 9, pid: 1 },
+                        2 => Scene::GuideBehind { window: 9, pid: 2 },
+                        3 => Scene::Guide,
+                        4 => Scene::Other,
+                        _ => Scene::Minimized,
+                    },
+                })
+            },
+            ..Default::default()
+        };
+        let report = run(&mut host);
+        assert!(report.desktop && !report.passed() && !report.restored);
+        assert_eq!(host.calls, [Scene::Guide, Scene::Desktop(7)]);
     }
 
     #[test]
@@ -205,7 +268,7 @@ mod tests {
                 ..Default::default()
             };
             let report = run(&mut host);
-            assert!(!report.passed() && !report.desktop && !report.returned);
+            assert!(!report.passed() && !report.desktop && !report.restored);
             assert_eq!(host.calls, [Scene::Guide]);
             assert!(report.to_string().contains(&format!("show=0x{hr:08X}")));
             assert!(host.now <= 4500);
@@ -277,7 +340,13 @@ mod tests {
 
     #[test]
     fn focus_change_cancellation_and_replacement_prevent_the_next_request() {
+        let peer = Scene::GuideBehind {
+            window: 15,
+            pid: 54,
+        };
         for (change, calls) in [
+            ((500, Some(peer)), 0),
+            ((1_200, Some(peer)), 1),
             ((500, Some(Scene::Other)), 0),
             ((1_200, None), 1),
             ((1_200, Some(Scene::Guide)), 1),
@@ -307,7 +376,7 @@ mod tests {
             ..Default::default()
         };
         let report = run(&mut host);
-        assert!(!report.passed() && report.desktop && !report.returned);
+        assert!(!report.passed() && report.desktop && !report.restored);
         assert_eq!(host.calls.len(), 2);
     }
 }

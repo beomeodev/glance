@@ -1,5 +1,6 @@
 //! A single worker owns Core Audio calls and the indicator. The Bolt
 //! reader never waits for audio, and K100 cleanup never waits for this thread.
+mod taskbar;
 use super::{
     bolt_probe::{BoltError, check_controller},
     console, desktop,
@@ -9,7 +10,7 @@ use super::{
 use crate::{
     input::{Direction, volume},
     mix_trial::{Action, AudioResult},
-    pilot_trial::Action as PilotAction,
+    pilot_trial::{Action as PilotAction, Actions},
     tray_trial::Event,
     volume_feedback::Feedback,
 };
@@ -146,7 +147,8 @@ impl<T> Queue<T> {
 }
 
 type Status<R> = Result<Option<R>, BoltError>;
-type Task<T, R> = fn(&Gate, Receiver<Click<T>>, &SyncSender<Status<R>>) -> Result<R, BoltError>;
+type Task<T, R> =
+    fn(&Arc<Gate>, Receiver<Click<T>>, &SyncSender<Status<R>>) -> Result<R, BoltError>;
 
 pub(super) struct Worker<T, R> {
     clicks: Queue<T>,
@@ -265,7 +267,7 @@ impl Audio {
 }
 
 fn run(
-    gate: &Gate,
+    gate: &Arc<Gate>,
     rx: Receiver<Click<Action>>,
     notify: &SyncSender<Status<AudioResult>>,
 ) -> Result<AudioResult, BoltError> {
@@ -327,7 +329,7 @@ pub(super) enum Request {
 }
 
 pub(super) type PilotClicks = Queue<Request>;
-pub(super) type PilotAudio = Worker<Request, [usize; 3]>;
+pub(super) type PilotAudio = Worker<Request, Actions>;
 
 impl PilotClicks {
     pub(super) fn send(
@@ -358,15 +360,15 @@ impl PilotAudio {
 }
 
 fn pilot(
-    gate: &Gate,
+    gate: &Arc<Gate>,
     rx: Receiver<Click<Request>>,
-    notify: &SyncSender<Status<[usize; 3]>>,
-) -> Result<[usize; 3], BoltError> {
-    let desktop = desktop::Desktop::open().map_err(BoltError::Desktop)?;
+    notify: &SyncSender<Status<Actions>>,
+) -> Result<Actions, BoltError> {
+    let desktop = taskbar::ButtonThread::start(gate.clone())?;
     let bar = Feedback::new(VolumeOsd::new().map_err(BoltError::VolumeBar)?);
     let start = Instant::now();
     let now = || start.elapsed().as_millis() as u64;
-    let mut sent = [0; 3];
+    let mut sent = Actions::default();
     notify.try_send(Ok(None)).map_err(|_| BoltError::Worker)?;
     while gate.live() {
         bar.update(now());
@@ -377,27 +379,16 @@ fn pilot(
             gate.wait(hide.unwrap_or(gate.end).min(gate.end))?;
             continue;
         };
-        let age_limit = match request {
-            Request::Desktop(_) => Duration::from_millis(160),
-            Request::Volume(_) => MAX_AGE,
-        };
-        let current = || gate.generation() == Some(generation) && at.elapsed() < age_limit;
-        if !current() {
-            continue;
-        }
         match request {
             Request::Desktop(target) => {
                 bar.dismiss();
-                check_controller()?;
-                match desktop.toggle_pilot(target, current) {
-                    Ok(()) => sent[2] += 1,
-                    // Focus, a modifier or the armed interval changed.
-                    // Suppress this click permanently.
-                    Err(desktop::Error::Foreground | desktop::Error::KeysHeld) => {}
-                    Err(e) => return Err(BoltError::Desktop(e)),
-                }
+                desktop.dispatch(gate, (target, generation, at), &mut sent)?;
             }
             Request::Volume(direction) => {
+                let current = || gate.generation() == Some(generation) && at.elapsed() < MAX_AGE;
+                if !current() {
+                    continue;
+                }
                 let mut conflict = None;
                 // Check after potentially slow endpoint discovery and again
                 // after the controller scan, immediately before the write.
@@ -413,7 +404,7 @@ fn pilot(
                     Err(super::volume::Error::GuardRejected) => continue,
                     Err(e) => return Err(BoltError::Audio(e)),
                 };
-                sent[usize::from(direction == Direction::Up)] += 1;
+                sent.volume[usize::from(direction == Direction::Up)] += 1;
                 if gate.live() {
                     bar.confirmed(now(), level, muted)
                         .map_err(BoltError::VolumeBar)?;

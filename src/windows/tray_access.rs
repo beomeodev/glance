@@ -1,6 +1,6 @@
 //! Scoped UI Automation queries. Only the user-pointed tray icon reads labels.
-//! The Terminal probe reads focus and selection. The separate desktop test
-//! looks up a single button by class within the taskbar.
+//! The Terminal probe reads focus and selection. The standalone desktop trial
+//! and the pilot look up a single button by class within the taskbar.
 use crate::lights::Language;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -12,7 +12,7 @@ mod notify;
 #[cfg(windows)]
 pub(super) use native::pane::PaneProbe;
 #[cfg(windows)]
-pub(super) use native::show_desktop::invoke_desktop;
+pub(super) use native::show_desktop::{DesktopButton, invoke_desktop};
 #[cfg(windows)]
 pub(super) use native::{Failure, Info, Subscription, inspect, subscribe};
 

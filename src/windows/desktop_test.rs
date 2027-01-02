@@ -1,11 +1,14 @@
 //! A consenting round trip via Explorer's taskbar. No device session.
 //! The guide thread never makes UI Automation calls.
 use super::{
-    confirm, console, desktop, focus_guide::last_input, mouse_guide::MouseGuide, tray, tray_access,
+    confirm, console,
+    desktop::{self, Taskbar},
+    focus_guide::last_input,
+    mouse_guide::MouseGuide,
+    tray, tray_access,
 };
 use crate::desktop_trial::{self, Attempt, Host, Scene};
 use std::{
-    ptr::null,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,43 +16,83 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::{
-    Win32::{
-        Foundation::HWND,
-        UI::{
-            Input::KeyboardAndMouse::{
-                GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1,
-                VK_XBUTTON2,
-            },
-            WindowsAndMessaging::{
-                FindWindowW, GetForegroundWindow, GetShellWindow, IsIconic, IsWindowVisible,
-            },
+use windows_sys::Win32::{
+    Foundation::{HWND, S_OK},
+    Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1,
+            VK_XBUTTON2,
+        },
+        WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow, IsIconic, IsWindowVisible,
         },
     },
-    w,
 };
 
-// Borrowed identities only. No COM pointers or owned UI objects cross threads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Taskbar {
-    shell: usize,
-    window: usize,
-    pid: u32,
+fn open_window(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: query the borrowed top-level HWND. DWMWA_CLOAKED writes a DWORD.
+    unsafe {
+        !hwnd.is_null()
+            && GetAncestor(hwnd, GA_ROOT) == hwnd
+            && IsWindowVisible(hwnd) != 0
+            && IsIconic(hwnd) == 0
+            && DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            ) == S_OK
+            && cloaked == 0
+    }
 }
 
-impl Taskbar {
-    fn capture() -> Option<Self> {
-        // SAFETY: query only the primary taskbar of the current shell.
-        let (shell, window) =
-            unsafe { (GetShellWindow(), FindWindowW(w!("Shell_TrayWnd"), null())) };
-        let pid = desktop::owner(shell)?;
-        (desktop::owner(window)? == pid && unsafe { IsWindowVisible(window) } != 0).then_some(
-            Self {
-                shell: shell as usize,
-                window: window as usize,
-                pid,
-            },
-        )
+fn restored(guide: HWND, current: HWND, taskbar: Taskbar) -> Scene {
+    if !open_window(guide) {
+        return Scene::Other;
+    }
+    if current == guide {
+        return Scene::Guide;
+    }
+    let Some(pid) = desktop::owner(current) else {
+        return Scene::Other;
+    };
+    if current as usize == taskbar.shell
+        || current as usize == taskbar.window
+        || !open_window(current)
+    {
+        return Scene::Other;
+    }
+    // A File Explorer folder can share Explorer's PID with the desktop.
+    // Inspect only the window class, never its title or the folder name.
+    let mut class = [0u16; 256];
+    // SAFETY: the output buffer lives through the call. Length is in UTF-16 units.
+    let len = unsafe { GetClassNameW(current, class.as_mut_ptr(), class.len() as i32) };
+    if len <= 0 {
+        return Scene::Other;
+    }
+    let matches = |name: &str| {
+        class[..len as usize]
+            .iter()
+            .copied()
+            .eq(name.encode_utf16())
+    };
+    if [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ]
+    .into_iter()
+    .any(matches)
+        || (pid == taskbar.pid && !matches("CabinetWClass") && !matches("ExploreWClass"))
+    {
+        return Scene::Other;
+    }
+    Scene::GuideBehind {
+        window: current as usize,
+        pid,
     }
 }
 
@@ -62,7 +105,7 @@ struct Guard {
 }
 
 impl Guard {
-    fn scene(self) -> Option<Scene> {
+    fn scene(self, returning: bool) -> Option<Scene> {
         if Instant::now() >= self.end
             || console::interrupted()
             || Taskbar::capture() != Some(self.taskbar)
@@ -89,7 +132,9 @@ impl Guard {
             let current = GetForegroundWindow();
             let guide = self.guide as HWND;
             let minimized = IsIconic(guide) != 0;
-            let scene = if !minimized && current == guide && IsWindowVisible(guide) != 0 {
+            let scene = if returning && !minimized {
+                restored(guide, current, self.taskbar)
+            } else if !minimized && current == guide && IsWindowVisible(guide) != 0 {
                 Scene::Guide
             } else if minimized && desktop::desktop_foreground() == Some(current) {
                 Scene::Desktop(current as usize)
@@ -111,6 +156,7 @@ struct Trial {
     guide: MouseGuide,
     guard: Guard,
     cancelled: Arc<AtomicBool>,
+    returning: bool,
     start: Instant,
 }
 
@@ -123,7 +169,7 @@ impl Host for Trial {
         if self.cancelled.load(Ordering::Acquire) || !self.guide.pump() {
             return None;
         }
-        self.guard.scene()
+        self.guard.scene(self.returning)
     }
 
     fn wait(&mut self) {
@@ -149,7 +195,7 @@ impl Host for Trial {
             .spawn(move || {
                 let result =
                     tray_access::invoke_desktop(taskbar.window as HWND, taskbar.pid, || {
-                        guard.scene() == Some(from) && !stop.load(Ordering::Acquire)
+                        guard.scene(false) == Some(from) && !stop.load(Ordering::Acquire)
                     });
                 let _ = tx.send(result);
             })
@@ -164,7 +210,10 @@ impl Host for Trial {
                 return Err("Timeout");
             }
             match rx.recv_timeout(Duration::from_millis(15)) {
-                Ok(result) => return result,
+                Ok(result) => {
+                    self.returning = matches!(from, Scene::Desktop(_));
+                    return result;
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Worker"),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
@@ -188,6 +237,7 @@ fn check(end: Instant) -> Result<desktop_trial::Report, String> {
         guide,
         guard,
         cancelled: Arc::new(AtomicBool::new(false)),
+        returning: false,
         start: Instant::now(),
     }))
 }

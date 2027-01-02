@@ -181,7 +181,7 @@ mod tests {
 
         let report = Summary {
             desk: Default::default(),
-            actions: [0; 3],
+            actions: Default::default(),
             setup_notices: 0,
             resources: Default::default(),
             win_down_at_end: false,
@@ -189,7 +189,10 @@ mod tests {
         Record::begin(&exe).unwrap().finish(Ok(&report), 0).unwrap();
         let interrupted = fs::read_to_string(&path).unwrap();
         assert!(interrupted.contains("MX lifecycle | not started"));
-        assert!(interrupted.contains("Optional actions"));
+        assert!(interrupted.contains(
+            "Optional actions | volume down=0 up=0 Taskbar.Invoke=0 \
+             fromDesktop=0 expired=0 blocked=0 | wheel=Native (no injection)"
+        ));
         assert!(interrupted.ends_with("ExitCode=3\n"));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 

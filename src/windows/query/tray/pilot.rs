@@ -8,7 +8,7 @@ use crate::{
     light_trial::HoldGuide,
     pilot_metrics::{self, Meter},
     pilot_trial::{
-        SECONDS, Summary,
+        Actions, SECONDS, Summary,
         record::{self, Record},
     },
     windows::{
@@ -23,7 +23,7 @@ use std::{
 
 #[derive(Default)]
 struct Results {
-    counts: Cell<[usize; 3]>,
+    counts: Cell<Actions>,
     setup_notices: Cell<usize>,
     resources: Cell<pilot_metrics::Summary>,
     armed: Cell<bool>,
@@ -156,7 +156,7 @@ pub fn pilot_trial() -> Result<Summary, ProbeError> {
 // Only fixed action stages and numeric result codes are safe to persist.
 fn action_detail(error: &BoltError) -> Option<String> {
     match error {
-        BoltError::Desktop(stage) => Some(format!("Shell desktop toggle | {stage:?}")),
+        BoltError::Desktop(stage) => Some(format!("Taskbar Show Desktop | {stage:?}")),
         BoltError::Audio(stage) => Some(format!("Volume | {stage:?}")),
         BoltError::VolumeBar(code) => Some(format!("Volume bar | code={code}")),
         _ => None,
