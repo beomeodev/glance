@@ -16,6 +16,7 @@ pub(crate) enum Event {
     MixDone,
     Power(usize, crate::status_trial::Power),
     Saved(crate::config::Lights),
+    Brightness(u8),
     Discarded,
     EditorFailed(crate::settings_trial::Error),
     Pause,

@@ -201,6 +201,7 @@ mod tests {
         );
 
         let report = Summary {
+            require_brightness: true,
             desk: Default::default(),
             actions: Default::default(),
             setup_notices: 0,

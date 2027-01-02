@@ -1,5 +1,5 @@
-//! One foreground-independent, time-limited tray run. Neither inactivity
-//! nor a particular sequence of user actions is required for completion.
+//! One time-limited tray run. A verified brightness change needs a frame ACK.
+//! Mouse actions, pause and resume remain optional.
 use super::{
     LiveMeter, Menu, Power, ProbeError, Sample, Tray, acquire, bolt_probe, confirm, console,
     desk_trial, finish, settings, single_instance,
@@ -243,10 +243,11 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
     let mut live = Some(LiveMeter::pilot().ok_or(ProbeError::Sampling)?);
     let tray = Tray::open_pilot().map_err(ProbeError::Guide)?;
     let end = Instant::now() + Duration::from_secs(SECONDS);
+    let editor = settings::Editor::pilot(&tray, end, initial).map_err(ProbeError::Settings)?;
     let menu = Menu {
         tray,
         end,
-        editor: None,
+        editor: Some(editor),
     };
     let mut keyboard = None;
     let mut identity = PilotIdentity::default();
@@ -315,6 +316,7 @@ fn run(result: &Results) -> Result<Summary, ProbeError> {
     });
     let desk = finish(menu, run)?;
     Ok(Summary {
+        require_brightness: true,
         desk,
         actions: result.counts.get(),
         setup_notices: result.setup_notices.get(),

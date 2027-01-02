@@ -41,6 +41,8 @@ const IDLE: i32 = FIRST + 2;
 const G1: i32 = 20;
 const ID_SAVE: usize = IDOK as usize;
 const ID_CANCEL: usize = IDCANCEL as usize;
+// These button IDs double as percentages, outside the ordinary form's ID range.
+const PRESETS: [i32; 2] = [30, 80];
 
 pub(super) enum Outcome {
     Saved,
@@ -53,6 +55,7 @@ enum Mode {
     #[default]
     Preview,
     Tune,
+    Pilot,
     Instance {
         received: bool,
     },
@@ -62,8 +65,22 @@ enum Mode {
 }
 
 impl Mode {
+    fn size(self) -> (i32, i32) {
+        match self {
+            Self::Pilot => (480, 244),
+            _ => (WIDTH, HEIGHT),
+        }
+    }
+
     fn automatic(self) -> bool {
         matches!(self, Self::Instance { .. } | Self::Cycle { .. })
+    }
+
+    fn palette(self, draft: &Draft, config: &Config) -> Option<[[u8; 3]; 3]> {
+        match self {
+            Self::Pilot => None,
+            _ => draft.preview(config),
+        }
     }
 }
 
@@ -72,6 +89,7 @@ enum Action {
     #[default]
     Idle,
     Refresh,
+    Preset(u8),
     Save,
     Cancel,
     Stop,
@@ -113,6 +131,7 @@ fn shortcut(key: u16, control: i32, dropped: bool) -> Option<Action> {
     match key {
         VK_ESCAPE => Some(Action::Cancel),
         VK_RETURN if control == IDCANCEL => Some(Action::Cancel),
+        VK_RETURN if PRESETS.contains(&control) => Some(Action::Preset(control as u8)),
         VK_RETURN => Some(Action::Save),
         _ => None,
     }
@@ -136,6 +155,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     (ID_CANCEL, BN_CLICKED) => signal(Action::Cancel),
                     (ID_SAVE, BN_CLICKED) if lp != 0 && lp as HWND == GetDlgItem(hwnd, IDOK) => {
                         signal(Action::Save)
+                    }
+                    (_, BN_CLICKED)
+                        if matches!(VIEW.get().mode, Mode::Pilot)
+                            && PRESETS.contains(&(id as i32))
+                            && lp != 0
+                            && lp as HWND == GetDlgItem(hwnd, id as i32) =>
+                    {
+                        signal(Action::Preset(id as u8))
                     }
                     (_, EN_CHANGE | CBN_SELCHANGE | BN_CLICKED) => signal(Action::Refresh),
                     _ => {}
@@ -235,6 +262,13 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+fn pilot_draft(original: &Draft, brightness: String) -> Draft {
+    Draft {
+        brightness,
+        ..original.clone()
+    }
+}
+
 impl Window {
     fn create(mode: Mode, config: &Config, draft: &Draft) -> Result<Self, u32> {
         // SAFETY: the work area is local, the class and procedure are static,
@@ -252,13 +286,14 @@ impl Window {
             }
             let (width, height) = (work.right - work.left, work.bottom - work.top);
             let (dw, dh) = (frame.right - frame.left, frame.bottom - frame.top);
+            let (client_w, client_h) = mode.size();
             let dpi = (dpi as i32)
-                .min((width - dw) * 96 / WIDTH)
-                .min((height - dh) * 96 / HEIGHT);
+                .min((width - dw) * 96 / client_w)
+                .min((height - dh) * 96 / client_h);
             if dpi <= 0 {
                 return Err(ERROR_GEN_FAILURE);
             }
-            let (w, h) = (scale(dpi, WIDTH) + dw, scale(dpi, HEIGHT) + dh);
+            let (w, h) = (scale(dpi, client_w) + dw, scale(dpi, client_h) + dh);
             let class = WNDCLASSW {
                 lpfnWndProc: Some(procedure),
                 hInstance: GetModuleHandleW(null()),
@@ -281,7 +316,7 @@ impl Window {
             VIEW.set(View {
                 mode,
                 dpi,
-                colors: draft.preview(config),
+                colors: mode.palette(draft, config),
                 error: None,
             });
             window.hwnd = CreateWindowExW(
@@ -290,6 +325,7 @@ impl Window {
                 match mode {
                     Mode::Preview => w!("Glance  ·  설정 미리보기"),
                     Mode::Tune => w!("Glance  ·  K100 밝기 조절"),
+                    Mode::Pilot => w!("Glance  ·  K100 임시 밝기 조절"),
                     Mode::Instance { .. } => w!("Glance  ·  중복 실행 확인"),
                     Mode::Cycle { .. } => w!("Glance  ·  설정 창 반복 확인"),
                 },
@@ -360,6 +396,42 @@ impl Window {
                 SendMessageW(hwnd, WM_SETFONT, self.font as usize, 0);
                 Ok(hwnd)
             };
+            if matches!(mode, Mode::Pilot) {
+                child(w!("STATIC"), "전체 밝기", 0, 0, [26, 102, 82, 26])?;
+                let field = child(
+                    w!("EDIT"),
+                    &draft.brightness,
+                    WS_TABSTOP | (ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL) as u32,
+                    FIRST,
+                    [114, 98, 82, 28],
+                )?;
+                SendMessageW(field, LIMIT_TEXT, 24, 0);
+                child(w!("STATIC"), "%", 0, 0, [206, 102, 26, 26])?;
+                for (i, pct) in PRESETS.into_iter().enumerate() {
+                    child(
+                        w!("BUTTON"),
+                        &format!("{pct}%"),
+                        WS_TABSTOP,
+                        pct,
+                        [254 + i as i32 * 106, 95, 94, 34],
+                    )?;
+                }
+                child(
+                    w!("BUTTON"),
+                    "적용",
+                    WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+                    IDOK,
+                    [360, 195, 94, 34],
+                )?;
+                child(
+                    w!("BUTTON"),
+                    "취소",
+                    WS_TABSTOP,
+                    IDCANCEL,
+                    [254, 195, 94, 34],
+                )?;
+                return Ok(());
+            }
             for (i, (name, value, unit)) in [
                 ("전체 밝기", draft.brightness.as_str(), "%"),
                 ("미할당 백색 강도", &draft.white, "%"),
@@ -454,7 +526,20 @@ impl Window {
         Ok(())
     }
 
-    fn read(&self) -> Result<Draft, u32> {
+    fn set_brightness(&self, value: u8) -> Result<(), u32> {
+        let text = wide(&value.to_string());
+        // SAFETY: this form owns the field. SetWindowTextW copies the
+        // terminated text synchronously and does not generate key input.
+        unsafe {
+            let field = GetDlgItem(self.hwnd, FIRST);
+            if field.is_null() || SetWindowTextW(field, text.as_ptr()) == 0 {
+                return Err(ERROR_GEN_FAILURE);
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&self, original: &Draft) -> Result<Draft, u32> {
         // SAFETY: read only known fields in the app's own form. Never accept
         // truncated text, a missing control or an invalid combo selection.
         unsafe {
@@ -476,6 +561,9 @@ impl Window {
                 }
                 String::from_utf16(&buf[..n as usize]).map_err(|_| ERROR_GEN_FAILURE)
             };
+            if matches!(VIEW.get().mode, Mode::Pilot) {
+                return Ok(pilot_draft(original, number(FIRST)?));
+            }
             let mut normal = [0; 6];
             for (i, selection) in normal.iter_mut().enumerate() {
                 *selection = SendMessageW(control(G1 + i as i32)?, CB_GETCURSEL, 0, 0) as usize;
@@ -560,7 +648,7 @@ impl Window {
                 if msg.message == WM_KEYDOWN
                     && msg.hwnd == self.hwnd
                     && msg.wParam == VK_ESCAPE as usize
-                    && VIEW.get().mode.automatic()
+                    && (VIEW.get().mode.automatic() || matches!(VIEW.get().mode, Mode::Pilot))
                 {
                     signal(Action::Cancel);
                     break;
@@ -657,8 +745,8 @@ impl Window {
         draft: &Draft,
         error: Option<&'static str>,
     ) -> Result<(), u32> {
-        let colors = draft.preview(config);
         let old = VIEW.get();
+        let colors = old.mode.palette(draft, config);
         if old.colors != colors || old.error != error {
             VIEW.set(View {
                 colors,
@@ -674,7 +762,7 @@ impl Window {
     }
 
     fn cancel(&self, original: &Draft, expected: Option<&Draft>) -> Result<Outcome, u32> {
-        let draft = self.read()?;
+        let draft = self.read(original)?;
         if expected.is_some_and(|expected| *expected != draft) {
             return Err(ERROR_INVALID_DATA);
         }
@@ -739,22 +827,14 @@ pub(super) fn cycle(
     let original = Draft::from_config(base);
     let form = Window::create(Mode::Cycle { index }, base, &original)?;
     let until = Instant::now() + Duration::from_millis(350);
-    if form.read()? != original {
+    if form.read(&original)? != original {
         return Err(ERROR_INVALID_DATA);
     }
     let mut expected = base.clone();
     expected.lights.brightness_pct =
         ((usize::from(base.lights.brightness_pct) + index) % 101) as u8;
-    let brightness = wide(&expected.lights.brightness_pct.to_string());
-    // SAFETY: only change text on this form's own brightness control. The
-    // edit control copies the terminated string before SetWindowTextW returns.
-    unsafe {
-        let field = GetDlgItem(form.hwnd, FIRST);
-        if field.is_null() || SetWindowTextW(field, brightness.as_ptr()) == 0 {
-            return Err(ERROR_GEN_FAILURE);
-        }
-    }
-    let changed = form.read()?;
+    form.set_brightness(expected.lights.brightness_pct)?;
+    let changed = form.read(&original)?;
     if changed != Draft::from_config(&expected) || changed.apply(base).as_ref() != Ok(&expected) {
         return Err(ERROR_INVALID_DATA);
     }
@@ -797,6 +877,16 @@ pub(super) fn tune(
     show(Mode::Tune, config, stop, save, || Ok(false))
 }
 
+/// The owner applies the validated brightness to the running session only.
+/// Preset buttons update the draft until the user chooses Apply.
+pub(super) fn pilot(
+    base: &Config,
+    stop: impl Fn() -> bool,
+    mut apply: impl FnMut(&Config) -> Result<(), &'static str>,
+) -> Result<Outcome, u32> {
+    show(Mode::Pilot, base, stop, |next| apply(&next), || Ok(false))
+}
+
 fn show(
     mode: Mode,
     config: &Config,
@@ -810,8 +900,13 @@ fn show(
     let _awareness = Awareness::system()?;
     let original = Draft::from_config(config);
     let window = Window::create(mode, config, &original)?;
+    let poll_ms = if matches!(mode, Mode::Pilot) {
+        100
+    } else {
+        500
+    };
     while !stop() {
-        let action = window.wait(500)?;
+        let action = window.wait(poll_ms)?;
         if action == Action::Stop || stop() {
             return Ok(Outcome::Interrupted);
         }
@@ -824,7 +919,10 @@ fn show(
         if action == Action::Cancel {
             return window.cancel(&original, None);
         }
-        let draft = window.read()?;
+        if let Action::Preset(value) = action {
+            window.set_brightness(value)?;
+        }
+        let draft = window.read(&original)?;
         let error = match draft.apply(config) {
             Err(reason) => Some(reason),
             Ok(next) if action == Action::Save => {
@@ -860,6 +958,11 @@ fn draw(dc: HDC, view: View) -> bool {
             "전체 밝기 변경 후 저장   →   키보드 조명 확인   →   트레이의 파란 G에서 종료",
             "시험 파일에만 저장합니다. G키 동작은 실행하지 않습니다.",
         ),
+        Mode::Pilot => (
+            "이번 실행에만 적용합니다. 설정 파일에 저장하지 않습니다.",
+            "0~100 사이의 숫자를 입력하거나 30%, 80% 버튼을 누르세요.",
+            "0%를 적용하면 조명이 꺼집니다.",
+        ),
         Mode::Instance { received } => (
             "중복 실행 확인   ·   읽기 전용",
             if received {
@@ -879,6 +982,8 @@ fn draw(dc: HDC, view: View) -> bool {
         }
     };
     let dpi = view.dpi;
+    let (width, height) = view.mode.size();
+    let pilot = matches!(view.mode, Mode::Pilot);
     let bounds = |[x, y, w, h]: [i32; 4]| RECT {
         left: scale(dpi, x),
         top: scale(dpi, y),
@@ -920,48 +1025,73 @@ fn draw(dc: HDC, view: View) -> bool {
             && SetBkMode(dc, TRANSPARENT as i32) != 0
             && FillRect(
                 dc,
-                &bounds([0, 0, WIDTH, HEIGHT]),
+                &bounds([0, 0, width, height]),
                 GetSysColorBrush(COLOR_WINDOW),
             ) != 0
-            && fill([0, 0, WIDTH, 80], [20, 32, 50])
+            && fill([0, 0, width, 80], [20, 32, 50])
             && label(
                 title,
                 [26, 10, 300, 30],
-                "Glance",
+                if pilot {
+                    "K100 밝기 조절"
+                } else {
+                    "Glance"
+                },
                 color([242, 248, 255]),
                 DT_LEFT,
             )
             && label(
                 body,
-                [26, 41, 382, 25],
+                [26, 41, if pilot { width - 52 } else { 382 }, 25],
                 subtitle,
                 color([188, 211, 238]),
                 DT_LEFT,
-            )
-            && label(title, [26, 87, 274, 36], "키보드 조명", ink, DT_LEFT)
-            && label(title, [366, 87, 280, 36], "일반 G키", ink, DT_LEFT)
-            && fill([338, 98, 1, 251], line)
-            && fill([26, 363, 628, 1], line)
-            && label(body, [26, 367, 628, 36], steps, ink, DT_CENTER)
-            && fill([0, 404, WIDTH, 64], [240, 245, 252])
-            && label(
+            );
+        let ok = if pilot {
+            ok && label(
                 body,
-                [26, 408, 408, 54],
-                view.error.unwrap_or(note),
-                color(if view.error.is_some() {
-                    [163, 25, 30]
+                [26, 135, width - 52, 32],
+                view.error.unwrap_or(steps),
+                if view.error.is_some() {
+                    color([163, 25, 30])
                 } else {
-                    [47, 71, 110]
-                }),
+                    ink
+                },
                 DT_LEFT,
-            )
-            && ["한글", "영문", "미할당"].iter().enumerate().all(|(i, s)| {
-                let x = 425 + i as i32 * 80;
-                let shade = view.colors.map_or([51, 66, 86], |palette| palette[i]);
-                fill([x, 16, 64, 20], [96, 116, 139])
-                    && fill([x + 1, 17, 62, 18], shade)
-                    && label(body, [x, 40, 64, 24], s, color([225, 233, 247]), DT_CENTER)
-            });
+            ) && fill([0, 180, width, 64], [240, 245, 252])
+                && label(
+                    body,
+                    [26, 185, 218, 54],
+                    note,
+                    color([47, 71, 110]),
+                    DT_LEFT,
+                )
+        } else {
+            ok && label(title, [26, 87, 274, 36], "키보드 조명", ink, DT_LEFT)
+                && label(title, [366, 87, 280, 36], "일반 G키", ink, DT_LEFT)
+                && fill([338, 98, 1, 251], line)
+                && fill([26, 363, 628, 1], line)
+                && label(body, [26, 367, 628, 36], steps, ink, DT_CENTER)
+                && fill([0, 404, WIDTH, 64], [240, 245, 252])
+                && label(
+                    body,
+                    [26, 408, 408, 54],
+                    view.error.unwrap_or(note),
+                    color(if view.error.is_some() {
+                        [163, 25, 30]
+                    } else {
+                        [47, 71, 110]
+                    }),
+                    DT_LEFT,
+                )
+                && ["한글", "영문", "미할당"].iter().enumerate().all(|(i, s)| {
+                    let x = 425 + i as i32 * 80;
+                    let shade = view.colors.map_or([51, 66, 86], |palette| palette[i]);
+                    fill([x, 16, 64, 20], [96, 116, 139])
+                        && fill([x + 1, 17, 62, 18], shade)
+                        && label(body, [x, 40, 64, 24], s, color([225, 233, 247]), DT_CENTER)
+                })
+        };
         for f in [title, body] {
             if !f.is_null() {
                 DeleteObject(f);
@@ -1016,6 +1146,42 @@ mod tests {
             ),
             Ok(Outcome::Interrupted)
         ));
+        assert!(matches!(
+            pilot(&base, || true, |_| panic!("applied brightness")),
+            Ok(Outcome::Interrupted)
+        ));
+    }
+
+    #[test]
+    fn pilot_accepts_the_full_brightness_range_and_preserves_other_values() {
+        let mut base = Config::default();
+        base.lights.unassigned_white_pct = 17;
+        base.lights.idle_enabled = !base.lights.idle_enabled;
+        base.devices.transport = "bluetooth_le".into();
+        let original = Draft::from_config(&base);
+        for pct in 0..=100 {
+            let draft = pilot_draft(&original, pct.to_string());
+            let mut expected = base.clone();
+            expected.lights.brightness_pct = pct;
+            assert_eq!(draft.apply(&base), Ok(expected));
+        }
+        for text in ["", "-1", "+4", "101", "30%", "1.5", " 80"] {
+            assert!(pilot_draft(&original, text.into()).apply(&base).is_err());
+        }
+        assert!(original == Draft::from_config(&base));
+    }
+
+    #[test]
+    fn pilot_presets_do_not_submit_or_override_cancellation() {
+        for pct in [30, 80] {
+            let action = shortcut(VK_RETURN, pct, false).unwrap();
+            assert!(action == Action::Preset(pct as u8));
+            signal(action);
+            signal(shortcut(VK_ESCAPE, pct, false).unwrap());
+            signal(action);
+            assert!(EVENT.replace(Action::Idle) == Action::Cancel);
+        }
+        assert!(shortcut(VK_RETURN, IDOK, false) == Some(Action::Save));
     }
 
     #[test]

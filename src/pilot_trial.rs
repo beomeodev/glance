@@ -1,5 +1,5 @@
-//! A bounded tray run has no required clicks. Report the actions that really
-//! occurred, independently of the device lifecycle and the resource samples.
+//! Report a temporary brightness change separately from optional mouse actions,
+//! the device lifecycle and the resource samples.
 pub(crate) mod access;
 pub(crate) mod record;
 
@@ -119,6 +119,8 @@ impl Actions {
 }
 
 pub struct Summary {
+    // Earlier recorded pilots had no brightness editor.
+    pub(crate) require_brightness: bool,
     pub(crate) desk: desk_trial::Summary,
     pub(crate) actions: Actions,
     pub(crate) setup_notices: usize,
@@ -134,9 +136,18 @@ impl Summary {
         self.desk.expected_attempts() + self.desk.sessions() * extra
     }
 
+    fn brightness_verified(&self) -> bool {
+        let edit = self.desk.brightness();
+        edit.applied > 0
+            && edit.requests == edit.applied + edit.unchanged
+            && edit.opened == edit.requests + edit.cancelled
+    }
+
     pub fn passed(&self) -> bool {
-        // An idle run is valid. Only a verified MX return can build Summary.
-        self.desk.passed() && !self.win_down_at_end
+        // Only a verified MX return can build Summary.
+        self.desk.passed()
+            && !self.win_down_at_end
+            && (!self.require_brightness || self.brightness_verified())
     }
 }
 
@@ -162,6 +173,23 @@ impl fmt::Display for Summary {
             "Optional actions | volume down={down} up={up} Taskbar.Invoke={taskbar} \
              fromDesktop={from_desktop} expired={expired} blocked={blocked} | wheel=Native (no injection)"
         )?;
+        if self.require_brightness {
+            let edit = self.desk.brightness();
+            writeln!(
+                f,
+                "Temporary brightness | opened={} requests={} changedACKs={} unchanged={} cancelled={} | result={}",
+                edit.opened,
+                edit.requests,
+                edit.applied,
+                edit.unchanged,
+                edit.cancelled,
+                if self.brightness_verified() {
+                    "MATCH"
+                } else {
+                    "CHECK"
+                }
+            )?;
+        }
         writeln!(f, "{}", self.resources)?;
         // No summary is constructed if either device failed to return.
         // A pause can be the final action, with no subsequent session.

@@ -122,17 +122,19 @@ fn finish<R>(
         }
         tune_trial::Error::Device(error) => ProbeError::Status(error),
     });
-    drop(menu.tray);
-    if let Some(editor) = menu.editor {
-        editor.finish();
-    }
+    // Cleanup is unconditional. Keep any device error ahead of UI failures.
+    let tray = menu.tray.finish();
+    let editor = menu.editor.map(Editor::finish).transpose();
     if matches!(
         result,
         Err(ProbeError::Mode(crate::mode::Error::Restore { .. }))
     ) {
         confirm::recovery_warning();
     }
-    result
+    let summary = result?;
+    tray.map_err(ProbeError::Guide)?;
+    editor.map_err(ProbeError::Guide)?;
+    Ok(summary)
 }
 
 type Sample = [Option<f64>; 3];

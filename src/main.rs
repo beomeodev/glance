@@ -382,12 +382,12 @@ fn mix_test() -> ExitCode {
 #[cfg(windows)]
 fn pilot_test() -> ExitCode {
     println!(
-        "P6 pilot | K100 1B1C:1B7C + Bolt C548 MX B034 | tray Pause, Resume, Exit | temporary buttons, volume and taskbar Show Desktop per thumb click, no key injection | up to 120s including pauses"
+        "P6 pilot | K100 1B1C:1B7C + Bolt C548 MX B034 | tray G > change brightness > Apply > Exit | session only, no settings save | temporary buttons, volume and taskbar Show Desktop per thumb click, no key injection | up to 120s including pauses"
     );
     tray_lights_result(
         glance::windows::pilot_trial(),
         |s| (s.expected_attempts(), s.passed()),
-        "No repeat needed. Check normal typing and mouse controls after exit.",
+        "Check the Temporary brightness result, normal typing and mouse controls. No repeat needed.",
     )
 }
 

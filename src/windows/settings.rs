@@ -6,7 +6,10 @@ use super::{
     settings_window::{self, Outcome},
     tray::{Event, Tray},
 };
-use crate::settings_trial::{End, Error, Session, Summary};
+use crate::{
+    config::{Config, Lights},
+    settings_trial::{End, Error, Session, Summary},
+};
 use std::{
     fs,
     os::windows::fs::MetadataExt,
@@ -111,7 +114,7 @@ pub fn settings_test() -> Result<Option<Summary>, Error> {
     session.finish(end).map(Some)
 }
 
-/// This worker owns the form, the validated session and every disk operation.
+/// Worker owns the form and its local state. Only the file editor receives a Session.
 /// It wakes only when requested. No device handle or UI pointer crosses threads.
 pub(super) struct Editor {
     open: std::sync::mpsc::SyncSender<()>,
@@ -119,13 +122,70 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn start(
-        tray: &Tray,
-        deadline: Instant,
-    ) -> Result<(Self, crate::config::Lights), Error> {
-        use std::sync::{atomic::Ordering, mpsc::sync_channel};
+    pub(super) fn start(tray: &Tray, deadline: Instant) -> Result<(Self, Lights), Error> {
         let mut session = Session::start(preview_path(false)?)?;
         let lights = session.initial_lights()?;
+        let editor = Self::spawn(tray, deadline, move |stop| {
+            let base = session.open()?;
+            let mut saved = None;
+            let outcome = settings_window::tune(&base, stop, |next| {
+                if stop() {
+                    return Err("시험이 종료되어 저장하지 않았습니다.");
+                }
+                let lights = next.lights;
+                session.save(next)?;
+                saved = Some(lights);
+                Ok(())
+            })
+            .map_err(Error::Windows)?;
+            Ok(match outcome {
+                Outcome::Saved => Event::Saved(saved.ok_or(Error::State)?),
+                Outcome::Cancelled { changed } => {
+                    session.cancel(changed)?;
+                    Event::Discarded
+                }
+                Outcome::Interrupted => Event::Interrupted,
+            })
+        })?;
+        Ok((editor, lights))
+    }
+
+    // No Session, file handle or device access in the pilot editor. The tray
+    // permits reopening only once the owner finishes processing this event.
+    pub(super) fn pilot(tray: &Tray, deadline: Instant, lights: Lights) -> Result<Self, Error> {
+        let mut base = Config {
+            lights,
+            start_at_login: false,
+            ..Config::default()
+        };
+        Self::spawn(tray, deadline, move |stop| {
+            let mut requested = None;
+            let outcome = settings_window::pilot(&base, stop, |next| {
+                if stop() {
+                    return Err("시험이 종료되어 적용하지 않았습니다.");
+                }
+                requested = Some(next.lights.brightness_pct);
+                Ok(())
+            })
+            .map_err(Error::Windows)?;
+            Ok(match outcome {
+                Outcome::Saved if !stop() => {
+                    let value = requested.ok_or(Error::State)?;
+                    base.lights.brightness_pct = value;
+                    Event::Brightness(value)
+                }
+                Outcome::Cancelled { .. } => Event::Discarded,
+                Outcome::Saved | Outcome::Interrupted => Event::Interrupted,
+            })
+        })
+    }
+
+    fn spawn(
+        tray: &Tray,
+        deadline: Instant,
+        mut edit: impl FnMut(&dyn Fn() -> bool) -> Result<Event, Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        use std::sync::{atomic::Ordering, mpsc::sync_channel};
         let (events, stopped) = tray.editor_channel();
         let (open, requests) = sync_channel(1);
         let (finished, done) = sync_channel(1);
@@ -138,26 +198,7 @@ impl Editor {
                 };
                 let work = || -> Result<(), Error> {
                     while requests.recv().is_ok() && !stop() {
-                        let base = session.open()?;
-                        let mut saved = None;
-                        let outcome = settings_window::tune(&base, stop, |next| {
-                            if stop() {
-                                return Err("시험이 종료되어 저장하지 않았습니다.");
-                            }
-                            let lights = next.lights;
-                            session.save(next)?;
-                            saved = Some(lights);
-                            Ok(())
-                        })
-                        .map_err(Error::Windows)?;
-                        let event = match outcome {
-                            Outcome::Saved => Event::Saved(saved.ok_or(Error::State)?),
-                            Outcome::Cancelled { changed } => {
-                                session.cancel(changed)?;
-                                Event::Discarded
-                            }
-                            Outcome::Interrupted => Event::Interrupted,
-                        };
+                        let event = edit(&stop)?;
                         events.try_send(event).map_err(|_| Error::State)?;
                     }
                     Ok(())
@@ -173,7 +214,7 @@ impl Editor {
                 let _ = finished.try_send(());
             })
             .map_err(|_| Error::Windows(windows_sys::Win32::Foundation::ERROR_GEN_FAILURE))?;
-        Ok((Self { open, done }, lights))
+        Ok(Self { open, done })
     }
 
     pub(super) fn show(&self) -> Result<(), u32> {
@@ -183,8 +224,15 @@ impl Editor {
     }
 
     // Only after the keyboard has been released and tray shutdown signalled.
-    pub(super) fn finish(self) {
+    pub(super) fn finish(self) -> Result<(), u32> {
+        use std::sync::mpsc::RecvTimeoutError;
+        use windows_sys::Win32::Foundation::{ERROR_GEN_FAILURE, ERROR_TIMEOUT};
         drop(self.open);
-        let _ = self.done.recv_timeout(Duration::from_millis(750));
+        self.done
+            .recv_timeout(Duration::from_millis(750))
+            .map_err(|e| match e {
+                RecvTimeoutError::Timeout => ERROR_TIMEOUT,
+                RecvTimeoutError::Disconnected => ERROR_GEN_FAILURE,
+            })
     }
 }

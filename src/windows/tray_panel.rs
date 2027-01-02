@@ -25,6 +25,8 @@ pub(super) enum Tune {
 pub(super) enum Pilot {
     Starting,
     Active,
+    OpeningEditor,
+    Editing,
     Pausing,
     Paused,
     Resuming,
@@ -76,6 +78,14 @@ impl Panel {
             (Self::Pilot(Pilot::Pausing), Change::Active(false)) => {
                 Some(Self::Pilot(Pilot::Paused))
             }
+            // Reserve the menu immediately, but ignore a stale close until
+            // the owner has accepted this particular open request.
+            (Self::Pilot(Pilot::OpeningEditor), Change::Editing(true)) => {
+                Some(Self::Pilot(Pilot::Editing))
+            }
+            (Self::Pilot(Pilot::Editing), Change::Editing(false)) => {
+                Some(Self::Pilot(Pilot::Active))
+            }
             (Self::Settings { .. }, Change::Editing(editing)) => Some(Self::Settings { editing }),
             (Self::Tuning(Tune::Starting), Change::Editing(true)) => {
                 Some(Self::Tuning(Tune::Editing))
@@ -94,8 +104,10 @@ impl Panel {
     pub(super) fn reserve(self, event: Event) -> Self {
         match (self, event) {
             (_, Event::Exit) => Self::Closing,
+            (Self::Pilot(Pilot::Active), Event::Settings) => Self::Pilot(Pilot::OpeningEditor),
             (Self::Pilot(Pilot::Active), Event::Pause) => Self::Pilot(Pilot::Pausing),
             (Self::Pilot(Pilot::Paused), Event::Resume) => Self::Pilot(Pilot::Resuming),
+            (Self::Pilot(_), _) => self,
             (Self::Tuning(_), Event::Settings) => Self::Tuning(Tune::Editing),
             (Self::Tuning(_), Event::Pause) => Self::Tuning(Tune::Pausing),
             (Self::Tuning(_), Event::Resume) => Self::Tuning(Tune::Resuming),
@@ -110,12 +122,14 @@ impl Panel {
         match command {
             _ if self == Self::Closing => Ok(None),
             0 => Ok(None),
-            1 | 3 if self != opened => Ok(None),
+            1 | 3 | 4 if self != opened => Ok(None),
             1 => Ok(self.action()),
             2 if matches!(
                 self,
                 Self::Mix
-                    | Self::Pilot(Pilot::Starting | Pilot::Resuming)
+                    | Self::Pilot(
+                        Pilot::Starting | Pilot::OpeningEditor | Pilot::Editing | Pilot::Resuming
+                    )
                     | Self::Settings { editing: true }
                     | Self::Tuning(Tune::Starting | Tune::Editing | Tune::Pausing | Tune::Resuming)
             ) =>
@@ -124,6 +138,8 @@ impl Panel {
             }
             2 => Ok(Some(Event::Exit)),
             3 if self == Self::Tuning(Tune::Active) => Ok(Some(Event::Pause)),
+            4 if self == Self::Pilot(Pilot::Active) => Ok(Some(Event::Settings)),
+            4 if matches!(self, Self::Pilot(_)) => Ok(None),
             _ => Err(()),
         }
     }
@@ -171,6 +187,9 @@ impl PilotSessions {
         let mut binding = self.binding();
         let next = match (&*binding, event) {
             (_, Event::Interrupted | Event::Exit) => Binding::Closed,
+            // Editing belongs to the current active interval. Keep its input
+            // flag and reader alive without permitting a second binding.
+            (Binding::Bound(_), Event::Settings) => return Ok(()),
             (Binding::Bound(_), Event::Pause) => Binding::Paused,
             (Binding::Paused, Event::Resume) => Binding::Ready,
             _ => return Err(()),
@@ -313,6 +332,96 @@ mod tests {
         }
         for active in [true, false] {
             assert_eq!(Panel::Closing.acknowledged(Change::Active(active)), None);
+        }
+    }
+
+    #[test]
+    fn pilot_only_accepts_brightness_from_an_active_menu() {
+        use Pilot::*;
+        let pilot = Panel::Pilot;
+        let active = pilot(Active);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        for state in [
+            Starting,
+            Active,
+            OpeningEditor,
+            Editing,
+            Pausing,
+            Paused,
+            Resuming,
+        ] {
+            let panel = pilot(state);
+            assert_eq!(panel.request_settings(&tx), Ok(panel));
+            if panel == active {
+                assert_eq!(panel.select(panel, 4), Ok(Some(Event::Settings)));
+            } else {
+                assert_eq!(panel.select(panel, 4), Ok(None));
+                assert_eq!(panel.select(active, 4), Ok(None));
+                assert_eq!(active.select(panel, 4), Ok(None));
+            }
+            if state != OpeningEditor {
+                assert_eq!(panel.acknowledged(Change::Editing(true)), None);
+            }
+            if state != Editing {
+                assert_eq!(panel.acknowledged(Change::Editing(false)), None);
+            }
+        }
+        assert!(rx.try_recv().is_err());
+        for panel in [
+            Panel::Mix,
+            Panel::Hardware(Some(true)),
+            Panel::Tuning(Tune::Active),
+            Panel::Settings { editing: false },
+        ] {
+            assert_eq!(panel.select(panel, 4), Err(()));
+        }
+        assert_eq!(Panel::Closing.select(active, 4), Ok(None));
+    }
+
+    #[test]
+    fn pilot_reserves_one_editor_until_both_acknowledgements_arrive_in_order() {
+        use Pilot::*;
+        let pilot = Panel::Pilot;
+        let active = pilot(Active);
+        let mut current = active;
+        for _ in 0..3 {
+            let command = current.select(active, 4).unwrap().unwrap();
+            let pending = current.reserve(command);
+            assert_eq!(pending, pilot(OpeningEditor));
+            assert_eq!(pending.acknowledged(Change::Editing(false)), None);
+            let editing = pending.acknowledged(Change::Editing(true)).unwrap();
+            assert_eq!(editing, pilot(Editing));
+            for locked in [pending, editing] {
+                assert_eq!(locked.action(), None);
+                assert_eq!(locked.select(locked, 1), Ok(None));
+                assert_eq!(locked.select(active, 1), Ok(None));
+                assert_eq!(active.select(locked, 1), Ok(None));
+                assert_eq!(locked.select(locked, 2), Ok(Some(Event::Interrupted)));
+                assert_eq!(locked.select(active, 2), Ok(Some(Event::Interrupted)));
+                assert_eq!(locked.acknowledged(Change::Active(false)), None);
+                assert_eq!(locked.acknowledged(Change::Active(true)), None);
+            }
+            current = editing.acknowledged(Change::Editing(false)).unwrap();
+            assert_eq!(current, active);
+            assert_eq!(current.select(active, 1), Ok(Some(Event::Pause)));
+        }
+    }
+
+    #[test]
+    fn pilot_brightness_keeps_the_current_input_binding_until_pause_or_exit() {
+        for end in [Event::Pause, Event::Interrupted, Event::Exit] {
+            let sessions = PilotSessions::new(Panel::Pilot(Pilot::Starting));
+            assert!(sessions.transition(Event::Settings).is_err());
+            let flag = sessions.bind().unwrap();
+            for _ in 0..3 {
+                sessions.transition(Event::Settings).unwrap();
+                assert!(!flag.load(Ordering::Acquire));
+                assert!(sessions.bind().is_err());
+            }
+            sessions.transition(end).unwrap();
+            assert!(flag.load(Ordering::Acquire));
+            assert!(sessions.transition(Event::Settings).is_err());
+            assert!(sessions.bind().is_err());
         }
     }
 

@@ -41,6 +41,16 @@ enum End {
     HardwareEarly,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Brightness {
+    pub(crate) opened: usize,
+    pub(crate) requests: usize,
+    // Only distinct, acknowledged packets attributable to this adjustment.
+    pub(crate) applied: usize,
+    pub(crate) unchanged: usize,
+    pub(crate) cancelled: usize,
+}
+
 #[derive(Default, Debug)]
 pub struct Summary {
     sessions: usize,
@@ -57,10 +67,15 @@ pub struct Summary {
     transitions: usize,
     charging_notice: bool,
     saves: usize,
+    brightness: Brightness,
     end: End,
 }
 
 impl Summary {
+    pub(crate) fn brightness(&self) -> Brightness {
+        self.brightness
+    }
+
     pub(crate) fn sessions(&self) -> usize {
         self.sessions
     }
@@ -76,6 +91,7 @@ impl Summary {
 
     pub fn passed(&self) -> bool {
         matches!(self.end, End::Complete | End::Exit)
+            && self.brightness.requests == self.brightness.applied + self.brightness.unchanged
             && self.sessions > 0
             && self.live > 0
             && !self.stale
@@ -133,6 +149,14 @@ impl fmt::Display for Summary {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Editor {
+    Closed,
+    Open,
+    Saved,
+    Brightness(u8),
+}
+
 struct Session {
     summary: Summary,
     lights: Lights,
@@ -140,8 +164,7 @@ struct Session {
     mouse: u64,
     previous: Option<[u8; REPORT_LEN]>,
     mix_done: bool,
-    editing: bool,
-    saved: bool,
+    editor: Editor,
     sample_due: u64,
     last_sample: u64,
 }
@@ -180,7 +203,15 @@ impl Session {
     }
 
     fn packet(&self, now: u64) -> [u8; REPORT_LEN] {
-        rgb::desk_frame(&self.dashboard.frame(&self.lighting(), now))
+        self.packet_at(now, self.lights.brightness_pct)
+    }
+
+    fn packet_at(&self, now: u64, brightness_pct: u8) -> [u8; REPORT_LEN] {
+        let lights = Lights {
+            brightness_pct,
+            ..self.lighting()
+        };
+        rgb::desk_frame(&self.dashboard.frame(&lights, now))
     }
 
     fn event(
@@ -206,18 +237,31 @@ impl Session {
             }
             Event::MixDone => self.mix_done = true,
             Event::Timeout | Event::Power(..) => {}
-            Event::Settings if !self.editing => {
+            Event::Settings if self.editor == Editor::Closed => {
                 guide.editing(true).map_err(UiError::Windows)?;
-                self.editing = true;
+                self.summary.brightness.opened += 1;
+                self.editor = Editor::Open;
             }
-            Event::Saved(lights) if self.editing => {
+            Event::Saved(lights) if self.editor == Editor::Open => {
                 self.summary.saves += 1;
                 self.lights = lights;
-                self.saved = true;
+                self.editor = Editor::Saved;
             }
-            Event::Discarded if self.editing => self.close(guide)?,
+            Event::Brightness(pct @ 0..=100) if self.editor == Editor::Open => {
+                self.summary.brightness.requests += 1;
+                if pct == self.lights.brightness_pct {
+                    self.summary.brightness.unchanged += 1;
+                    self.close(guide)?;
+                } else {
+                    self.editor = Editor::Brightness(pct);
+                }
+            }
+            Event::Discarded if self.editor == Editor::Open => {
+                self.summary.brightness.cancelled += 1;
+                self.close(guide)?;
+            }
             Event::EditorFailed(error) => return Err(error),
-            Event::Pause | Event::Exit if !self.editing => return Ok(Some(event)),
+            Event::Pause | Event::Exit if self.editor == Editor::Closed => return Ok(Some(event)),
             Event::Interrupted => return Ok(Some(event)),
             _ => return Err(UiError::State),
         }
@@ -225,8 +269,7 @@ impl Session {
     }
 
     fn close(&mut self, guide: &impl TuneGuide) -> Result<(), UiError> {
-        self.editing = false;
-        self.saved = false;
+        self.editor = Editor::Closed;
         guide.editing(false).map_err(UiError::Windows)
     }
 
@@ -279,10 +322,14 @@ fn observe<T: Transport, S: Sources>(
             return Ok(Checkpoint(Event::Timeout));
         }
         state.update(now, sources);
-        let packet = state.packet(now);
-        if state.previous.as_ref() != Some(&packet) {
+        let packet = match state.editor {
+            Editor::Brightness(pct) => state.packet_at(now, pct),
+            _ => state.packet(now),
+        };
+        let changed = state.previous.as_ref() != Some(&packet);
+        if changed {
             let first = state.previous.is_none();
-            if guide.cancelled() {
+            if guide.remaining_ms() == 0 || guide.cancelled() {
                 return Ok(Terminal(Event::Interrupted));
             }
             light_trial::send(io, &packet, now.saturating_add(REQUEST_MS)).map_err(display)?;
@@ -294,16 +341,29 @@ fn observe<T: Transport, S: Sources>(
         } else {
             state.summary.suppressed += 1;
         }
+        if let Editor::Brightness(pct) = state.editor {
+            if guide.remaining_ms() == 0 || guide.cancelled() {
+                return Ok(Terminal(Event::Interrupted));
+            }
+            // A guard read can cross a blink or sample boundary. Compare both
+            // levels against this same snapshot before attributing an ACK.
+            if changed && packet != state.packet(now) {
+                state.summary.brightness.applied += 1;
+            } else {
+                state.summary.brightness.unchanged += 1;
+            }
+            state.lights.brightness_pct = pct;
+        }
+        if matches!(state.editor, Editor::Saved | Editor::Brightness(_)) {
+            state.close(guide).map_err(Error::Editor)?;
+        }
         if state.mix_done && state.summary.live > 0 {
             sources.check().map_err(Error::Acquire)?;
             return Ok(Terminal(Event::MixDone));
         }
-        if !armed && !state.mix_done && !guide.cancelled() {
+        if !armed && !state.mix_done && guide.remaining_ms() > 0 && !guide.cancelled() {
             sources.arm();
             armed = true;
-        }
-        if state.saved {
-            state.close(guide).map_err(Error::Editor)?;
         }
         let mut wake = mode_due.min(state.sample_due).min(safety_due);
         if let Some(blink) = state.dashboard.wake_ms(&state.lighting(), now) {
@@ -329,9 +389,12 @@ fn observe<T: Transport, S: Sources>(
         if let Some(done) = state.event(guide, now, event).map_err(Error::Editor)? {
             return Ok(Terminal(done));
         }
-        // A changed save needs a fresh mode readback before any repaint.
+        // Both temporary changes and saves require a fresh mode readback.
         // The same guard runs when a quiet interval expires.
-        if state.saved && state.previous.as_ref() != Some(&state.packet(now)) {
+        if matches!(state.editor, Editor::Brightness(_))
+            || (state.editor == Editor::Saved
+                && state.previous.as_ref() != Some(&state.packet(now)))
+        {
             sources.check().map_err(Error::Acquire)?;
             light_trial::check(io).map_err(display)?;
             return Ok(Checkpoint(Event::Timeout));
@@ -351,8 +414,7 @@ pub(crate) fn run<T: Transport, S: Sources>(
         mouse: 0,
         previous: None,
         mix_done: false,
-        editing: false,
-        saved: false,
+        editor: Editor::Closed,
         sample_due: 0,
         last_sample: 0,
     };

@@ -52,10 +52,13 @@ struct Desk {
     gating: RefCell<Vec<(u64, bool)>>,
     waits: Cell<usize>,
     initial: Power,
+    lights: Lights,
     fresh: Option<[Option<f64>; 3]>,
     failed_check_at: Option<u64>,
     fail_finish: bool,
     fail_io: Option<usize>,
+    delay_io: Option<usize>,
+    interrupt_at: Option<u64>,
     reverted: bool,
 }
 
@@ -75,10 +78,13 @@ impl Desk {
             gating: RefCell::default(),
             waits: Cell::default(),
             initial: BATTERY,
+            lights: lights(80),
             fresh: Some(METRICS),
             failed_check_at: None,
             fail_finish: false,
             fail_io: None,
+            delay_io: None,
+            interrupt_at: None,
             reverted: false,
         }
     }
@@ -90,7 +96,7 @@ impl Desk {
     }
 
     fn simulate(&self) -> Option<Summary> {
-        run(self, lights(80), |generation| {
+        run(self, self.lights, |generation| {
             self.released();
             assert_eq!(generation, self.opened.get() + 1);
             self.opened.set(generation);
@@ -159,6 +165,9 @@ impl Transport for Keyboard<'_> {
             assert!(!self.desk.input.get());
         }
         let reply = self.io.exchange_until(packet, deadline)?;
+        if self.desk.delay_io == Some(self.io.writes.len()) {
+            self.desk.clock.set(self.now_ms() + 1);
+        }
         if packet[2] == 6 {
             self.desk.frame_acks.set(self.desk.frame_acks.get() + 1);
         }
@@ -232,7 +241,7 @@ impl HoldGuide for Desk {
         !self.cancelled()
     }
     fn cancelled(&self) -> bool {
-        self.remaining_ms() == 0
+        self.remaining_ms() == 0 || self.interrupt_at.is_some_and(|at| self.clock.get() >= at)
     }
 }
 
@@ -406,7 +415,10 @@ fn settings_are_optional_and_only_changed_saves_refresh_after_mode_readback() {
         (4_500, Event::Saved(lights(40))),
         (7_000, Event::Exit),
     ]);
-    assert!(desk.finish().passed());
+    let report = desk.finish();
+    assert!(report.passed());
+    assert_eq!(report.saves, 2);
+    assert_eq!(report.brightness().requests, 0);
     assert_eq!(
         *desk.editor.borrow(),
         [
@@ -423,6 +435,209 @@ fn settings_are_optional_and_only_changed_saves_refresh_after_mode_readback() {
     assert_eq!(&io.writes[6..8], &[(2500, 2, 0), (2500, 6, 2)]);
     assert_eq!(pixel(&io.frames[1], 4), [16, 40, 80]);
     assert_eq!(pixel(&io.frames[1], 97), [16, 40, 80]);
+}
+
+#[test]
+fn pilot_requires_a_changed_brightness_ack_even_after_verified_device_returns() {
+    for outcome in [
+        Event::Discarded,
+        Event::Brightness(80),
+        Event::Brightness(40),
+    ] {
+        let desk = Desk::new(&[
+            (1_000, Event::Settings),
+            (2_000, outcome),
+            (4_000, Event::Exit),
+        ]);
+        let pilot = crate::pilot_trial::Summary {
+            require_brightness: true,
+            desk: desk.finish(),
+            actions: Default::default(),
+            setup_notices: 0,
+            resources: Default::default(),
+            win_down_at_end: false,
+        };
+        let changed = outcome == Event::Brightness(40);
+        assert!(pilot.desk.passed());
+        assert_eq!(pilot.desk.saves, 0);
+        assert_eq!(pilot.passed(), changed);
+        assert_eq!(pilot.expected_attempts(), if changed { 85 } else { 83 });
+        let text = crate::pilot_trial::record::summary_text(&pilot, pilot.expected_attempts());
+        assert_eq!(*desk.editor.borrow(), [(1_000, true), (2_000, false)]);
+        if changed {
+            let expected = "Temporary brightness | opened=1 requests=1 changedACKs=1 \
+                            unchanged=0 cancelled=0 | result=MATCH";
+            assert!(text.lines().any(|line| line == expected));
+            assert!(text.ends_with("ExitCode=0"));
+            let io = &desk.devices.borrow()[0];
+            assert_eq!(&io.writes[6..8], &[(2_000, 2, 0), (2_000, 6, 2)]);
+            assert_eq!(pixel(&io.frames[1], 4), [16, 40, 80]);
+        } else {
+            let edit = pilot.desk.brightness();
+            assert_eq!(edit.cancelled, usize::from(outcome == Event::Discarded));
+            assert_eq!(edit.unchanged, usize::from(outcome != Event::Discarded));
+            assert_eq!(edit.applied, 0);
+            assert!(text.ends_with("ExitCode=3"));
+        }
+    }
+}
+
+#[test]
+fn brightness_keeps_sources_live_and_survives_verified_pause_without_a_save() {
+    let desk = Desk::new(&[
+        (500, Event::Settings),
+        (1_000, Event::Power(1, CHARGING)),
+        (2_000, Event::Power(1, BATTERY)),
+        (3_500, Event::Brightness(0)),
+        (4_000, Event::Pause),
+        (5_000, Event::Resume),
+        (6_000, Event::Settings),
+        (6_500, Event::Brightness(100)),
+        (9_000, Event::Exit),
+    ]);
+    let summary = desk.finish();
+    assert!(summary.passed());
+    assert_eq!((summary.saves, summary.pauses(), summary.checks), (0, 1, 2));
+    assert_eq!(
+        (summary.live, summary.notices, summary.transitions),
+        (2, 2, 2)
+    );
+    assert_eq!(
+        summary.brightness(),
+        Brightness {
+            opened: 2,
+            requests: 2,
+            applied: 2,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        *desk.gating.borrow(),
+        [
+            (0, true),
+            (3_500, false),
+            (3_500, true),
+            (4_000, false),
+            (5_000, true),
+            (6_500, false),
+            (6_500, true),
+            (9_000, false),
+        ]
+    );
+    let sessions = desk.devices.borrow();
+    assert_eq!(sessions[0].frames.last(), sessions[1].frames.first());
+    assert_eq!(pixel(&sessions[1].frames[0], 4), [0; 3]);
+    assert_eq!(pixel(&sessions[1].frames[1], 4), [40, 100, 200]);
+}
+
+#[test]
+fn identical_rgb_at_a_different_percent_cannot_claim_a_metric_frame() {
+    let mut desk = Desk::new(&[
+        (1_000, Event::Settings),
+        (2_999, Event::Brightness(81)),
+        (4_000, Event::Exit),
+    ]);
+    // The mode read crosses the sample boundary. Both levels round to
+    // the same RGB, so the only output difference comes from the sample.
+    desk.delay_io = Some(7);
+    desk.lights.unassigned_white_pct = 0;
+    desk.lights.colors.blue = [1, 0, 0];
+    desk.lights.colors.green = [0, 1, 0];
+    desk.lights.colors.red = [0, 0, 1];
+    desk.fresh = Some([Some(25.), Some(35.), Some(90.)]);
+    let report = desk.finish();
+    assert_eq!((report.checks, report.frames), (1, 2));
+    assert_eq!(report.brightness().applied, 0);
+    assert_eq!(report.brightness().unchanged, 1);
+}
+
+#[test]
+fn exit_while_editing_interrupts_without_applying_or_rearming() {
+    let desk = Desk::new(&[(1_000, Event::Settings), (4_000, Event::Interrupted)]);
+    let report = desk.finish();
+    assert_eq!(report.end, End::Interrupted);
+    assert_eq!(
+        report.brightness(),
+        Brightness {
+            opened: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(report.frames, 1);
+    assert_eq!(*desk.gating.borrow(), [(0, true), (4_000, false)]);
+}
+
+#[test]
+fn failed_brightness_readback_or_frame_never_rearms_input() {
+    for failed in [7, 8] {
+        let mut desk = Desk::new(&[(1_000, Event::Settings), (4_000, Event::Brightness(40))]);
+        desk.fail_io = Some(failed);
+        assert!(desk.simulate().is_none());
+        desk.released();
+        assert_eq!(desk.devices.borrow()[0].frames.len(), 1);
+        assert_eq!(*desk.gating.borrow(), [(0, true), (4_000, false)]);
+        assert_eq!(*desk.editor.borrow(), [(1_000, true)]);
+    }
+    let mut desk = Desk::new(&[(1_000, Event::Settings), (16_000, Event::Brightness(40))]);
+    desk.reverted = true;
+    let report = desk.finish();
+    assert_eq!(report.end, End::HardwareEarly);
+    assert_eq!(report.brightness().requests, 1);
+    assert_eq!(report.brightness().applied, 0);
+    assert_eq!(report.frames, 1);
+    assert_eq!(*desk.gating.borrow(), [(0, true), (16_000, false)]);
+}
+
+#[test]
+fn pending_second_change_fails_on_expiry_or_interruption_during_mode_read_or_write() {
+    for (write, interrupted) in [(9, false), (9, true), (10, false), (10, true)] {
+        let mut desk = Desk::new(&[
+            (3_400, Event::Settings),
+            (3_500, Event::Brightness(40)),
+            (4_500, Event::Settings),
+            (4_999, Event::Brightness(20)),
+        ]);
+        desk.delay_io = Some(write);
+        if interrupted {
+            desk.interrupt_at = Some(5_000);
+        } else {
+            desk.limit = 5_000;
+        }
+        let report = desk.finish();
+        assert!(!report.passed());
+        assert_eq!(report.brightness().requests, 2);
+        assert_eq!(report.brightness().applied, 1);
+        assert_eq!(report.brightness().unchanged, 0);
+        assert_eq!(report.frames, if write == 9 { 2 } else { 3 });
+        assert_eq!(
+            *desk.gating.borrow(),
+            [(0, true), (3_500, false), (3_500, true), (4_999, false)]
+        );
+        assert_eq!(
+            *desk.editor.borrow(),
+            [(3_400, true), (3_500, false), (4_500, true)]
+        );
+    }
+}
+
+#[test]
+fn invalid_or_out_of_order_brightness_never_repaints() {
+    for events in [
+        vec![(1_000, Event::Brightness(40))],
+        vec![(1_000, Event::Settings), (2_000, Event::Brightness(101))],
+        vec![
+            (1_000, Event::Settings),
+            (2_000, Event::Discarded),
+            (2_001, Event::Brightness(40)),
+        ],
+        vec![(1_000, Event::Pause), (2_000, Event::Brightness(40))],
+        vec![(1_000, Event::Settings), (2_000, Event::Pause)],
+    ] {
+        let desk = Desk::new(&events);
+        assert!(desk.simulate().is_none());
+        desk.released();
+        assert_eq!(desk.devices.borrow()[0].frames.len(), 1);
+    }
 }
 
 #[test]
@@ -518,6 +733,7 @@ fn desk_df4c29c_matches_windows_summary_and_write_budget() {
         transitions: 3,
         charging_notice: true,
         saves: 0,
+        brightness: Brightness::default(),
         end: End::Complete,
     };
     let mut lines = include_str!("../../tests/fixtures/desk-df4c29c.txt").lines();
@@ -629,6 +845,7 @@ fn pilot_pause_resume_exit_accounts_for_two_entire_device_lifecycles() {
         (22_000, Event::Exit),
     ]);
     let pilot = crate::pilot_trial::Summary {
+        require_brightness: false,
         desk: desk.finish(),
         actions: Default::default(),
         setup_notices: 0,
@@ -691,6 +908,7 @@ fn pilot_completes_without_button_activity_for_two_minutes_with_one_static_frame
     assert!(!desk.input.get());
     assert!(desk.waits.get() <= 70);
     let mut pilot = crate::pilot_trial::Summary {
+        require_brightness: false,
         desk: summary,
         actions: Default::default(),
         setup_notices: 2,
@@ -722,6 +940,7 @@ fn pilot_counts_accepted_and_skipped_actions_without_changing_the_hid_budget() {
     let mut desk = Desk::new(&[]);
     desk.limit = crate::pilot_trial::SECONDS * 1000;
     let pilot = crate::pilot_trial::Summary {
+        require_brightness: false,
         desk: desk.finish(),
         actions: crate::pilot_trial::Actions {
             volume: [4, 5],
@@ -748,6 +967,7 @@ fn pilot_4037194_matches_device_results_and_total_requests_without_actions() {
     // The Windows log contains aggregates only. One initial gauge sample
     // leaves 39 refreshes. Don't infer individual CPU or memory observations.
     let pilot = crate::pilot_trial::Summary {
+        require_brightness: false,
         desk: Summary {
             sessions: 1,
             frames: 23,
@@ -793,6 +1013,7 @@ fn pilot_ab670a0_two_taskbar_actions_match_device_and_report_totals() {
     let recorded = include_str!("../../tests/fixtures/pilot-ab670a0-complete.txt");
     let mut lines = recorded.lines().skip(3);
     let pilot = crate::pilot_trial::Summary {
+        require_brightness: false,
         desk: Summary {
             sessions: 1,
             frames: 3,
@@ -843,6 +1064,7 @@ fn pilot_d32eb03_matches_verified_pause_resume_and_tray_exit() {
         (17_000, Event::Exit),
     ]);
     let pilot = crate::pilot_trial::Summary {
+        require_brightness: false,
         desk: desk.finish(),
         actions: Default::default(),
         setup_notices: 0,

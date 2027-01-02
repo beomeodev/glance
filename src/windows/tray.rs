@@ -341,11 +341,19 @@ impl Ui {
 
     fn publish(&self, event: Event) -> Result<(), ()> {
         let current = self.panel.get();
+        let reserved = current.reserve(event);
         if matches!(current, Panel::Pilot(_)) {
+            // A duplicate editor request or a pause during editing must not
+            // reach either the active input binding or the owner's queue.
+            if reserved == current
+                && matches!(event, Event::Settings | Event::Pause | Event::Resume)
+            {
+                return Ok(());
+            }
             // Revoke the worker flag before the owner can see Pause or Exit.
             self.pilot.transition(event)?;
         }
-        self.panel.set(current.reserve(event));
+        self.panel.set(reserved);
         self.tx.try_send(event).map_err(|_| ())
     }
 
@@ -391,7 +399,7 @@ fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
             w!("Glance  ·  K100과 MX  ·  최대 2분"),
             match state {
                 Pilot::Starting => w!("준비 중"),
-                Pilot::Active => w!("일시 중지"),
+                Pilot::Active | Pilot::OpeningEditor | Pilot::Editing => w!("일시 중지"),
                 Pilot::Pausing => w!("제어 반환 중"),
                 Pilot::Paused => w!("재개"),
                 Pilot::Resuming => w!("재개 중"),
@@ -430,6 +438,8 @@ fn menu(hwnd: HWND, panel: Panel) -> Result<i32, ()> {
         let result = if GetCursorPos(&mut at) != 0
             && AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, title) != 0
             && AppendMenuW(popup, MF_SEPARATOR, 0, null()) != 0
+            && (panel != Panel::Pilot(Pilot::Active)
+                || AppendMenuW(popup, MF_STRING, 4, w!("밝기 조절")) != 0)
             && AppendMenuW(popup, flags, 1, label) != 0
             && (panel != Panel::Tuning(Tune::Active)
                 || AppendMenuW(popup, MF_STRING, 3, w!("일시 중지")) != 0)
@@ -518,7 +528,9 @@ fn notification(hwnd: HWND, panel: Panel) -> NOTIFYICONDATAW {
         Panel::Settings { .. } => "Glance · 설정 시험",
         Panel::Tuning(_) => "Glance · K100 조명",
         Panel::Pilot(Pilot::Starting) => "Glance · K100과 MX 준비 중",
-        Panel::Pilot(Pilot::Active) => "Glance · K100과 MX 통합 실행",
+        Panel::Pilot(Pilot::Active | Pilot::OpeningEditor | Pilot::Editing) => {
+            "Glance · K100과 MX 통합 실행"
+        }
         Panel::Pilot(Pilot::Pausing) => "Glance · K100과 MX 제어 반환 중",
         Panel::Pilot(Pilot::Paused) => "Glance · K100과 MX 일시 중지됨",
         Panel::Pilot(Pilot::Resuming) => "Glance · K100과 MX 재개 중",
@@ -782,6 +794,54 @@ mod tests {
     }
 
     #[test]
+    fn pilot_editor_blocks_duplicate_commands_and_exit_wins_over_a_queued_result() {
+        for acknowledged in [false, true] {
+            let initial = Panel::Pilot(Pilot::Starting);
+            let (tx, events) = sync_channel(1);
+            let tray = Tray {
+                events,
+                editor: tx.clone(),
+                stopped: Arc::new(AtomicBool::new(false)),
+                pilot: PilotSessions::new(initial),
+                closed: None,
+            };
+            let ui = Ui {
+                tx,
+                stop: tray.stopped.clone(),
+                pilot: tray.pilot.clone(),
+                restarted: 0,
+                panel: Cell::new(initial),
+                menu: Cell::new(false),
+            };
+            let (_, input) = tray.pilot_channel().unwrap();
+            let (editor, stop) = tray.editor_channel();
+            let ack = |change| ui.panel.set(ui.panel.get().acknowledged(change).unwrap());
+            ack(Change::Active(true));
+            ui.publish(Event::Settings).unwrap();
+            assert_eq!(ui.panel.get(), Panel::Pilot(Pilot::OpeningEditor));
+            if acknowledged {
+                assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Settings));
+                ack(Change::Editing(true));
+                assert_eq!(ui.panel.get(), Panel::Pilot(Pilot::Editing));
+                editor.try_send(Event::Discarded).unwrap();
+            }
+            // One-slot queue still contains the original request or result.
+            ui.publish(Event::Settings).unwrap();
+            ui.publish(Event::Pause).unwrap();
+            assert!(!input.load(Ordering::Acquire));
+            assert!(!stop.load(Ordering::Acquire));
+            assert!(tray.pilot_channel().is_err());
+            let panel = ui.panel.get();
+            assert_eq!(panel.select(panel, 2), Ok(Some(Event::Interrupted)));
+            ui.notify_stop();
+            assert!(input.load(Ordering::Acquire));
+            assert!(stop.load(Ordering::Acquire));
+            assert_eq!(tray.wait(Duration::ZERO), Ok(Event::Interrupted));
+            assert!(tray.pilot_channel().is_err());
+        }
+    }
+
+    #[test]
     fn one_icon_keeps_its_identity_across_status_changes() {
         let owner = std::ptr::dangling_mut();
         let tip = |status| {
@@ -799,10 +859,9 @@ mod tests {
         }
         assert_eq!(tip(Panel::Tuning(Tune::Active)), "Glance · K100 조명");
         assert_eq!(tip(Panel::Tuning(Tune::Paused)), "Glance · 일시 중지됨");
-        assert_eq!(
-            tip(Panel::Pilot(Pilot::Active)),
-            "Glance · K100과 MX 통합 실행"
-        );
+        for state in [Pilot::Active, Pilot::OpeningEditor, Pilot::Editing] {
+            assert_eq!(tip(Panel::Pilot(state)), "Glance · K100과 MX 통합 실행");
+        }
         assert_eq!(
             tip(Panel::Pilot(Pilot::Paused)),
             "Glance · K100과 MX 일시 중지됨"
