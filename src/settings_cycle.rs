@@ -98,6 +98,45 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    #[test]
+    fn windows_9d3e015_reported_samples_and_completed_cycles() {
+        let mut lines = include_str!("../tests/fixtures/settings-cycle-9d3e015.txt").lines();
+        // The console records rounded MiB, not the underlying byte counts.
+        for (stage, handles, mib) in [
+            ("Before first open", 249, "2.438"),
+            ("After close 1", 253, "2.555"),
+            ("After close 10", 253, "2.562"),
+            ("After close 20", 253, "2.562"),
+        ] {
+            let sample = Sample {
+                user: 9,
+                gdi: 18,
+                handles,
+                private_bytes: None,
+            };
+            let fields = sample.to_string();
+            let prefix = fields.strip_suffix('?').unwrap();
+            assert_eq!(lines.next().unwrap(), format!("{stage} | {prefix}{mib}"));
+        }
+        // Other closes were not printed. Check the observed flags directly
+        // rather than reconstructing samples for the first and last three.
+        assert_eq!(
+            lines.next(),
+            Some("Last 3 above first 3 | USER=false GDI=false handles=false")
+        );
+        let n = CYCLES;
+        assert_eq!(
+            lines.next().unwrap(),
+            format!(
+                "Settings cycle | verified={n}/{n} | reused={n} preserved={n} cancelled={n} closed={n} | released=true result=MATCH"
+            )
+        );
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            ["Glance HID write attempts=0", "ExitCode=0"]
+        );
+    }
+
     fn stable() -> Sample {
         Sample {
             user: 4,
@@ -143,6 +182,32 @@ mod tests {
             assert!(!report.passed());
             assert_eq!(report.increases(), [0, 1, 2].map(|i| i == which));
         }
+    }
+
+    #[test]
+    fn strict_growth_uses_only_closes_one_to_three_and_eighteen_to_twenty() {
+        let report = series(|i| {
+            let mut s = stable();
+            // The first maximum and last minimum are both 5.
+            s.user = match i {
+                3 | 18 => 5,
+                19 | 20 => 6,
+                _ => 4,
+            };
+            // Including close 4 would mask GDI growth, and including
+            // close 17 would independently mask handle growth.
+            s.gdi = match i {
+                4 => 10,
+                17..=20 => 9,
+                _ => 8,
+            };
+            if i >= 18 {
+                s.handles += 1;
+            }
+            s
+        });
+        assert_eq!(report.increases(), [false, true, true]);
+        assert!(!report.passed());
     }
 
     #[test]

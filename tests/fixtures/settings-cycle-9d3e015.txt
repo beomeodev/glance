@@ -1,0 +1,8 @@
+Before first open | USER=9 GDI=18 handles=249 privateMiB=2.438
+After close 1 | USER=9 GDI=18 handles=253 privateMiB=2.555
+After close 10 | USER=9 GDI=18 handles=253 privateMiB=2.562
+After close 20 | USER=9 GDI=18 handles=253 privateMiB=2.562
+Last 3 above first 3 | USER=false GDI=false handles=false
+Settings cycle | verified=20/20 | reused=20 preserved=20 cancelled=20 closed=20 | released=true result=MATCH
+Glance HID write attempts=0
+ExitCode=0
