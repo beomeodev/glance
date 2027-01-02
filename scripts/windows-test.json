@@ -1,8 +1,8 @@
 {
-  "build": "34fb7ab",
-  "archive": "Glance-P6Stability-win-x64-34fb7ab.zip",
-  "sha256": "c17a6e87f8e30de5887f1dcfa024ccba540a835eb70c41755b8e9f2b241de703",
-  "exe": "a41aeab22c2d2aacfe61bab4d084e281ad5326dd1ca4d574f84ea737a9aa5b10",
+  "build": "a5f4724",
+  "archive": "Glance-Resident-win-x64-a5f4724.zip",
+  "sha256": "bac53c5c9c77abef20c7927c3823c1f13ba8bab40f6bc82b8791a4873e4802d5",
+  "exe": "efe0b69f09cac66a166827fccd1e6fd43fa203a06c8ce034caed0204e5940404",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "stability-test"
+  "test": "resident-test"
 }
