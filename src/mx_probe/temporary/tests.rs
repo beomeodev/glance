@@ -477,6 +477,41 @@ fn integrated_idle_run_needs_no_prescribed_input_and_reports_only_verified_setti
 }
 
 #[test]
+fn pilot_ab670a0_thumb_clicks_then_verified_native_return() {
+    use crate::pilot_trial::{Action, Buttons};
+
+    let mut mouse = Mouse::new(Fault::None);
+    let result = session(&mut mouse, INITIAL, |m, routes| {
+        assert_eq!(m.state.settings, [(1, 0); 3]);
+        // Synthetic press/release pairs in two different foregrounds.
+        // The recorded Windows run contains no input packets or window IDs.
+        let mut buttons = Buttons::new(routes);
+        for (at, window) in [(0u64, 10), (1200, 20)] {
+            let mut input = |cid, time: u64| {
+                buttons.observe(&notice(9, [0, cid, 0, 0]), at + time, Some(1), || window)
+            };
+            assert_eq!(input(0xc3, 0)?, None);
+            assert_eq!(input(0, 80)?, Some(Action::Desktop));
+            assert_eq!(input(0, 90)?, None);
+        }
+        Ok(())
+    });
+    assert!(result.passed() && !result.needs_recovery());
+    assert_eq!(mouse.state.settings, INITIAL.settings);
+    assert_eq!(mouse.calls, 18);
+    let recorded = include_str!("../../../tests/fixtures/pilot-ab670a0-complete.txt");
+    assert_eq!(
+        result.to_string(),
+        recorded
+            .lines()
+            .skip(1)
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[test]
 fn integrated_session_recovers_on_body_failure_and_does_not_arm_unobserved_mapping() {
     for fault in [
         Fault::SelfMapped,

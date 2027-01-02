@@ -729,6 +729,51 @@ fn pilot_4037194_matches_device_results_and_total_requests_without_actions() {
 }
 
 #[test]
+fn pilot_ab670a0_two_taskbar_actions_match_device_and_report_totals() {
+    let recorded = include_str!("../../tests/fixtures/pilot-ab670a0-complete.txt");
+    let mut lines = recorded.lines().skip(3);
+    let pilot = crate::pilot_trial::Summary {
+        desk: Summary {
+            sessions: 1,
+            frames: 3,
+            checks: 4,
+            suppressed: 60,
+            samples: 40,
+            valid: [40; 3],
+            live: 39,
+            last: Some(BATTERY),
+            end: End::Complete,
+            ..Default::default()
+        },
+        actions: crate::pilot_trial::Actions {
+            taskbar: 2,
+            from_desktop: 1,
+            ..Default::default()
+        },
+        setup_notices: 0,
+        resources: Default::default(),
+        win_down_at_end: false,
+    };
+    // The console has only aggregate resource measurements, not the
+    // underlying snapshots. The two desktop calls are not HID writes.
+    let summary = pilot.to_string();
+    let (devices, _) = summary.split_once("\nGlance self |").unwrap();
+    assert_eq!(
+        devices,
+        lines.by_ref().take(6).collect::<Vec<_>>().join("\n")
+    );
+    assert!(pilot.passed());
+    let attempts = pilot.expected_attempts();
+    assert_eq!(attempts, 70 + 12 + 3 + 4);
+    let ending = lines.skip(2).collect::<Vec<_>>().join("\n");
+    assert_eq!(ending, "Glance HID write attempts=89\nExitCode=0");
+    let report = crate::pilot_trial::record::summary_text(&pilot, attempts);
+    assert!(report.contains(devices));
+    assert!(report.ends_with(&ending));
+    assert!(crate::pilot_trial::record::summary_text(&pilot, attempts + 2).ends_with("ExitCode=1"));
+}
+
+#[test]
 fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
     let deadline = crate::pilot_trial::SECONDS * 1000;
     for interrupt in [100_000, deadline] {
