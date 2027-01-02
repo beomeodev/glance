@@ -69,6 +69,8 @@ pub mod reachability;
 pub mod rgb;
 pub mod session;
 #[cfg(any(windows, test))]
+mod settings_cycle;
+#[cfg(any(windows, test))]
 pub mod settings_trial;
 #[cfg(any(windows, test))]
 #[cfg_attr(windows, allow(unsafe_code))]

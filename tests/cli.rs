@@ -103,6 +103,11 @@ fn no_implicit_mode_or_arbitrary_arguments() {
         vec!["instance-test", "--confirm-1b7c", "private"],
         vec!["instance-request", "--confirm-1b7c"],
         vec!["instance-request", "private"],
+        vec!["settings-cycle-test"],
+        vec!["settings-cycle-test", "--confirm-1bc5"],
+        vec!["settings-cycle-test", "--confirm-1b7c", "private"],
+        vec!["settings-cycle-request", "--confirm-1b7c"],
+        vec!["settings-cycle-request", "private"],
         vec!["settings-test"],
         vec!["settings-test", "--confirm-1bc5"],
         vec!["settings-test", "--confirm-1b7c", "private"],
@@ -156,7 +161,10 @@ fn no_implicit_mode_or_arbitrary_arguments() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
-        assert!(!String::from_utf8(out.stderr).unwrap().contains("private"));
+        let usage = String::from_utf8(out.stderr).unwrap();
+        assert!(usage.contains("settings-cycle-test"));
+        assert!(!usage.contains("settings-cycle-request"));
+        assert!(!usage.contains("private"));
     }
 }
 
@@ -190,6 +198,8 @@ fn windows_diagnostics_do_not_substitute_fixtures() {
         vec!["hold-test", "--confirm-1b7c", "--check-mode"],
         vec!["instance-test", "--confirm-1b7c"],
         vec!["instance-request"],
+        vec!["settings-cycle-test", "--confirm-1b7c"],
+        vec!["settings-cycle-request"],
         vec!["settings-test", "--confirm-1b7c"],
         vec!["apply-test", "--confirm-1b7c"],
         vec!["tune-test", "--confirm-1b7c"],

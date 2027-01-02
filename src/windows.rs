@@ -21,7 +21,9 @@ mod ime_icon;
 mod input_guide;
 mod instance_gate;
 mod instance_test;
-pub use instance_test::{instance_request, instance_test};
+pub use instance_test::{
+    instance_request, instance_test, settings_cycle_request, settings_cycle_test,
+};
 mod io;
 mod key_apps;
 mod key_guide;
@@ -38,6 +40,7 @@ pub use pane_test::run_pane_test;
 mod query;
 mod scroll_target;
 mod settings;
+mod settings_resources;
 mod settings_window;
 pub use settings::settings_test;
 mod status_metrics;

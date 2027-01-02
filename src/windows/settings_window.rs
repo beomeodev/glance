@@ -2,6 +2,7 @@
 //! this thread. Window messages never carry Rust references or run file I/O.
 use crate::{
     config::Config,
+    settings_cycle::CYCLES,
     settings_trial::{ACTIONS, Draft},
 };
 use std::{
@@ -12,8 +13,8 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_GEN_FAILURE, ERROR_TIMEOUT, GetLastError, HWND, LPARAM, LRESULT, RECT, S_OK,
-            WAIT_FAILED, WPARAM,
+            ERROR_GEN_FAILURE, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_TIMEOUT,
+            GetLastError, HWND, LPARAM, LRESULT, RECT, S_OK, WAIT_FAILED, WPARAM,
         },
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
@@ -55,6 +56,15 @@ enum Mode {
     Instance {
         received: bool,
     },
+    Cycle {
+        index: usize,
+    },
+}
+
+impl Mode {
+    fn automatic(self) -> bool {
+        matches!(self, Self::Instance { .. } | Self::Cycle { .. })
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -81,6 +91,9 @@ thread_local! {
 }
 
 fn signal(next: Action) {
+    if next == Action::Save && VIEW.get().mode.automatic() {
+        return;
+    }
     // A synchronous notification can arrive during message dispatch.
     // Never let a late edit or click overwrite a cancellation.
     let current = EVENT.get();
@@ -278,6 +291,7 @@ impl Window {
                     Mode::Preview => w!("Glance  ·  설정 미리보기"),
                     Mode::Tune => w!("Glance  ·  K100 밝기 조절"),
                     Mode::Instance { .. } => w!("Glance  ·  중복 실행 확인"),
+                    Mode::Cycle { .. } => w!("Glance  ·  설정 창 반복 확인"),
                 },
                 STYLE,
                 work.left + (width - w) / 2,
@@ -292,10 +306,16 @@ impl Window {
             if window.hwnd.is_null() {
                 return Err(GetLastError());
             }
-            let read_only = matches!(mode, Mode::Instance { .. });
-            window.controls(draft, dpi, read_only)?;
-            ShowWindow(window.hwnd, SW_SHOW);
-            if !read_only {
+            window.controls(draft, dpi, mode)?;
+            ShowWindow(
+                window.hwnd,
+                if matches!(mode, Mode::Cycle { .. }) {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_SHOW
+                },
+            );
+            if !mode.automatic() {
                 SetForegroundWindow(window.hwnd);
                 SetFocus(GetDlgItem(window.hwnd, FIRST));
             }
@@ -304,11 +324,15 @@ impl Window {
         }
     }
 
-    fn controls(&self, draft: &Draft, dpi: i32, read_only: bool) -> Result<(), u32> {
+    fn controls(&self, draft: &Draft, dpi: i32, mode: Mode) -> Result<(), u32> {
         // SAFETY: each child is owned by this form. Input strings remain
         // valid for the synchronous call. The form font outlives all controls.
         unsafe {
-            let field_style = if read_only { WS_DISABLED } else { WS_TABSTOP };
+            let field_style = if matches!(mode, Mode::Instance { .. }) {
+                WS_DISABLED
+            } else {
+                WS_TABSTOP
+            };
             let child = |kind, text: &str, style, id: i32, bounds: [i32; 4]| {
                 let [x, y, w, h] = bounds.map(|v| scale(dpi, v));
                 let ex = if (FIRST..FIRST + 6).contains(&id) && id != IDLE {
@@ -398,10 +422,14 @@ impl Window {
                     return Err(ERROR_GEN_FAILURE);
                 }
             }
-            if read_only {
+            if mode.automatic() {
                 child(
                     w!("BUTTON"),
-                    "닫기",
+                    if matches!(mode, Mode::Cycle { .. }) {
+                        "중단"
+                    } else {
+                        "닫기"
+                    },
                     WS_TABSTOP,
                     IDCANCEL,
                     [552, 418, 102, 34],
@@ -532,7 +560,7 @@ impl Window {
                 if msg.message == WM_KEYDOWN
                     && msg.hwnd == self.hwnd
                     && msg.wParam == VK_ESCAPE as usize
-                    && matches!(VIEW.get().mode, Mode::Instance { .. })
+                    && VIEW.get().mode.automatic()
                 {
                     signal(Action::Cancel);
                     break;
@@ -562,6 +590,98 @@ impl Window {
         }
         Ok(EVENT.replace(Action::Idle))
     }
+
+    fn closed(&self, stop: &impl Fn() -> bool, wait_ms: u32) -> Result<bool, u32> {
+        if stop() {
+            return Ok(true);
+        }
+        Ok(matches!(self.wait(wait_ms)?, Action::Stop | Action::Cancel) || stop())
+    }
+
+    // Creation and restoration can precede a compositor update.
+    fn wait_visible(&self, stop: &impl Fn() -> bool) -> Result<bool, u32> {
+        let until = Instant::now() + Duration::from_millis(750);
+        if self.closed(stop, 0)? {
+            return Ok(false);
+        }
+        while !self.visible() {
+            if Instant::now() >= until {
+                return Err(ERROR_TIMEOUT);
+            }
+            if self.closed(stop, 40)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn exchange(
+        &self,
+        stop: &impl Fn() -> bool,
+        shown: impl FnOnce() -> Result<(), u32>,
+        mut request: impl FnMut() -> Result<bool, u32>,
+    ) -> Result<bool, u32> {
+        if !self.wait_visible(stop)? {
+            return Ok(false);
+        }
+        shown()?;
+        loop {
+            if self.closed(stop, 50)? {
+                return Ok(false);
+            }
+            if request()? {
+                break;
+            }
+        }
+        if self.closed(stop, 0)? {
+            return Ok(false);
+        }
+        self.present()?;
+        self.wait_visible(stop)
+    }
+
+    fn finish(self) -> Result<bool, u32> {
+        let handle = self.hwnd;
+        drop(self);
+        // SAFETY: only query whether our former handle still names a live
+        // window. Never act on a stale handle.
+        if unsafe { IsWindow(handle) } != 0 {
+            return Err(ERROR_GEN_FAILURE);
+        }
+        Ok(true)
+    }
+
+    fn refresh(
+        &self,
+        config: &Config,
+        draft: &Draft,
+        error: Option<&'static str>,
+    ) -> Result<(), u32> {
+        let colors = draft.preview(config);
+        let old = VIEW.get();
+        if old.colors != colors || old.error != error {
+            VIEW.set(View {
+                colors,
+                error,
+                ..old
+            });
+            // SAFETY: queue a repaint on a visible change only.
+            if unsafe { InvalidateRect(self.hwnd, null(), 0) } == 0 {
+                return Err(ERROR_GEN_FAILURE);
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel(&self, original: &Draft, expected: Option<&Draft>) -> Result<Outcome, u32> {
+        let draft = self.read()?;
+        if expected.is_some_and(|expected| *expected != draft) {
+            return Err(ERROR_INVALID_DATA);
+        }
+        Ok(Outcome::Cancelled {
+            changed: draft != *original,
+        })
+    }
 }
 
 /// Use one read-only form for the entire test. No editor session or save
@@ -569,7 +689,7 @@ impl Window {
 pub(super) fn instance(
     stop: impl Fn() -> bool,
     shown: impl FnOnce() -> Result<(), u32>,
-    mut request: impl FnMut() -> Result<bool, u32>,
+    request: impl FnMut() -> Result<bool, u32>,
 ) -> Result<bool, u32> {
     if stop() {
         return Ok(false);
@@ -581,46 +701,7 @@ pub(super) fn instance(
         &config,
         &Draft::from_config(&config),
     )?;
-    let closed = |timeout| -> Result<bool, u32> {
-        if stop() {
-            return Ok(true);
-        }
-        Ok(matches!(form.wait(timeout)?, Action::Stop | Action::Cancel) || stop())
-    };
-    // Window creation and restoration can precede a compositor update.
-    // While the same form settles, keep dispatching close and stop requests.
-    let visible = || -> Result<bool, u32> {
-        let until = Instant::now() + Duration::from_millis(750);
-        if closed(0)? {
-            return Ok(false);
-        }
-        while !form.visible() {
-            if Instant::now() >= until {
-                return Err(ERROR_TIMEOUT);
-            }
-            if closed(40)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    };
-    if !visible()? {
-        return Ok(false);
-    }
-    shown()?;
-    loop {
-        if closed(50)? {
-            return Ok(false);
-        }
-        if request()? {
-            break;
-        }
-    }
-    if closed(0)? {
-        return Ok(false);
-    }
-    form.present()?;
-    if !visible()? {
+    if !form.exchange(&stop, shown, request)? {
         return Ok(false);
     }
     VIEW.set(View {
@@ -631,19 +712,72 @@ pub(super) fn instance(
     if unsafe { InvalidateRect(form.hwnd, null(), 0) == 0 || UpdateWindow(form.hwnd) == 0 } {
         return Err(ERROR_GEN_FAILURE);
     }
-    if closed(0)? {
+    if form.closed(&stop, 0)? {
         return Ok(false);
     }
     let until = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < until && !closed(50)? {}
-    let handle = form.hwnd;
-    drop(form);
-    // SAFETY: only query whether our former handle still names a live
-    // window. Never act on a stale handle.
-    if unsafe { IsWindow(handle) } != 0 {
-        return Err(ERROR_GEN_FAILURE);
+    while Instant::now() < until && !form.closed(&stop, 50)? {}
+    form.finish()
+}
+
+/// Exercise real controls and the usual cancel path without a save callback.
+/// The caller keeps the same immutable, in-memory settings for all 20 forms.
+pub(super) fn cycle(
+    index: usize,
+    base: &Config,
+    stop: impl Fn() -> bool,
+    shown: impl FnOnce() -> Result<(), u32>,
+    request: impl FnMut() -> Result<bool, u32>,
+) -> Result<bool, u32> {
+    if !(1..=CYCLES).contains(&index) {
+        return Err(ERROR_INVALID_PARAMETER);
     }
-    Ok(true)
+    if stop() {
+        return Ok(false);
+    }
+    let _awareness = Awareness::system()?;
+    let original = Draft::from_config(base);
+    let form = Window::create(Mode::Cycle { index }, base, &original)?;
+    let until = Instant::now() + Duration::from_millis(350);
+    if form.read()? != original {
+        return Err(ERROR_INVALID_DATA);
+    }
+    let mut expected = base.clone();
+    expected.lights.brightness_pct =
+        ((usize::from(base.lights.brightness_pct) + index) % 101) as u8;
+    let brightness = wide(&expected.lights.brightness_pct.to_string());
+    // SAFETY: only change text on this form's own brightness control. The
+    // edit control copies the terminated string before SetWindowTextW returns.
+    unsafe {
+        let field = GetDlgItem(form.hwnd, FIRST);
+        if field.is_null() || SetWindowTextW(field, brightness.as_ptr()) == 0 {
+            return Err(ERROR_GEN_FAILURE);
+        }
+    }
+    let changed = form.read()?;
+    if changed != Draft::from_config(&expected) || changed.apply(base).as_ref() != Ok(&expected) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    form.refresh(base, &changed, None)?;
+    if !form.exchange(&stop, shown, request)? {
+        return Ok(false);
+    }
+    while Instant::now() < until {
+        if form.closed(&stop, 35)? {
+            return Ok(false);
+        }
+    }
+    if form.closed(&stop, 0)? {
+        return Ok(false);
+    }
+    if !matches!(
+        form.cancel(&original, Some(&changed))?,
+        Outcome::Cancelled { changed: true }
+    ) || Draft::from_config(base) != original
+    {
+        return Err(ERROR_INVALID_DATA);
+    }
+    form.finish()
 }
 
 pub(super) fn edit(
@@ -687,12 +821,10 @@ fn show(
         if action == Action::Idle {
             continue;
         }
-        let draft = window.read()?;
         if action == Action::Cancel {
-            return Ok(Outcome::Cancelled {
-                changed: draft != original,
-            });
+            return window.cancel(&original, None);
         }
+        let draft = window.read()?;
         let error = match draft.apply(config) {
             Err(reason) => Some(reason),
             Ok(next) if action == Action::Save => {
@@ -706,19 +838,7 @@ fn show(
             }
             Ok(_) => None,
         };
-        let colors = draft.preview(config);
-        let old = VIEW.get();
-        if old.colors != colors || old.error != error {
-            VIEW.set(View {
-                colors,
-                error,
-                ..old
-            });
-            // SAFETY: queue a repaint on a visible change only.
-            if unsafe { InvalidateRect(window.hwnd, null(), 0) } == 0 {
-                return Err(ERROR_GEN_FAILURE);
-            }
-        }
+        window.refresh(config, &draft, error)?;
     }
     Ok(Outcome::Interrupted)
 }
@@ -728,6 +848,7 @@ fn color([r, g, b]: [u8; 3]) -> u32 {
 }
 
 fn draw(dc: HDC, view: View) -> bool {
+    let progress;
     let (subtitle, steps, note) = match view.mode {
         Mode::Preview => (
             "모의 미리보기   ·   실제 장치에는 적용되지 않습니다",
@@ -748,6 +869,14 @@ fn draw(dc: HDC, view: View) -> bool {
             },
             "기본값만 표시합니다. 설정을 저장하지 않습니다.",
         ),
+        Mode::Cycle { index } => {
+            progress = format!("설정 창 반복 확인   ·   {index} / {CYCLES}");
+            (
+                progress.as_str(),
+                "편집한 밝기가 유지되는지 확인한 뒤 자동으로 취소합니다.",
+                "설정 파일과 실제 장치에는 적용되지 않습니다.",
+            )
+        }
     };
     let dpi = view.dpi;
     let bounds = |[x, y, w, h]: [i32; 4]| RECT {
@@ -853,6 +982,31 @@ mod tests {
             instance(|| true, || panic!("launched a second process"), unexpected),
             Ok(false)
         );
+        let base = Config::default();
+        for index in [1, CYCLES] {
+            assert_eq!(
+                cycle(
+                    index,
+                    &base,
+                    || true,
+                    || panic!("launched helper"),
+                    unexpected
+                ),
+                Ok(false)
+            );
+        }
+        for index in [0, CYCLES + 1] {
+            assert_eq!(
+                cycle(
+                    index,
+                    &base,
+                    || false,
+                    || panic!("launched helper"),
+                    unexpected
+                ),
+                Err(ERROR_INVALID_PARAMETER)
+            );
+        }
         assert!(matches!(
             edit(
                 &Config::default(),
@@ -862,6 +1016,25 @@ mod tests {
             ),
             Ok(Outcome::Interrupted)
         ));
+    }
+
+    #[test]
+    fn automatic_windows_ignore_submit_and_accept_cancel() {
+        for mode in [
+            Mode::Instance { received: false },
+            Mode::Cycle { index: CYCLES },
+        ] {
+            VIEW.set(View {
+                mode,
+                ..View::default()
+            });
+            EVENT.set(Action::Idle);
+            signal(shortcut(VK_RETURN, FIRST, false).unwrap());
+            assert!(EVENT.get() == Action::Idle);
+            signal(shortcut(VK_ESCAPE, FIRST, false).unwrap());
+            assert!(EVENT.replace(Action::Idle) == Action::Cancel);
+        }
+        VIEW.set(View::default());
     }
 
     #[test]

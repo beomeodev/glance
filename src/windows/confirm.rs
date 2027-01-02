@@ -764,6 +764,26 @@ pub(super) fn confirm_instance() -> bool {
     }
 }
 
+pub(super) fn confirm_settings_cycle() -> bool {
+    // SAFETY: fixed strings, default No before any trial window or helper starts.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("시험용 설정 창을 자동으로 20회 열고 닫습니다.\r\n\
+                매번 창 안에서만 밝기 값을 바꾸고 같은 Glance 실행 파일을 한 번 더 실행합니다.\r\n\
+                같은 창이 다시 표시되고 저장하지 않은 값이 유지되는지 확인합니다.\r\n\r\n\
+                설정은 메모리에서만 바뀌며 파일에 저장하지 않습니다.\r\n\
+                실제 장치를 제어하거나 키보드·마우스 입력을 보내지 않습니다.\r\n\
+                자동 시작도 등록하지 않습니다.\r\n\r\n\
+                보통 10~30초, 최대 90초가 걸립니다. 터미널을 열어 두세요.\r\n\
+                중단하려면 설정 창을 닫거나 트레이 G 메뉴에서 종료를 선택하세요.\r\n\r\n\
+                지금 시작할까요?"),
+            w!("Glance · 설정 창 20회 반복 시험"),
+            CONFIRM,
+        ) == IDYES
+    }
+}
+
 pub(super) fn confirm_settings() -> bool {
     // SAFETY: fixed strings, default No before accessing the preview file.
     unsafe {

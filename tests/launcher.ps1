@@ -88,7 +88,12 @@ try {
         exe = (Get-FileHash -LiteralPath (Join-Path $payload 'glance.exe')).Hash.ToLowerInvariant()
         recover = (Get-FileHash -LiteralPath (Join-Path $payload 'Glance-Recover.cmd')).Hash.ToLowerInvariant()
     }
-    foreach ($bad in @(@{ archive = '../escape.zip' }, @{ test = 'check-mode; exit 42' }, @{ sha256 = 'invalid' })) {
+    foreach ($bad in @(
+        @{ archive = '../escape.zip' }
+        @{ test = 'check-mode; exit 42' }
+        @{ test = 'settings-cycle-request' }
+        @{ sha256 = 'invalid' }
+    )) {
         $fixture.manifest = $fixture.good.Clone()
         foreach ($name in $bad.Keys) { $fixture.manifest[$name] = $bad[$name] }
         Assert-Run 1 'manifest'
@@ -148,6 +153,8 @@ try {
     Assert-Run 0 'manifest,preflight,explore,terminal-test --confirm-1b7c'
     $fixture.manifest.test = 'instance-test'
     Assert-Run 0 'manifest,preflight,explore,instance-test --confirm-1b7c'
+    $fixture.manifest.test = 'settings-cycle-test'
+    Assert-Run 0 'manifest,preflight,explore,settings-cycle-test --confirm-1b7c'
     $fixture.manifest.test = 'settings-test'
     Assert-Run 0 'manifest,preflight,explore,settings-test --confirm-1b7c'
     $fixture.manifest.test = 'apply-test'
@@ -180,7 +187,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $payload 'glance.exe') -Destination $binary -Force
     Remove-Item -LiteralPath (Join-Path $fixture.cache 'Glance-Recover.cmd')
     Assert-Run 1 'manifest'
-    'PASS - 40 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
+    'PASS - 42 offline launcher cases: validation, download, cache, recovery, preflight and exit codes'
 } finally {
     $env:LOCALAPPDATA = $original
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

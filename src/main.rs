@@ -106,6 +106,12 @@ fn main() -> ExitCode {
             instance_test()
         }
         (Some("instance-request"), None) => instance_request(),
+        (Some("settings-cycle-test"), Some(flag))
+            if flag == "--confirm-1b7c" && args.next().is_none() =>
+        {
+            settings_cycle_test()
+        }
+        (Some("settings-cycle-request"), None) => settings_cycle_request(),
         (Some("settings-test"), Some(flag))
             if flag == "--confirm-1b7c" && args.next().is_none() =>
         {
@@ -170,7 +176,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | instance-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
+        "usage: glance mock | enumerate | mx-enumerate | bolt-enumerate | preflight | (properties | mode-test | light-test | event-test | keys-test | apps-test | shortcuts-test | terminal-test | instance-test | settings-cycle-test | settings-test | apply-test | tune-test | desk-test | mix-test | pilot-test | desktop-test | tray-test | pane-test | ime-test | status-test | live-test | focus-test | mx-test | bolt-test | mx-live-test | mx-buttons-test | mx-actions-test | mx-repeat-test | mx-input-test | mx-wheel-test | mx-scroll-test | mx-batch-test | mx-cycle-test | mx-temp-test | recover) --confirm-1b7c | hold-test --confirm-1b7c [--check-mode]"
     );
     ExitCode::from(2)
 }
@@ -199,6 +205,10 @@ use windows_only as tray_test;
 use windows_only as instance_test;
 #[cfg(not(windows))]
 use windows_only as instance_request;
+#[cfg(not(windows))]
+use windows_only as settings_cycle_test;
+#[cfg(not(windows))]
+use windows_only as settings_cycle_request;
 #[cfg(not(windows))]
 use windows_only as settings_test;
 #[cfg(not(windows))]
@@ -248,7 +258,28 @@ fn instance_test() -> ExitCode {
     println!(
         "P6 instance | open and reuse one settings window | no HID reports, input, saves or autostart"
     );
-    let result = glance::windows::instance_test();
+    settings_window_result("Instance", glance::windows::instance_test())
+}
+
+#[cfg(windows)]
+fn settings_cycle_request() -> ExitCode {
+    if glance::windows::settings_cycle_request() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(windows)]
+fn settings_cycle_test() -> ExitCode {
+    println!(
+        "P6 settings cycle | 20 automatic open/close and draft reuse checks | up to 90s | no HID reports, input, saves or autostart"
+    );
+    settings_window_result("Settings cycle", glance::windows::settings_cycle_test())
+}
+
+#[cfg(windows)]
+fn settings_window_result(name: &str, result: Result<bool, String>) -> ExitCode {
     if !check_attempts(glance::windows::report_write_attempts(), 0) {
         return ExitCode::FAILURE;
     }
@@ -256,7 +287,7 @@ fn instance_test() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(3),
         Err(error) => {
-            eprintln!("Instance stopped | {error}");
+            eprintln!("{name} stopped | {error}");
             ExitCode::FAILURE
         }
     }

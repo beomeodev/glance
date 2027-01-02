@@ -24,6 +24,7 @@ use windows_sys::{
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Trial,
+    Cycle,
     Settings,
 }
 
@@ -32,8 +33,10 @@ impl Kind {
         // The diagnostic and real settings window must never signal each other.
         match (cfg!(test), self) {
             (false, Self::Trial) => w!("Local\\Glance.Trial.OpenSettings"),
+            (false, Self::Cycle) => w!("Local\\Glance.Cycle.OpenSettings"),
             (false, Self::Settings) => w!("Local\\Glance.Settings.OpenSettings"),
             (true, Self::Trial) => w!("Local\\Glance.UnitTest.Trial.OpenSettings"),
+            (true, Self::Cycle) => w!("Local\\Glance.UnitTest.Cycle.OpenSettings"),
             (true, Self::Settings) => w!("Local\\Glance.UnitTest.Settings.OpenSettings"),
         }
     }
@@ -138,9 +141,9 @@ impl Requests {
 }
 
 // Do not call enter here. A racing new owner must not receive a request.
-pub(super) fn verify_released() -> Result<(), u32> {
+pub(super) fn verify_released(kind: Kind) -> Result<(), u32> {
     let fresh = Owner {
-        kind: Kind::Trial,
+        kind,
         mutex: Arc::new(tray::single_instance()?),
     };
     let listener = fresh.listen()?;
@@ -175,6 +178,7 @@ mod tests {
         let requests = owner.listen().unwrap();
         assert!(matches!(owner.listen(), Err(ERROR_ALREADY_EXISTS)));
         assert!(matches!(Kind::Settings.forward(), Err(ERROR_NOT_READY)));
+        assert!(matches!(Kind::Cycle.forward(), Err(ERROR_NOT_READY)));
         assert!(!requests.take().unwrap());
         for _ in 0..2 {
             assert!(matches!(Kind::Trial.forward(), Ok(Entry::Forwarded)));
