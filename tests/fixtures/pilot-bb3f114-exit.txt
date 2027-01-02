@@ -1,0 +1,17 @@
+Bolt access | exclusive short + long | no HID reports sent
+MX lifecycle | enabled=3/3 | restored=3/3 | result=MATCH
+Back before=0000/0000 on=0001/0000 return=0000/0000 | Forward before=0000/0000 on=0001/0000 return=0000/0000 | Thumb before=0000/0000 on=0001/0000 return=0000/0000
+Pilot report saved beside Glance-Recover.cmd in Glance-Pilot.txt
+Desk | MX=95% Discharging | battery notices=0 charge changes=0 | charging notice seen=false
+Samples=8 valid CPU/RAM/GPU=8/8/8 stale=false | saves=0 frame ACKs=2 suppressed=12
+Hardware returns verified=1 mode checks=1 | end=Exit result=MATCH
+MX setup | skipped notices=0
+Win key down detected | start=false end=false
+Optional actions | volume down=0 up=0 Taskbar.Invoke=0 fromDesktop=0 expired=0 blocked=0 | wheel=Native (no injection)
+Temporary brightness | opened=1 requests=1 changedACKs=1 unchanged=0 cancelled=0 | result=MATCH
+Glance self | 23.64s snapshots=9 logical=16 | mean CPU=0.04544% privateMiB=10.523 handles=367.89
+Sampled first/last/max | CPU%=0.00000/0.03742/0.16193 privateMiB=10.141/10.676/10.676 handles=342/376/385
+Pilot | sessions=1 pausesVerified=0 resumes=0 MX returns verified=1
+Glance HID write attempts=85
+Check the Temporary brightness result, normal typing and mouse controls. No repeat needed.
+ExitCode=0

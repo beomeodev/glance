@@ -1104,6 +1104,72 @@ fn pilot_d32eb03_matches_verified_pause_resume_and_tray_exit() {
 }
 
 #[test]
+fn pilot_bb3f114_matches_verified_brightness_change_and_tray_exit() {
+    // Only aggregates were observed. Synthetic times and a test brightness
+    // reproduce the counts without inferring actual levels or raw snapshots.
+    let desk = Desk::new(&[
+        (4_000, Event::Settings),
+        (10_500, Event::Brightness(50)),
+        (22_000, Event::Exit),
+    ]);
+    let pilot = crate::pilot_trial::Summary {
+        require_brightness: true,
+        desk: desk.finish(),
+        actions: Default::default(),
+        setup_notices: 0,
+        resources: Default::default(),
+        win_down_at_end: false,
+    };
+    assert!(pilot.passed());
+    assert_eq!(pilot.desk.end, End::Exit);
+    assert_eq!(pilot.desk.brightness().applied, 1);
+    let attempts = pilot.expected_attempts();
+    assert_eq!(attempts, 70 + 12 + 2 + 1);
+
+    let recorded = include_str!("../../tests/fixtures/pilot-bb3f114-exit.txt");
+    let mut lines = recorded.lines();
+    assert_eq!(
+        lines.nth(1),
+        Some("MX lifecycle | enabled=3/3 | restored=3/3 | result=MATCH")
+    );
+    assert_eq!(
+        lines.nth(1),
+        Some("Pilot report saved beside Glance-Recover.cmd in Glance-Pilot.txt")
+    );
+    let console = pilot.to_string();
+    let (devices, _) = console.split_once("\nGlance self |").unwrap();
+    assert_eq!(
+        devices,
+        lines.by_ref().take(7).collect::<Vec<_>>().join("\n")
+    );
+    assert!(lines.next().unwrap().starts_with("Glance self |"));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("Sampled first/last/max |")
+    );
+    let sessions = lines.next().unwrap();
+    assert_eq!(console.lines().last(), Some(sessions));
+    assert_eq!(lines.next(), Some("Glance HID write attempts=85"));
+    assert_eq!(
+        lines.next(),
+        Some(
+            "Check the Temporary brightness result, normal typing and mouse controls. No repeat needed."
+        )
+    );
+    assert_eq!(lines.next(), Some("ExitCode=0"));
+    assert_eq!(lines.next(), None);
+
+    let report = crate::pilot_trial::record::summary_text(&pilot, attempts);
+    assert!(report.starts_with("MX lifecycle | restored=3/3\n"));
+    assert!(report.ends_with(&format!(
+        "{sessions}\nExpected HID write attempts=85\nGlance HID write attempts=85\nExitCode=0"
+    )));
+    assert!(crate::pilot_trial::record::summary_text(&pilot, attempts - 1).ends_with("ExitCode=1"));
+}
+
+#[test]
 fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
     let deadline = crate::pilot_trial::SECONDS * 1000;
     for interrupt in [100_000, deadline] {

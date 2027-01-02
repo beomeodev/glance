@@ -8,7 +8,7 @@ CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 �
 
 ## 현재 지정 빌드
 
-**`Glance bb3f114 / pilot-test`**는 [두 장치 사용 중 밝기 조절 시험](P6-PILOT.md#두-장치-사용-중-밝기-조절)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-bb3f114)와 기존 실행기에서 받을 수 있다. Windows 실기 확인 전이다.
+**`Glance bb3f114 / pilot-test`**는 [두 장치 사용 중 밝기 조절 시험](P6-PILOT.md#두-장치-사용-중-밝기-조절)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-bb3f114)와 기존 실행기에서 받을 수 있다. **[Windows 실기에서 밝기 변경과 두 장치 복귀를 확인했다.](P6-PILOT.md#bb3f114-실기-결과)** 재실행이나 복구는 필요 없다. 아래는 당시 절차다.
 
 1. 작업을 저장하고 일반 입력이 정상인지 확인한다. iCUE, G HUB와 Logi Options+를 정상 종료한다. K100과 Bolt 수신기는 연결한 채로 MX 채널을 유지한다. 이전에 저장한 시험 설정 `settings-preview.toml`이 필요하다.
 2. **Glance-Test.cmd**를 한 번 실행한다. **Glance · K100과 MX 사용 중 밝기 조절** 안내를 읽고 동의하면 **예**를 누른다. 터미널을 열어 둔다.
