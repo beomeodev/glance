@@ -834,6 +834,54 @@ fn pilot_ab670a0_two_taskbar_actions_match_device_and_report_totals() {
 }
 
 #[test]
+fn pilot_d32eb03_matches_verified_pause_resume_and_tray_exit() {
+    // Simulated intervals exercise the recorded totals. The console did not
+    // contain individual input times, resource snapshots or a pause duration.
+    let desk = Desk::new(&[
+        (4_000, Event::Pause),
+        (10_000, Event::Resume),
+        (17_000, Event::Exit),
+    ]);
+    let pilot = crate::pilot_trial::Summary {
+        desk: desk.finish(),
+        actions: Default::default(),
+        setup_notices: 0,
+        resources: Default::default(),
+        win_down_at_end: false,
+    };
+    assert!(pilot.passed());
+    let attempts = pilot.expected_attempts();
+    assert_eq!(attempts, 2 * (70 + 12) + 2);
+    let recorded = include_str!("../../tests/fixtures/pilot-d32eb03-exit.txt");
+    let mut lines = recorded.lines().skip(5);
+    let console = pilot.to_string();
+    let (device_lines, _) = console.split_once("\nGlance self |").unwrap();
+    assert_eq!(
+        device_lines,
+        lines.by_ref().take(6).collect::<Vec<_>>().join("\n")
+    );
+    assert!(lines.next().unwrap().starts_with("Glance self |"));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("Sampled first/last/max |")
+    );
+    let sessions = lines.next().unwrap();
+    assert_eq!(console.lines().last(), Some(sessions));
+    let ending = lines.collect::<Vec<_>>().join("\n");
+    assert_eq!(
+        ending,
+        format!("Glance HID write attempts={attempts}\nExitCode=0")
+    );
+    let report = crate::pilot_trial::record::summary_text(&pilot, attempts);
+    assert!(report.starts_with("MX lifecycle | restored=6/6\n"));
+    assert!(report.ends_with(&format!(
+        "{sessions}\nExpected HID write attempts={attempts}\n{ending}"
+    )));
+}
+
+#[test]
 fn pilot_second_minute_interrupt_releases_keyboard_before_mx() {
     let deadline = crate::pilot_trial::SECONDS * 1000;
     for interrupt in [100_000, deadline] {

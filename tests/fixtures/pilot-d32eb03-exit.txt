@@ -1,0 +1,16 @@
+Bolt access | exclusive short + long | no HID reports sent
+MX lifecycle | enabled=3/3 | restored=3/3 | result=MATCH
+Back before=0000/0000 on=0001/0000 return=0000/0000 | Forward before=0000/0000 on=0001/0000 return=0000/0000 | Thumb before=0000/0000 on=0001/0000 return=0000/0000
+MX lifecycle | enabled=3/3 | restored=3/3 | result=MATCH
+Back before=0000/0000 on=0001/0000 return=0000/0000 | Forward before=0000/0000 on=0001/0000 return=0000/0000 | Thumb before=0000/0000 on=0001/0000 return=0000/0000
+Desk | MX=95% Discharging | battery notices=0 charge changes=0 | charging notice seen=false
+Samples=5 valid CPU/RAM/GPU=5/5/5 stale=false | saves=0 frame ACKs=2 suppressed=4
+Hardware returns verified=2 mode checks=0 | end=Exit result=MATCH
+MX setup | skipped notices=0
+Win key down detected | start=false end=false
+Optional actions | volume down=0 up=0 Taskbar.Invoke=0 fromDesktop=0 expired=0 blocked=0 | wheel=Native (no injection)
+Glance self | 12.34s snapshots=7 logical=16 | mean CPU=0.01583% privateMiB=10.456 handles=357.14
+Sampled first/last/max | CPU%=0.00000/0.00000/0.10250 privateMiB=10.125/10.641/10.660 handles=342/363/365
+Pilot | sessions=2 pausesVerified=1 resumes=1 MX returns verified=2
+Glance HID write attempts=166
+ExitCode=0

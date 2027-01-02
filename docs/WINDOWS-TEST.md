@@ -8,7 +8,7 @@ CMD 한 파일을 바탕 화면 등 찾기 쉬운 곳에 보관한다. ZIP은 �
 
 ## 현재 지정 빌드
 
-**`Glance d32eb03 / pilot-test`**는 [두 장치의 일시 중지·재개·종료 시험](P6-PILOT.md)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-d32eb03)에서 직접 받거나 기존 실행기를 사용한다. 새 트레이 동작은 Windows 실기 확인 전이다. [엄지 받침 전환과 복귀](P6-PILOT.md#ab670a0-엄지-받침-통합-시험-완료)는 이미 확인했다. 이번에는 G 메뉴만 사용한다.
+**`Glance d32eb03 / pilot-test`**는 [두 장치의 일시 중지·재개·종료 시험](P6-PILOT.md)이다. [사전 릴리스](https://github.com/beomeodev/glance/releases/tag/win-test-d32eb03)에서 직접 받거나 기존 실행기를 사용한다. **Windows 실기 시험을 [완료](P6-PILOT.md#d32eb03-트레이-통합-시험-완료)했다.** 두 장치가 일시 중지와 종료 때 모두 복귀했고 사용자가 조명 전환과 종료 후 정상 입력을 확인했다. 재실행이나 복구는 필요 없다. 아래는 당시 절차다.
 
 1. 작업을 저장하고 일반 입력이 정상인지 확인한다. iCUE, G HUB와 Logi Options+를 정상 종료한다. 연결 채널과 수신기는 그대로 둔다.
 2. **Glance-Test.cmd**를 더블클릭해 [지정 빌드와 시험](../scripts/windows-test.json)을 확인한다. 복구 폴더가 열리면 안내를 읽고 동의할 때만 **예**를 누른다. 터미널은 열어 둔다.

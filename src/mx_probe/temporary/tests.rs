@@ -512,6 +512,45 @@ fn pilot_ab670a0_thumb_clicks_then_verified_native_return() {
 }
 
 #[test]
+fn pilot_d32eb03_pause_and_exit_each_restore_the_idle_mouse() {
+    let recorded = include_str!("../../../tests/fixtures/pilot-d32eb03-exit.txt");
+    let mut lines = recorded.lines().skip(1);
+    let mut state = INITIAL;
+    let mut attempts = 0;
+    for _ in 0..2 {
+        // Resume with a fresh transport and the actual state left by pause.
+        let mut mouse = Mouse {
+            state,
+            ..Mouse::new(Fault::None)
+        };
+        let outcome = session(&mut mouse, state, |m, routes| {
+            assert_eq!(routes.buttons(), (2, 9));
+            assert_eq!(m.state.settings, [(1, 0); 3]);
+            assert_eq!(m.calls, 9);
+            Ok(())
+        });
+        assert!(outcome.passed() && !outcome.needs_recovery());
+        assert!(mouse.refreshed && !mouse.observed);
+        assert_eq!(mouse.state.settings, INITIAL.settings);
+        assert_eq!(
+            outcome.to_string(),
+            lines.by_ref().take(2).collect::<Vec<_>>().join("\n")
+        );
+        // The mock counts the per-button exchanges. Setup and revalidation
+        // each add a pairing scan and a full MX query.
+        let count = 2 * (6 + crate::mx_probe::BATCH_REQUESTS) + mouse.calls;
+        assert_eq!(count, SUCCESS_ATTEMPTS);
+        attempts += count;
+        state = mouse.state;
+    }
+    assert_eq!(attempts, 140);
+    assert!(lines.next().unwrap().starts_with("Desk |"));
+    let idle = "Optional actions | volume down=0 up=0 Taskbar.Invoke=0 \
+                fromDesktop=0 expired=0 blocked=0 | wheel=Native (no injection)";
+    assert!(lines.any(|line| line == idle));
+}
+
+#[test]
 fn integrated_session_recovers_on_body_failure_and_does_not_arm_unobserved_mapping() {
     for fault in [
         Fault::SelfMapped,
