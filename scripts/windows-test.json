@@ -1,8 +1,8 @@
 {
-  "build": "d32eb03",
-  "archive": "Glance-P6Pause-win-x64-d32eb03.zip",
-  "sha256": "ce4b166888febde419548827be3c0e1f12aa807f0f18e231d10371d0e38a1340",
-  "exe": "65d69a1fd60e5807d0f36738c0fd3c26a0261fee72a70e3ed12913c4226523de",
+  "build": "154bf03",
+  "archive": "Glance-P6Instance-win-x64-154bf03.zip",
+  "sha256": "3b11cb356b6fa275c4a0272eeeb48c7c1b0c710ccfe2cf397f1ca0840a638640",
+  "exe": "1d51ae3a6b9dc6d7c5b7f0707bf170fb4098f326b1eef85713445da355281e7c",
   "recover": "9e27daf278d15e98b66a69100fe25f9c36c8ee9e9e42934db56487125bd7cc63",
-  "test": "pilot-test"
+  "test": "instance-test"
 }
